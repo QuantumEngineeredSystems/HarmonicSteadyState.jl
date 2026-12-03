@@ -25,6 +25,10 @@ keeping `fixed_parameters` constant.
     Load the corresponding differentiation package first. The default, `nothing`, uses
     symbolic derivatives with a numerical mass-matrix solve. For an existing problem,
     choose the backend in its `HomotopyContinuationProblem` constructor.
+- `allow_unused_fixed`: When constructing a problem from a `HarmonicEquation`, drop fixed
+    parameters that do not appear in the equations instead of raising an error. Useful
+    when one parameter dictionary serves several systems. Unknown swept parameters
+    always raise an error.
 
 ### Example
 solving a simple harmonic oscillator
@@ -113,11 +117,16 @@ function get_steady_states(
     swept,
     fixed;
     jacobian_backend=nothing,
+    allow_unused_fixed=false,
     kwargs...,
 )
     return get_steady_states(
         HomotopyContinuationProblem(
-            eom, OrderedDict(swept), OrderedDict(fixed); jacobian_backend
+            eom,
+            OrderedDict(swept),
+            OrderedDict(fixed);
+            jacobian_backend,
+            allow_unused_fixed,
         ),
         method;
         kwargs...,
@@ -139,11 +148,20 @@ function get_steady_states(
     return get_steady_states(eom, method, swept, fixed; kwargs...)
 end
 function get_steady_states(
-    eom::HarmonicEquation, swept, fixed; jacobian_backend=nothing, kwargs...
+    eom::HarmonicEquation,
+    swept,
+    fixed;
+    jacobian_backend=nothing,
+    allow_unused_fixed=false,
+    kwargs...,
 )
     return get_steady_states(
         HomotopyContinuationProblem(
-            eom, OrderedDict(swept), OrderedDict(fixed); jacobian_backend
+            eom,
+            OrderedDict(swept),
+            OrderedDict(fixed);
+            jacobian_backend,
+            allow_unused_fixed,
         ),
         WarmUp();
         kwargs...,

@@ -86,17 +86,27 @@ mutable struct HomotopyContinuationProblem{
     end
 end
 
-"Constructor for the type `HomotopyContinuationProblem` (to be solved by HomotopyContinuation)
-from a `HarmonicEquation`."
+"""
+Constructor for the type `HomotopyContinuationProblem` (to be solved by HomotopyContinuation)
+from a `HarmonicEquation`.
+
+With `allow_unused_fixed=true`, entries of `fixed` that are not parameters of `eom` are
+dropped instead of raising an error. This lets one parameter dictionary serve several
+systems, e.g., a full model and reduced models that lack some of its parameters.
+Unknown swept parameters always raise an error.
+"""
 function HomotopyContinuationProblem(
     eom::HarmonicEquation,
     swept::AbstractDict,
     fixed::AbstractDict;
     compile_jacobian=true,
     jacobian_backend=nothing,
+    allow_unused_fixed=false,
 )
     S = HomotopyContinuation.System(eom)
     vars_new = declare_variables(eom)
+
+    allow_unused_fixed && (fixed = drop_unused_parameters(eom, fixed))
 
     swept, fixed = promote_types(swept, fixed)
     # check_fixed_and_sweep(eom, swept, fixed) # check later in `solve_homotopy`
@@ -237,11 +247,24 @@ function check_fixed_and_sweep(
     # Error if there are extra parameters not in eom
     extra_params = setdiff(all_keys, eom.parameters)
     if !isempty(extra_params)
-        e = ArgumentError("Unknown parameters provided: $(join(extra_params, ", "))")
+        hint = if any(p -> any(isequal(p), keys(sweeps)), extra_params)
+            ""
+        else
+            ". To ignore fixed parameters that do not appear in the equations, " *
+            "pass `allow_unused_fixed=true`."
+        end
+        e = ArgumentError("Unknown parameters provided: $(join(extra_params, ", "))" * hint)
         throw(e)
     end
 
     return nothing
+end
+
+"Return `fixed` without the entries whose keys are not parameters of `eom`."
+function drop_unused_parameters(
+    eom::Union{HomotopyContinuationProblem,HarmonicEquation}, fixed::AbstractDict
+)
+    return filter(kv -> any(isequal(first(kv)), eom.parameters), fixed)
 end
 
 function unique_fixed_and_permutations(
