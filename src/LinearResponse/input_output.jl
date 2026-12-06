@@ -103,12 +103,13 @@ $(TYPEDSIGNATURES)
 The same for harmonic equations that keep the second slow-time derivatives,
 `J₂ ü + J₁ u̇ + G(u) = 0`. The probe enters as the force `J₁ ξ`, which is how it enters the
 slow flow, so that `χ(Ω) = [S M(iΩ)⁻¹ J₁ S⁻¹]_{ii}` with `M(s) = s² J₂ + s J₁ + J₀`.
-This reduces to the first-order susceptibility when `J₂ = 0`.
+This reduces to the first-order susceptibility when `J₂ = 0`. With `J₂ ≠ 0` the probe is
+thus defined on the slow flow, not as a force added to the natural equations of motion.
 """
 function susceptibility!(χ, spectrum::SecondOrderSpectrum, sol, op_index, Ω_range, S, Sinv)
     J1 = spectrum.J1(sol)
     J2 = spectrum.J2(sol)
-    J0 = -J1 * spectrum.jacobian(sol)
+    J0 = spectrum.J0(sol)
     for (j, Ω_val) in enumerate(Ω_range)
         s = im * Ω_val
         R = (s^2 * J2 + s * J1 + J0) \ (J1 * Sinv)

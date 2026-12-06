@@ -93,6 +93,7 @@ export get_cycle_variables, get_limit_cycles, add_pairs!
 
 # LinearResponse
 export eigenvalues, eigenvectors
+public stability_spectrum, FirstOrderSpectrum, SecondOrderSpectrum
 export get_jacobian_response
 export get_linear_response
 export get_rotframe_jacobian_response

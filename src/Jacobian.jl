@@ -216,30 +216,73 @@ axis by multiples of the spacing `Δ` of the frequencies `±ωₖ` of the ansatz
 harmonics; the others reach past the highest harmonic, and their real parts can be wrong, to
 the point of a spurious instability. The spectrum therefore keeps one eigenvalue for each
 Floquet exponent of the natural equations, `exponents` in total (two per second-order and one
-per first-order variable), taken in order of `|Im λ|`. Near the edge of the strip,
-`|Im λ| > Δ/4`, a conjugate pair is a single exponent seen from both sides, so only its member
-with `Im λ > 0` is kept. These eigenvalues converge to the Floquet exponents of the periodic
-orbit as harmonics are added.
+per first-order variable), taken in order of `|Im λ|`. A conjugate pair `a ± ib` near the
+edge of the strip, `b > Δ/4`, is either two exponents, of a complex pair of Floquet
+multipliers, or a single one seen from both sides, with `b = Δ/2`: a real multiplier,
+negative over the copy period `2π/Δ`. Exponents are defined modulo `iΔ` throughout.
+Truncation moves the latter off `Δ/2`, so the two are told apart by their eigenvectors
+instead: a real multiplier has a real Floquet solution, whose frequencies in the lab frame lie
+symmetrically about zero, while those of a complex pair centre on its frequency of
+oscillation. The member with `Im λ < 0` is dropped if the mean lab-frame frequency of the
+pair, weighted by the eigenvector, lies within `EDGE_SYMMETRY * Δ` of zero. A complex pair
+oscillating slower than that is merged too, a sliver next to the collision of the multipliers
+that the ansatz does not resolve. These eigenvalues converge to
+the Floquet exponents of the periodic orbit as harmonics are added.
+
+`Δ` is decided from the symbolic harmonics, as a rational multiple `spacing` of the harmonic
+of the variable `reference`. Harmonics without a rational ratio, such as those of two independent drives,
+repeat no exponent within the ansatz, and `spacing` is infinite.
 
 The problem is solved as the generalised eigenproblem of its companion pencil, so `J₂` may
 be singular: variables whose equations of motion are first order contribute infinite
-eigenvalues, which are dropped. `J₀ = -J₁ J` is recovered from the slow-flow Jacobian `J`,
-so only the derivative blocks are compiled here, whichever way `J` was obtained.
+eigenvalues, which are dropped, as are those numerically indistinguishable from infinity.
 
 # Fields
 $(TYPEDFIELDS)
 """
-struct SecondOrderSpectrum{F,G1,G2,H}
-    "The slow-flow Jacobian `-J₁⁻¹J₀`, called on `[variables..., swept parameters...]`."
-    jacobian::F
+struct SecondOrderSpectrum{G0,G1,G2,H}
+    "The derivative `J₀` of the harmonic equations by the harmonic variables, called on `[variables..., swept parameters...]`."
+    J0::G0
     "The coefficient `J₁` of the first slow-time derivatives."
     J1::G1
     "The coefficient `J₂` of the second slow-time derivatives."
     J2::G2
-    "The frequencies of the harmonics of the ansatz, as an `n×1` matrix."
+    "The frequency of the harmonic of each variable, `0` for a zero harmonic, as an `n×1` matrix."
     harmonics::H
+    "The variable whose harmonic is the unit of `spacing`."
+    reference::Int
+    "The spacing `Δ` of the copies of an exponent in units of the reference harmonic."
+    spacing::Rational{Int}
+    "The cosine and sine quadratures of each harmonic, as pairs of variable indices."
+    quadratures::Vector{Tuple{Int,Int}}
+    "The variables of zero harmonics."
+    zero_harmonics::Vector{Int}
     "The number of Floquet exponents, the orders of the natural equations summed."
     exponents::Int
+end
+
+"Largest denominator of a ratio of harmonic frequencies that counts as commensurate."
+const MAX_DENOMINATOR = 1000
+
+"""
+$(TYPEDSIGNATURES)
+
+The reference variable and the spacing of the copies of a Floquet exponent, in units of its
+harmonic, for the symbolic harmonic frequencies `harmonics` (`0` for a zero harmonic): the
+greatest common divisor of the differences between the frequencies `±ωₖ`. The spacing is
+infinite for zero harmonics alone and for frequencies without a rational ratio.
+"""
+function copy_spacing(harmonics::Vector{Num})
+    reference = findfirst(!iszero, harmonics)
+    isnothing(reference) && return 1, 1//0
+    ratios = map(h -> Symbolics.value(Symbolics.simplify(h / harmonics[reference])), harmonics)
+    all(r -> r isa Real, ratios) || return reference, 1//0
+    # a numeric ratio counts as rational only with a small denominator
+    rational = Rational{Int}[rationalize(Int, r; tol=1e-10) for r in ratios]
+    all(r -> denominator(r) <= MAX_DENOMINATOR, rational) || return reference, 1//0
+    hill = unique(vcat(rational, -rational))
+    gaps = [abs(a - b) for a in hill for b in hill if a != b]
+    return reference, reduce(gcd, gaps)
 end
 
 """
@@ -249,11 +292,11 @@ The companion pencil `(A, B)` of `spectrum` at `vals`, whose generalised eigenve
 `[δu; λ δu]` linearise the quadratic eigenvalue problem.
 """
 function companion_pencil(s::SecondOrderSpectrum, vals::Vector)
-    J = real.(s.jacobian(vals))
+    J0 = real.(s.J0(vals))
     J1 = real.(s.J1(vals))
     J2 = real.(s.J2(vals))
-    n = size(J, 1)
-    A = [zeros(n, n) LinearAlgebra.I; J1*J -J1]
+    n = size(J0, 1)
+    A = [zeros(n, n) LinearAlgebra.I; -J0 -J1]
     B = [LinearAlgebra.I zeros(n, n); zeros(n, n) J2]
     return A, B
 end
@@ -261,49 +304,66 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The spacing of the copies of a Floquet exponent for the harmonic frequencies `ωs`: the
-greatest common divisor of the differences between the frequencies `±ωₖ`, and `0` for a zero
-harmonic. A zero harmonic alone has no copies, and frequencies without a common divisor give
-a spacing at the tolerance, so that every conjugate pair is represented by its upper member.
+The mean frequency in the lab frame of the perturbation `δu` with eigenvalue `λ`, weighted by
+its power, for the harmonic frequencies `ωs` of the variables. A quadrature pair `(δuₖ, δvₖ)`
+oscillates at `Im λ ± ωₖ` with amplitudes `|δuₖ ∓ i δvₖ| / 2`.
 """
-function copy_spacing(ωs::Vector{<:Real})
-    hill = unique(vcat(ωs, -ωs))
-    tol = 1e-8 * maximum(abs, hill)
-    gaps = [abs(a - b) for a in hill for b in hill if abs(a - b) > tol]
-    isempty(gaps) && return Inf
-    return reduce(gaps) do a, b
-        while b > tol # Euclid's algorithm, with remainders within `tol` of zero rounded off
-            r = mod(a, b)
-            a, b = b, (r < tol || b - r < tol) ? zero(r) : r
-        end
-        return a
+function lab_frequency(s::SecondOrderSpectrum, λ::Number, δu::AbstractVector, ωs::Vector)
+    power = sum(i -> abs2(δu[i]), s.zero_harmonics; init=0.0)
+    moment = 0.0
+    for (c, q) in s.quadratures
+        up, down = abs2(δu[c] - im * δu[q]) / 4, abs2(δu[c] + im * δu[q]) / 4
+        power += up + down
+        moment += (up - down) * ωs[c]
     end
+    return imag(λ) + moment / power
 end
 
 """
 $(TYPEDSIGNATURES)
 
-The indices of the eigenvalues `λs` of `spectrum` at `vals` that represent its Floquet
-exponents, one for each, see [`SecondOrderSpectrum`](@ref).
+The indices of the eigenvalues `F.values` of the companion pencil `(A, B)` of `spectrum` at
+`vals` that represent its Floquet exponents, one for each, see [`SecondOrderSpectrum`](@ref).
+Eigenvalues beyond `‖A‖ / (√ε ‖B‖)` stem from a numerically singular `J₂` and count as
+infinite.
 """
-function principal_exponents(s::SecondOrderSpectrum, λs::Vector, vals::Vector)
-    Δ = copy_spacing(vec(real.(s.harmonics(vals))))
-    finite = filter(j -> isfinite(λs[j]), eachindex(λs))
+function principal_exponents(s::SecondOrderSpectrum, F::LinearAlgebra.GeneralizedEigen, A, B, vals::Vector)
+    λs = F.values
+    ωs = vec(real.(s.harmonics(vals)))
+    Δ = s.spacing * abs(ωs[s.reference])
+    n = size(A, 1) ÷ 2
+    cutoff = LinearAlgebra.norm(A) / (sqrt(eps()) * LinearAlgebra.norm(B))
+    finite = filter(j -> abs(λs[j]) < cutoff, eachindex(λs))
     # in order of |Im λ|, upper members of conjugate pairs first
     order = sort(finite; by=j -> (abs(imag(λs[j])), -imag(λs[j])))
-    edge(λ) = abs(imag(λ)) > Δ / 4 && imag(λ) < 0
-    return first(filter(j -> !edge(λs[j]), order), s.exponents)
+    # the lower member of a conjugate pair near the edge with a real Floquet solution
+    function edge(j)
+        imag(λs[j]) < -Δ / 4 || return false
+        f = lab_frequency(s, λs[j], view(F.vectors, 1:n, j), ωs)
+        return abs(f) < EDGE_SYMMETRY * Δ
+    end
+    kept = filter(!edge, order)
+    length(kept) < s.exponents && @warn(
+        "Only $(length(kept)) eigenvalues of the quadratic eigenvalue problem represent " *
+            "$(s.exponents) Floquet exponents at $vals; J₂ may be numerically singular.",
+        maxlog = 1
+    )
+    return first(kept, s.exponents)
 end
 
-function (s::SecondOrderSpectrum)(vals::Vector)
-    λs = eigvals(companion_pencil(s, vals)...)
-    return λs[principal_exponents(s, λs, vals)]
-end
+"""
+Bound on the mean lab-frame frequency, in units of `Δ`, of a conjugate pair that is a single
+Floquet exponent. Truncation leaves the real Floquet solutions of odd ansätze below `1e-3`,
+while complex pairs sit at their frequency of oscillation.
+"""
+const EDGE_SYMMETRY = 1e-2
+
+(s::SecondOrderSpectrum)(vals::Vector) = eigenmodes(s, vals).values
 
 function eigenmodes(s::SecondOrderSpectrum, vals::Vector)
     A, B = companion_pencil(s, vals)
     F = eigen(A, B)
-    kept = principal_exponents(s, F.values, vals)
+    kept = principal_exponents(s, F, A, B, vals)
     V = F.vectors[1:(size(A, 1) ÷ 2), kept] # the δu block
     foreach(LinearAlgebra.normalize!, eachcol(V))
     return LinearAlgebra.Eigen(F.values[kept], V)

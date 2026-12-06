@@ -88,23 +88,48 @@ stability_spectrum(res::Result, ::Nothing) = FirstOrderSpectrum(res.jacobian)
 function stability_spectrum(res::Result, eom::HarmonicEquation)
     any(hv -> hv.kind == LimitCycleFrequency, eom.variables) &&
         return FirstOrderSpectrum(res.jacobian)
-    J2 = _get_J_matrix(eom; order=2)
+    _keeps_second_derivatives(eom) || return FirstOrderSpectrum(res.jacobian)
+    rules = res.fixed_parameters
+    # at the fixed parameters, a variable may lose its second derivative, e.g. a zero mass
+    J2 = substitute_all(_get_J_matrix(eom; order=2), rules)
     all(iszero, J2) && return FirstOrderSpectrum(res.jacobian)
     sym_order = _free_symbols(res)
-    rules = res.fixed_parameters
     # each natural variable has as many Floquet exponents as the order of its equation
     natural = [hv.natural_variable for hv in eom.variables]
     exponents = sum(unique(natural)) do x
         return any(!iszero, J2[:, findall(isequal(x), natural)]) ? 2 : 1
     end
-    harmonics = Num[hv.kind == ZeroHarmonic ? 0 : hv.ω for hv in eom.variables]
+    hvs = eom.variables
+    harmonics = Num[hv.kind == ZeroHarmonic ? 0 : hv.ω for hv in hvs]
+    reference, spacing = copy_spacing(substitute_all(harmonics, rules))
+    quadratures = map(findall(hv -> hv.kind == CosineQuadrature, hvs)) do c
+        q = findfirst(hvs) do hv
+            return hv.kind == SineQuadrature &&
+                   isequal(hv.natural_variable, hvs[c].natural_variable) &&
+                   isequal(hv.ω, hvs[c].ω)
+        end
+        return (c, q)
+    end
     return SecondOrderSpectrum(
-        res.jacobian,
+        compile_matrix(_get_J_matrix(eom; order=0), sym_order; rules),
         compile_matrix(_get_J_matrix(eom; order=1), sym_order; rules),
         compile_matrix(J2, sym_order; rules),
         compile_matrix(reshape(harmonics, :, 1), sym_order; rules),
+        reference,
+        spacing,
+        quadratures,
+        findall(hv -> hv.kind == ZeroHarmonic, hvs),
         exponents,
     )
+end
+
+"Whether the harmonic equations `eom` hold a second slow-time derivative of a harmonic variable."
+function _keeps_second_derivatives(eom::HarmonicEquation)
+    T = get_independent_variables(eom)[1]
+    second = Set(unwrap.(d(get_variables(eom), T, 2)))
+    return any(eom.equations) do eq
+        return Symbolics.hasnode(in(second), unwrap(eq.lhs - eq.rhs))
+    end
 end
 
 """
