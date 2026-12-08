@@ -110,10 +110,12 @@ function susceptibility!(χ, spectrum::SecondOrderSpectrum, sol, op_index, Ω_ra
     J1 = spectrum.J1(sol)
     J2 = spectrum.J2(sol)
     J0 = spectrum.J0(sol)
+    rhs = (J1 * Sinv)[:, op_index]
+    s_row = transpose(S[op_index, :])
     for (j, Ω_val) in enumerate(Ω_range)
         s = im * Ω_val
-        R = (s^2 * J2 + s * J1 + J0) \ (J1 * Sinv)
-        @inbounds χ[j] = transpose(S[op_index, :]) * R[:, op_index]
+        r = (s^2 * J2 + s * J1 + J0) \ rhs
+        @inbounds χ[j] = s_row * r
     end
     return χ
 end

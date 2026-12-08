@@ -205,14 +205,14 @@ function HarmonicSteadyState.plot_eigenvalues(
         selected[index][branch] || continue
         state = get_variable_solutions(res; branch=branch, index=index)
         any(isnan, state) && continue # absent branches retain aligned plot gaps
-        jacobian = res.jacobian(state)
-        any(isnan, jacobian) && error("The Jacobian contains NaN at sweep point $index.")
         decomposition = HarmonicSteadyState.eigenmodes(spectrum, state)
+        any(isnan, decomposition.values) &&
+            error("The stability spectrum contains NaN at sweep point $index.")
         weight = map(projection, eachcol(decomposition.vectors))
         push!(points, (index, decomposition.values, weight))
     end
 
-    # a second-order spectrum holds up to two eigenvalues per variable
+    # a second-order spectrum holds up to two eigenvalues per natural variable
     count = maximum(p -> length(p[2]), points; init=length(get_variables(res)))
     eigenvalues = fill(ComplexF64(NaN), count, length(varied))
     weights = fill(NaN, count, length(varied))

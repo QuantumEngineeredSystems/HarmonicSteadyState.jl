@@ -172,10 +172,10 @@ end
 $(TYPEDEF)
 
 The stability spectrum of a steady state of harmonic equations that are first order in the
-slow time: the eigenvalues of the Jacobian `jacobian`. These are the harmonic equations of
-a system that is itself first order, which carry no approximation, and those derived with
-the usual slow flow, which drops the second slow-time derivatives. The latter are reliable
-only for eigenvalues small next to the harmonic frequencies, see [`SecondOrderSpectrum`](@ref).
+slow time: the eigenvalues of the Jacobian `jacobian`. This covers systems that are
+first order themselves (exact) and the usual slow flow, which drops the second slow-time
+derivatives and is reliable only for eigenvalues small compared to the harmonic frequencies
+(see [`SecondOrderSpectrum`](@ref)).
 
 # Fields
 $(TYPEDFIELDS)
@@ -206,39 +206,16 @@ around the steady state gives the quadratic eigenvalue problem
 \\left(λ^2 J_2 + λ J_1 + J_0\\right) δ\\mathbf{u} = 0 \\,,
 ```
 
-which is Hill's method restricted to the harmonics of the ansatz. The first-order slow flow
-solves `(λ J₁ + J₀) δu = 0` instead, so it misjudges the stability whenever an eigenvalue is
-comparable to a harmonic frequency, and adding harmonics does not cure it.
+which is Hill's method restricted to the ansatz harmonics. It is solved via the generalised
+eigenproblem of its companion pencil (allowing singular `J₂` for mixed first- and
+second-order systems), keeping one eigenvalue per Floquet exponent of the natural system in
+order of `|Im λ|` so that truncated frequency-shifted copies do not introduce spurious
+instabilities.
 
-The quadratic problem holds each Floquet exponent several times, shifted along the imaginary
-axis by multiples of the spacing `Δ` of the frequencies `±ωₖ` of the ansatz (`2ω` for
-`[ω, 3ω]`, `ω` for `[ω, 2ω, 3ω]`). Only the copy nearest the real axis is resolved by all
-harmonics; the others reach past the highest harmonic, and their real parts can be wrong, to
-the point of a spurious instability. The spectrum therefore keeps one eigenvalue for each
-Floquet exponent of the natural equations, `exponents` in total (two per second-order and one
-per first-order variable), taken in order of `|Im λ|`. A conjugate pair `a ± ib` near the
-edge of the strip, `b > Δ/4`, is either two exponents, of a complex pair of Floquet
-multipliers, or a single one seen from both sides, with `b = Δ/2`: a real multiplier,
-negative over the copy period `2π/Δ`. Exponents are defined modulo `iΔ` throughout.
-Truncation moves the latter off `Δ/2`, so the two are told apart by their eigenvectors
-instead: a real multiplier has a real Floquet solution, whose frequencies in the lab frame lie
-symmetrically about zero, while those of a complex pair centre on its frequency of
-oscillation. The member with `Im λ < 0` is dropped if the mean lab-frame frequency of the
-pair, weighted by the eigenvector, lies within `EDGE_SYMMETRY * Δ` of zero. A complex pair
-oscillating slower than that is merged too, a sliver next to the collision of the multipliers
-that the ansatz does not resolve. These eigenvalues converge to
-the Floquet exponents of the periodic orbit as harmonics are added.
-
-`Δ` is decided from the symbolic harmonics, as a rational multiple `spacing` of the harmonic
-of the variable `reference`. Harmonics without a rational ratio, such as those of two independent drives,
-repeat no exponent within the ansatz, and `spacing` is infinite.
-
-The problem is solved as the generalised eigenproblem of its companion pencil, so `J₂` may
-be singular: variables whose equations of motion are first order contribute infinite
-eigenvalues, which are dropped, as are those numerically indistinguishable from infinity.
-
-# Fields
-$(TYPEDFIELDS)
+Near the strip edge `|Im λ| ≈ Δ/2` (where `Δ` is the frequency spacing of `±ωₖ`), a real
+negative Floquet multiplier appears as a conjugate pair and is distinguished from a complex
+pair by the symmetry of its eigenvector in the lab frame: the lower member is dropped when
+the power-weighted mean lab-frame frequency vanishes within a small tolerance (`1e-2 * Δ`).
 """
 struct SecondOrderSpectrum{G0,G1,G2,H}
     "The derivative `J₀` of the harmonic equations by the harmonic variables, called on `[variables..., swept parameters...]`."

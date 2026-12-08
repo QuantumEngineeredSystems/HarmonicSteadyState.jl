@@ -108,7 +108,7 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
                    isequal(hv.natural_variable, hvs[c].natural_variable) &&
                    isequal(hv.ω, hvs[c].ω)
         end
-        return (c, q)
+        return (c, something(q))
     end
     return SecondOrderSpectrum(
         compile_matrix(_get_J_matrix(eom; order=0), sym_order; rules),
@@ -163,6 +163,7 @@ Returns true if the solution `soln` is stable, with `spectrum` its stability spe
 function _is_stable(soln, spectrum; rel_tol=1e-10)
     _is_physical(soln) || return false
     λs = spectrum(soln)
+    isempty(λs) && return false
     scale = maximum(Iterators.map(abs, λs))
     return all(x -> real(x) < rel_tol * scale, λs)
 end
@@ -199,6 +200,7 @@ The instability is judged as for the `"stable"` class, so that no solution is bo
 function _is_Hopf_unstable(soln, spectrum; rel_tol=1e-10)
     _is_physical(soln) || return false  # the solution is unphysical anyway
     λs = spectrum(soln)
+    isempty(λs) && return false
     scale = maximum(Iterators.map(abs, λs))
     unstable = filter(x -> real(x) >= rel_tol * scale, λs)
     return length(unstable) == 2 && abs(conj(unstable[1]) - unstable[2]) < IM_TOL
