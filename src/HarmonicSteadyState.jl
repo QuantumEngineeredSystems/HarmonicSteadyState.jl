@@ -20,13 +20,13 @@ using QuestBase:
 # default global settings
 IM_TOL::Float64 = 1e-6
 function set_imaginary_tolerance(x::Float64)
-    @eval(IM_TOL::Float64 = $x)
+    @eval(IM_TOL::Float64=$x)
 end
 
 using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF, TYPEDFIELDS
 using OrderedCollections: OrderedDict
 using ProgressMeter: ProgressMeter, Progress
-using LinearAlgebra: LinearAlgebra, eigvals, ldiv!, lu!
+using LinearAlgebra: LinearAlgebra, eigen, eigvals, ldiv!, lu!
 using Random: Random # for setting seed
 
 using DifferentiationInterface: DifferentiationInterface, Constant
@@ -93,6 +93,7 @@ export get_cycle_variables, get_limit_cycles, add_pairs!
 
 # LinearResponse
 export eigenvalues, eigenvectors
+public stability_spectrum, FirstOrderSpectrum, SecondOrderSpectrum
 export get_jacobian_response
 export get_linear_response
 export get_rotframe_jacobian_response
