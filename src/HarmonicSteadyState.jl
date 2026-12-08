@@ -20,7 +20,7 @@ using QuestBase:
 # default global settings
 IM_TOL::Float64 = 1e-6
 function set_imaginary_tolerance(x::Float64)
-    @eval(IM_TOL::Float64 = $x)
+    @eval(IM_TOL::Float64=$x)
 end
 
 using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF, TYPEDFIELDS

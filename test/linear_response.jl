@@ -114,10 +114,10 @@ end
     using Plots: Plots
     @variables u p
     problem = HarmonicSteadyState.HomotopyContinuationProblem(
-        [p*u^2 + u + 1],
+        [p * u^2 + u + 1],
         [u],
         [p],
-        OrderedDict(p=>[0.0, -1.0, 1.0]),
+        OrderedDict(p => [0.0, -1.0, 1.0]),
         OrderedDict{Num,Float64}(),
     )
     result = get_steady_states(problem, TotalDegree(); show_progress=false)

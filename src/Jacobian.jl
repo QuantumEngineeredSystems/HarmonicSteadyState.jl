@@ -275,7 +275,9 @@ infinite for zero harmonics alone and for frequencies without a rational ratio.
 function copy_spacing(harmonics::Vector{Num})
     reference = findfirst(!iszero, harmonics)
     isnothing(reference) && return 1, 1//0
-    ratios = map(h -> Symbolics.value(Symbolics.simplify(h / harmonics[reference])), harmonics)
+    ratios = map(
+        h -> Symbolics.value(Symbolics.simplify(h / harmonics[reference])), harmonics
+    )
     all(r -> r isa Real, ratios) || return reference, 1//0
     # a numeric ratio counts as rational only with a small denominator
     rational = Rational{Int}[rationalize(Int, r; tol=1e-10) for r in ratios]
@@ -327,7 +329,9 @@ The indices of the eigenvalues `F.values` of the companion pencil `(A, B)` of `s
 Eigenvalues beyond `‖A‖ / (√ε ‖B‖)` stem from a numerically singular `J₂` and count as
 infinite.
 """
-function principal_exponents(s::SecondOrderSpectrum, F::LinearAlgebra.GeneralizedEigen, A, B, vals::Vector)
+function principal_exponents(
+    s::SecondOrderSpectrum, F::LinearAlgebra.GeneralizedEigen, A, B, vals::Vector
+)
     λs = F.values
     ωs = vec(real.(s.harmonics(vals)))
     Δ = s.spacing * abs(ωs[s.reference])
@@ -346,7 +350,7 @@ function principal_exponents(s::SecondOrderSpectrum, F::LinearAlgebra.Generalize
     length(kept) < s.exponents && @warn(
         "Only $(length(kept)) eigenvalues of the quadratic eigenvalue problem represent " *
             "$(s.exponents) Floquet exponents at $vals; J₂ may be numerically singular.",
-        maxlog = 1
+        maxlog=1
     )
     return first(kept, s.exponents)
 end
