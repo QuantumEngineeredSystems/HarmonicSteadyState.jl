@@ -3,7 +3,8 @@ $(TYPEDSIGNATURES)
 
 Plot the [`get_noise_spectrum`](@ref) of the variable `var` on `branch` of the one dimensional
 [`Result`](@ref HarmonicSteadyState.Result) `res` as a heatmap over the swept parameter and
-the probe frequency. Points outside `class` stay blank.
+the probe frequency, in `frame` ([`LabFrame`](@ref) by default, or [`HarmonicFrame`](@ref)).
+Points outside `class` stay blank.
 
 # Keyword arguments
 - `Ω_range`: the probe frequencies.

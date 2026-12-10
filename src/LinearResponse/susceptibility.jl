@@ -32,26 +32,33 @@ indices into `hvs`. `var` is either a natural variable, probed through all its h
 a harmonic variable, probed through its own harmonic.
 """
 function probed_quadratures(hvs::Vector{HarmonicVariable}, var::Num)
-    own = findfirst(hv -> isequal(remove_brackets(hv.symbol), remove_brackets(var)), hvs)
-    natural =
-        isnothing(own) ? remove_brackets(var) : remove_brackets(hvs[own].natural_variable)
-    harmonic = isnothing(own) ? nothing : hvs[own].ω
-    selected = findall(hvs) do hv
-        return isequal(remove_brackets(hv.natural_variable), natural) &&
-               (isnothing(harmonic) || isequal(hv.ω, harmonic))
+    name = remove_brackets(var)
+    own = filter(hv -> isequal(remove_brackets(hv.symbol), name), hvs)
+    selected = if isempty(own)
+        findall(hv -> isequal(remove_brackets(hv.natural_variable), name), hvs)
+    else
+        findall(hvs) do hv
+            return isequal(hv.natural_variable, only(own).natural_variable) &&
+                   isequal(hv.ω, only(own).ω)
+        end
     end
     isempty(selected) &&
         error("$var is neither a natural nor a harmonic variable of the system.")
-    any(i -> hvs[i].kind == Unassigned, selected) && error(
-        "$var is not part of a harmonic ansatz, so its response to a probe is undefined.",
+    kinds = (CosineQuadrature, SineQuadrature, ZeroHarmonic)
+    all(i -> hvs[i].kind in kinds, selected) || error(
+        "$var has a harmonic that is not a pair of quadratures or a zero harmonic, such as \
+        the frequency of a limit cycle, so its response to a probe is undefined.",
     )
-    pairs = map(filter(i -> hvs[i].kind == CosineQuadrature, selected)) do c
-        q = findfirst(selected) do i
+    cosines = filter(i -> hvs[i].kind == CosineQuadrature, selected)
+    pairs = map(cosines) do c
+        sines = filter(selected) do i
             return hvs[i].kind == SineQuadrature && isequal(hvs[i].ω, hvs[c].ω)
         end
-        isnothing(q) && error("No sine quadrature found for $(hvs[c].symbol).")
-        return (c, selected[q])
+        length(sines) == 1 || error("No single sine quadrature for $(hvs[c].symbol).")
+        return (c, only(sines))
     end
+    count(i -> hvs[i].kind == SineQuadrature, selected) == length(pairs) ||
+        error("A sine quadrature of $var has no cosine quadrature.")
     zero_harmonics = filter(i -> hvs[i].kind == ZeroHarmonic, selected)
     return pairs, zero_harmonics
 end
@@ -63,7 +70,10 @@ The response `χ(Ω)` of the variable `var` to a weak probe at frequency `Ω` th
 equations, for each steady state in the class `class` on `branch` of `res`. The probe enters
 the slow flow additively, `u̇ = J u + ξ`, and `χ` is evaluated from the
 [`stability_spectrum`](@ref HarmonicSteadyState.stability_spectrum), so it holds for harmonic
-equations of any order and for mean-field equations alike.
+equations of any order and for mean-field equations alike. For mean-field equations this is
+the input of input-output theory. For a variable with several harmonics, each harmonic is
+probed on its own slow flow, which weighs the harmonics differently from a force on the
+natural equation.
 
 Time dependences go as `e^{-iΩt}`. A quadrature pair `(u, v)` of harmonic `ω` describes the
 complex amplitude `z = u + i v` of `Re[z e^{-iωt}]`, and of `⟨a⟩ = aᵣ + i aᵢ` for mean-field
@@ -99,11 +109,12 @@ function get_susceptibility(
     Ω_range,
     class::String="stable",
 ) where {D,S,P}
-    pairs, zero_harmonics = probed_quadratures(var_harmonics(res), var)
+    hvs = var_harmonics(res)
+    pairs, zero_harmonics = probed_quadratures(hvs, var)
     frame isa HarmonicFrame &&
         length(pairs) + length(zero_harmonics) > 1 &&
-        error("$var has several harmonics, so it has no single rotating frame.")
-    probe, readout, harmonics = probe_vectors(res, pairs, zero_harmonics)
+        error("$var has several harmonics, so it has no single harmonic frame.")
+    probe, readout, harmonics = probe_vectors(res, hvs, pairs, zero_harmonics)
     spectrum = stability_spectrum(res)
 
     χ = fill(complex(P(NaN)), length(Ω_range), size(res.solutions)...)
@@ -111,11 +122,8 @@ function get_susceptibility(
         b = branch isa Integer ? branch : branch[i]
         res.classes[class][i][b] || continue
         vals = get_variable_solutions(res; branch=b, index=i)
-        ωs = harmonics(vals)
-        for (j, Ω) in enumerate(Ω_range)
-            δs = frame isa LabFrame ? Ω .- ωs : fill(Ω, length(ωs))
-            χ[j, i] = sum(transfer(spectrum, vals, readout, probe, δs))
-        end
+        δs = detunings(frame, Ω_range, harmonics(vals))
+        χ[:, i] = sum(transfer(spectrum, vals, readout, probe, δs); dims=2)
     end
     return χ
 end
@@ -126,7 +134,8 @@ $(TYPEDSIGNATURES)
 The power spectral density of the variable `var` when white noise acts on its equations, for
 each steady state in the class `class` on `branch` of `res`. Besides the direct response
 [`get_susceptibility`](@ref), noise at the mirror frequency of each quadrature pair is
-converted to `Ω` by the steady state. The two add up incoherently.
+converted to `Ω` by the steady state. The two add up incoherently. For a variable with
+several harmonics, noise converted between different harmonics is not included.
 
 Arguments and keyword arguments are those of [`get_susceptibility`](@ref).
 
@@ -141,13 +150,16 @@ function get_noise_spectrum(
     Ω_range,
     class::String="stable",
 ) where {D,S,P}
-    pairs, zero_harmonics = probed_quadratures(var_harmonics(res), var)
+    hvs = var_harmonics(res)
+    pairs, zero_harmonics = probed_quadratures(hvs, var)
     frame isa HarmonicFrame &&
         length(pairs) + length(zero_harmonics) > 1 &&
-        error("$var has several harmonics, so it has no single rotating frame.")
-    probe, readout, harmonics = probe_vectors(res, pairs, zero_harmonics)
+        error("$var has several harmonics, so it has no single harmonic frame.")
+    probe, readout, harmonics = probe_vectors(res, hvs, pairs, zero_harmonics)
     # the mirror frequency drives the conjugate amplitude u - i v of each pair
-    mirror = conj.(probe[:, 1:length(pairs)])
+    np = length(pairs)
+    probe = [probe conj.(probe[:, 1:np])]
+    readout = [readout; readout[1:np, :]]
     spectrum = stability_spectrum(res)
 
     psd = fill(P(NaN), length(Ω_range), size(res.solutions)...)
@@ -155,15 +167,10 @@ function get_noise_spectrum(
         b = branch isa Integer ? branch : branch[i]
         res.classes[class][i][b] || continue
         vals = get_variable_solutions(res; branch=b, index=i)
-        ωs = harmonics(vals)
-        for (j, Ω) in enumerate(Ω_range)
-            δs = frame isa LabFrame ? Ω .- ωs : fill(Ω, length(ωs))
-            direct = abs2(sum(transfer(spectrum, vals, readout, probe, δs)))
-            converted = transfer(
-                spectrum, vals, readout[1:length(pairs), :], mirror, δs[1:length(pairs)]
-            )
-            psd[j, i] = direct + sum(abs2, converted; init=zero(P))
-        end
+        δs = detunings(frame, Ω_range, harmonics(vals))
+        r = transfer(spectrum, vals, readout, probe, [δs δs[:, 1:np]])
+        direct = abs2.(sum(r[:, 1:(end - np)]; dims=2))
+        psd[:, i] = direct .+ sum(abs2, r[:, (end - np + 1):end]; dims=2)
     end
     return psd
 end
@@ -179,8 +186,7 @@ $(TYPEDSIGNATURES)
 The probe vectors (columns), the readout vectors (rows) and the compiled harmonic frequencies
 of the quadrature pairs `pairs` and zero harmonics `zero_harmonics`, one for each.
 """
-function probe_vectors(res::Result, pairs, zero_harmonics)
-    hvs = var_harmonics(res)
+function probe_vectors(res::Result, hvs, pairs, zero_harmonics)
     n, k = length(hvs), length(pairs) + length(zero_harmonics)
     probe = zeros(ComplexF64, n, k)
     readout = zeros(ComplexF64, k, n)
@@ -202,21 +208,22 @@ function probe_vectors(res::Result, pairs, zero_harmonics)
     return probe, readout, harmonics
 end
 
+"The detuning from each harmonic `ωs` of each probe frequency in `Ω_range`, in `frame`."
+detunings(::LabFrame, Ω_range, ωs) = [Ω - ω for Ω in Ω_range, ω in ωs]
+detunings(::HarmonicFrame, Ω_range, ωs) = [Ω for Ω in Ω_range, _ in ωs]
+
 """
 $(TYPEDSIGNATURES)
 
-The responses `readout[k, :] ⋅ T(i δₖ) probe[:, k]` of the steady state `vals`, with
-`T(s) = (s - J)⁻¹` the transfer function of the slow flow and `s = -i δₖ`.
+The responses `readout[k, :] ⋅ T(s) probe[:, k]` of the steady state `vals` at `s = -i δs[j, k]`,
+with `T(s) = (s - J)⁻¹` the transfer function of the slow flow.
 """
 function transfer(spectrum::FirstOrderSpectrum, vals, readout, probe, δs)
-    F = eigen(spectrum.jacobian(vals))
-    left = readout * F.vectors
-    right = F.vectors \ probe
-    return map(eachindex(δs)) do k
-        return sum(
-            m -> left[k, m] * right[m, k] / (-im * δs[k] - F.values[m]), eachindex(F.values)
-        )
-    end
+    J = spectrum.jacobian(vals)
+    return [
+        transpose(view(readout, k, :)) * ((-im * δs[j, k] * I - J) \ view(probe, :, k)) for
+        j in axes(δs, 1), k in axes(δs, 2)
+    ]
 end
 
 """
@@ -228,8 +235,10 @@ first-order transfer function when `J₂ = 0`.
 """
 function transfer(spectrum::SecondOrderSpectrum, vals, readout, probe, δs)
     J0, J1, J2 = spectrum.J0(vals), spectrum.J1(vals), spectrum.J2(vals)
-    return map(eachindex(δs)) do k
-        s = -im * δs[k]
-        return transpose(readout[k, :]) * ((s^2 * J2 + s * J1 + J0) \ (J1 * probe[:, k]))
-    end
+    forces = J1 * probe
+    return [
+        transpose(view(readout, k, :)) *
+        ((-δs[j, k]^2 * J2 - im * δs[j, k] * J1 + J0) \ view(forces, :, k)) for
+        j in axes(δs, 1), k in axes(δs, 2)
+    ]
 end

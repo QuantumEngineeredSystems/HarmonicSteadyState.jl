@@ -3,7 +3,7 @@ module LinearResponse
 using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF
 
 using Symbolics: Symbolics, Num
-using LinearAlgebra: LinearAlgebra, eigen
+using LinearAlgebra: LinearAlgebra, I
 
 using HarmonicSteadyState:
     HarmonicSteadyState,
@@ -22,8 +22,7 @@ using QuestBase:
     remove_brackets,
     CosineQuadrature,
     SineQuadrature,
-    ZeroHarmonic,
-    Unassigned
+    ZeroHarmonic
 
 include("response.jl")
 include("susceptibility.jl")

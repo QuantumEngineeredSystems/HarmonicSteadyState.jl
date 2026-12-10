@@ -54,3 +54,23 @@ using HarmonicSteadyState, QuantumCumulants, Test
         end
     end
 end
+
+@testset "detuned cavity" begin
+    # ⟨ȧ⟩ = -iΔ⟨a⟩ - κ⟨a⟩/2 - iF responds as χ(Ω) = 1 / (κ/2 - i(Ω - Δ)) for e^{-iΩt}
+    h = FockSpace(:cavity)
+    @qnumbers a::Destroy(h)
+    @variables Δ::Real κ::Real F::Real
+    eqs = complete(meanfield([a, a'], Δ * a' * a + F * (a + a'), [a]; rates=[κ], order=1))
+    harmonic_eq = HarmonicEquation(eqs, [Δ, κ, F])
+    result = get_steady_states(
+        harmonic_eq, TotalDegree(), (F => [0.01]), (Δ => 0.3, κ => 0.1); show_progress=false
+    )
+    aᵣ, aᵢ = result.problem.variables
+    @test only(result.solutions)[1] ≈
+        [real(-0.01 / (0.3 - 0.05im)), imag(-0.01 / (0.3 - 0.05im))]
+
+    Ω_range = range(-1, 1, 201)
+    χ = vec(get_susceptibility(result, aᵣ, 1; Ω_range))
+    @test χ ≈ @. 1 / (0.05 - im * (Ω_range - 0.3))
+    @test vec(get_susceptibility(result, aᵢ, 1, HarmonicFrame(); Ω_range)) ≈ χ
+end
