@@ -266,16 +266,37 @@ function plot_phase_diagram_2D(
 
     xlab, ylab = get_labels(res)
 
-    # cannot set heatmap ticks (Plots issue #3560)
-    return heatmap(
+    # one colour per solution count, labelled in the legend: GR ignores colorbar ticks
+    # on heatmaps until Plots 2.0 (Plots issue #5161)
+    lo, hi = extrema(Z)
+    colors = cgrad(:viridis, max(hi - lo + 1, 2); categorical=true)
+    p = heatmap(
         real.(X),
         real.(Y),
         transpose(Z);
         xlabel=xlab,
         ylabel=ylab,
-        color=:viridis,
+        color=colors,
+        clims=(lo - 0.5, hi + 0.5),
+        colorbar=false,
+        widen=false,
+        legendtitle="#",
         kwargs...,
     )
+    for n in sort!(unique(Z))
+        plot!(
+            p,
+            [NaN],
+            [NaN];
+            seriestype=:scatter,
+            marker=:square,
+            markersize=8,
+            markerstrokewidth=0,
+            color=colors[n - lo + 1],
+            label=string(n),
+        )
+    end
+    return p
 end
 
 function plot_phase_diagram_1D(
