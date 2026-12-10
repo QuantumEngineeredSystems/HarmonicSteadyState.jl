@@ -57,9 +57,9 @@ linearised around the steady state as `J₂ δü + J₁ δu̇ + J₀ δu = f`, w
 the ones that decide stability. The response is therefore exact for harmonic equations of any
 order, for Krylov-Bogoliubov equations and for mean-field equations alike, through the
 `forcing` the harmonic equations record. For mean-field equations, `ȧ = … + ξ`, the force is
-the input `ξ` of input-output theory. Krylov-Bogoliubov equations beyond first order are in
-averaged variables, which differ from the harmonics of the natural variable at that order;
-their response, as their steady states, is that of the averaged variables.
+the input `ξ` of input-output theory. The response is read out from the harmonics of the
+natural variable in the `ansatz` of the harmonic equations, which for Krylov-Bogoliubov
+equations beyond first order differ from the averaged variables.
 
 Time dependences go as `e^{-iΩt}`. A quadrature pair `(u, v)` of harmonic `ω` describes the
 complex amplitude `z = u + i v` of `Re[z e^{-iωt}]`, and of `⟨a⟩ = aᵣ + i aᵢ` for mean-field
@@ -147,9 +147,13 @@ channels through which a force on its equation enters the harmonic equations.
 # Fields
 $(TYPEDFIELDS)
 """
-struct Response{P,T,J}
-    "The readout of each output harmonic (rows) from the harmonic variables."
-    readout::Matrix{ComplexF64}
+struct Response{R,P,T,J}
+    """
+    The readout of each output harmonic (rows) from the harmonic variables, and from the
+    force along the ansatz term of each harmonic variable that enters the ansatz directly, as
+    their real and imaginary parts compiled as functions of the steady state.
+    """
+    readout::R
     """
     The forcing of the harmonic equations, compiled as a function of the steady state, and
     the force of each input channel (columns) along the ansatz terms.
@@ -183,14 +187,30 @@ function Response(res::Result, var, frame::ResponseFrame)
     # a harmonic is read out from `z` at `+ω`, and from `z*` at `-ω` if the variable is real
     outputs = [(h, s) for h in selected for s in output_signs(frame, hvs, h)]
 
+    # a harmonic `A cos(ωt) + B sin(ωt)` of the ansatz is read out from `A + iB` at `+ω`, and
+    # from `A - iB` at `-ω`, linearised in the harmonic variables
     n = length(hvs)
-    readout = zeros(ComplexF64, length(outputs), n)
+    x = natural_variable(hvs, var)
+    series, feedthrough = eom.ansatz[x], eom.ansatz_forcing[x]
+    symbols = Num[hv.symbol for hv in hvs]
+    real_part = zeros(Num, length(outputs), 2n)
+    imaginary_part = zeros(Num, length(outputs), 2n)
     for (k, (h, s)) in enumerate(outputs)
-        if s == 0
-            readout[k, only(h)] = 1
-        else
-            readout[k, h[1]], readout[k, h[2]] = 1 / 2, s * im / 2
+        ω = frame_frequency(hvs, h)
+        own = findall(c -> isequal(Symbolics.expand(c.frequency - ω), 0), series)
+        A = sum(i -> series[i].cosine, own; init=Num(0))
+        B = sum(i -> series[i].sine, own; init=Num(0))
+        for j in 1:n
+            ∂A = Symbolics.derivative(A, symbols[j])
+            ∂B = Symbolics.derivative(B, symbols[j])
+            ∂A_f = sum(i -> feedthrough[i, j].cosine, own; init=Num(0))
+            ∂B_f = sum(i -> feedthrough[i, j].sine, own; init=Num(0))
+            real_part[k, j], real_part[k, n + j] = (s == 0 ? (∂A, ∂A_f) : (∂A, ∂A_f) ./ 2)
+            imaginary_part[k, j], imaginary_part[k, n + j] = s .* (∂B, ∂B_f) ./ 2
         end
+    end
+    readout = map((real_part, imaginary_part)) do M
+        return compiled(res, Num[QuestBase.substitute_all(x, brackets) for x in M])
     end
     # a pair is forced through its amplitude u + iv from `+ω`, and through u - iv from `-ω`:
     # along its ansatz terms by `1` and `∓i`, which the forcing maps onto the equations
@@ -249,11 +269,16 @@ function amplitudes(resp::Response, res::Result, branch, i, Ω_range)
     forcing, weights = resp.probe
     probe = forcing(vals) * weights
     δs, ks = resp.detunings(vals, Ω_range)
+    readout = first(resp.readout)(vals) + im * last(resp.readout)(vals)
+    n = size(probe, 1)
+    # the response of the harmonic variables, and the force that enters the ansatz directly
+    feedthrough = view(readout, :, (n + 1):(2n)) * weights
     A = zeros(ComplexF64, length(Ω_range), size(probe, 2))
     for j in eachindex(δs)
         δ = δs[j]
         response = (-δ^2 * J2 - im * δ * J1 + J0) \ probe
-        A[j, :] = transpose(view(resp.readout, ks[j], :)) * response
+        A[j, :] =
+            transpose(response) * view(readout, ks[j], 1:n) + view(feedthrough, ks[j], :)
     end
     return A, ks
 end
@@ -279,10 +304,12 @@ function var_harmonics(res::Result)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
     any(hv -> hv.kind == LimitCycleFrequency, eom.variables) &&
         error("The linear response of a limit cycle is not implemented.")
-    size(eom.forcing, 2) == length(eom.variables) || error(
-        "The harmonic equations do not record how a force on the natural equations enters \
+    n = length(eom.variables)
+    size(eom.forcing, 2) == n && all(M -> size(M, 2) == n, values(eom.ansatz_forcing)) ||
+        error(
+            "The harmonic equations do not record how a force on the natural equations enters \
         them. Derive them with `get_harmonic_equations` or `get_krylov_equations`.",
-    )
+        )
     return eom.variables
 end
 

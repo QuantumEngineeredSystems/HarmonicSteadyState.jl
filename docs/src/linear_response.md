@@ -21,9 +21,11 @@ its harmonic equations as the force ``\mathbf{f}`` on
 the equations linearised around the steady state. How it enters is recorded by the harmonic
 equations as their `forcing`. For harmonic balance equations it is the force projected onto
 each harmonic. Krylov-Bogoliubov equations divide it by the mass and rotate it, and
-rearranging the equations mixes it between them. For mean-field equations
-``\dot{a} = \dots + \xi`` it is the input ``\xi`` of input-output theory, which also drives
-the higher moments of ``a``, such as ``\langle a^\dagger a \rangle``. Time dependences
+rearranging the equations mixes it between them. For mean-field equations, an average
+``\langle O \rangle`` is probed by the perturbation of the Hamiltonian that couples to it,
+``i(\xi O^\dagger - \xi^* O)`` if it is complex and ``-f O`` if it is real. For a mode
+``a``, this is the input ``\dot{a} = \dots + \xi`` of input-output theory, which also
+drives the higher moments of ``a``, such as ``\langle a^\dagger a \rangle``. Time dependences
 go as ``e^{-i\Omega t}``. A pair of quadratures ``(u, v)`` of a harmonic ``\omega`` describes
 the complex amplitude ``z = u + i v`` of the real variable
 ``\mathrm{Re}[z\, e^{-i\omega t}]``. For mean-field equations,
@@ -157,9 +159,10 @@ natural ones. The noise spectrum includes every frequency the steady state conve
 ``3\omega`` also holds the noise close to ``\omega``, converted by ``2\omega``. These
 frequencies differ, so their contributions add up incoherently.
 
-Krylov-Bogoliubov equations beyond first order are in averaged variables, which differ from
-the harmonics of the natural variable at that order. Their response, as their steady states,
-is that of the averaged variables.
+The response is read out from the harmonics of the natural variable, as the harmonic
+equations record them in their `ansatz`. Krylov-Bogoliubov equations beyond first order are
+in averaged variables, from which the natural variable follows by the near-identity
+transformation of the averaging, as in `to_lab_frame`.
 
 A problem built from explicitly entered equations does not retain the harmonic variables, so
 its response is undefined, as is that of harmonic equations that do not record their `forcing`. The linear response of a limit cycle is not implemented.

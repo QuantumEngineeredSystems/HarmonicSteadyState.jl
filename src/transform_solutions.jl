@@ -271,6 +271,9 @@ end
     to_lab_frame(soln::OrderedDict, res::Result, nat_var::Num, times)
 
 Transform a solution into the lab frame (i.e., invert the harmonic ansatz) for the natural variable `x` for `times`. You can also compute the velocity by passing `d(x,t)` for the natural variable `x`.
+For Krylov-Bogoliubov equations beyond first order, the natural variable follows from the
+averaged variables by the near-identity transformation of the averaging, with the higher
+harmonics it generates.
 Either extract the solution from `res::Result` by `index` and `branch` or input `soln::OrderedDict` explicitly.
 """
 function to_lab_frame(soln::OrderedDict, res::Result, nat_var::Num, times)
@@ -285,61 +288,30 @@ function to_lab_frame(soln::OrderedDict, res::Result, nat_var::Num, times)
     what = "transform a solution to the lab frame"
     eom = _harmonic_equation(res, what)
     _natural_equation(eom, what) # the harmonic ansatz is only invertible in the lab frame
-    vars = filter(x -> isequal(x.natural_variable, var), eom.variables)
-
-    return if Symbolics.is_derivative(unwrap(nat_var))
-        _to_lab_frame_velocity(soln, vars, times)
-    else
-        _to_lab_frame(soln, vars, times)
+    # the ansatz holds the harmonic variables with brackets, the solution without
+    brackets = Dict(hv.symbol => remove_brackets(hv.symbol) for hv in eom.variables)
+    value(x) = real(
+        SymbolicUtils.unwrap_const(
+            SymbolicUtils.unwrap(
+                substitute_all(substitute_all(SymbolicUtils.unwrap(x), brackets), soln)
+            ),
+        ),
+    )
+    haskey(eom.ansatz, var) || error(
+        "$var is not a natural variable of the system: $(join(keys(eom.ansatz), ", "))."
+    )
+    velocity = Symbolics.is_derivative(unwrap(nat_var))
+    timetrace = zeros(length(times))
+    for c in eom.ansatz[var]
+        ω, A, B = value(c.frequency), value(c.cosine), value(c.sine)
+        timetrace .+= if velocity
+            ω .* (B .* cos.(ω .* times) .- A .* sin.(ω .* times))
+        else
+            A .* cos.(ω .* times) .+ B .* sin.(ω .* times)
+        end
     end
+    return timetrace
 end
 function to_lab_frame(res::Result, nat_var::Num, times; index::Int, branch::Int)
     return to_lab_frame(res[index][branch], res, nat_var, times)
-end
-
-function _to_lab_frame_velocity(soln, vars, times)
-    timetrace = zeros(length(times))
-    for var in vars
-        val = real(
-            SymbolicUtils.unwrap_const(
-                SymbolicUtils.unwrap(
-                    substitute_all(SymbolicUtils.unwrap(remove_brackets(var)), soln)
-                ),
-            ),
-        )
-        ω = real(
-            SymbolicUtils.unwrap_const(SymbolicUtils.unwrap(substitute_all(var.ω, soln)))
-        )
-        if var.kind == CosineQuadrature
-            timetrace .+= -ω * val * sin.(ω * times)
-        elseif var.kind == SineQuadrature
-            timetrace .+= ω * val * cos.(ω * times)
-        end
-    end
-    return timetrace
-end
-
-function _to_lab_frame(soln, vars, times)::Vector{AbstractFloat}
-    timetrace = zeros(length(times))
-
-    for var in vars
-        val = real(
-            SymbolicUtils.unwrap_const(
-                SymbolicUtils.unwrap(
-                    substitute_all(SymbolicUtils.unwrap(remove_brackets(var)), soln)
-                ),
-            ),
-        )
-        ω = real(
-            SymbolicUtils.unwrap_const(SymbolicUtils.unwrap(substitute_all(var.ω, soln)))
-        )
-        if var.kind == CosineQuadrature
-            timetrace .+= val * cos.(ω * times)
-        elseif var.kind == SineQuadrature
-            timetrace .+= val * sin.(ω * times)
-        elseif var.kind == ZeroHarmonic
-            timetrace .+= val
-        end
-    end
-    return timetrace
 end

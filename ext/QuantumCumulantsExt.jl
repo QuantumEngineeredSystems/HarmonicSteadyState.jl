@@ -177,8 +177,11 @@ function QuestBase.HarmonicEquation(
     forcing = Num.(first(add_iv(forcing, raw_vars, MFeqs.iv)))
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
+    # the probe of an average enters its equations, not the ansatz
+    ansatz = QuestBase.harmonic_ansatz(hvars)
+    ansatz_forcing = QuestBase.unforced_ansatz(ansatz, length(hvars))
     return QuestBase.HarmonicEquation(
-        equations_lhs, hvars, Num.(parameters), jac, forcing, MFeqs
+        equations_lhs, hvars, Num.(parameters), jac, forcing, ansatz, ansatz_forcing, MFeqs
     )
 end
 
@@ -231,10 +234,9 @@ function input_forcing(MFeqs, averages, ops, eqs_real, vars, parameters)
     outside = filter(Symbolics.get_variables(forcing)) do v
         return !any(x -> isequal(x, v), [vars; parameters])
     end
-    isempty(outside) || error(
-        "The probe of an average drives averages outside the mean-field equations: \
-        $(join(outside, ", ")). Complete the equations with them.",
-    )
+    isempty(outside) ||
+        error("The probe of an average drives averages outside the mean-field equations: \
+        $(join(outside, ", ")). Complete the equations with them.")
     return forcing
 end
 

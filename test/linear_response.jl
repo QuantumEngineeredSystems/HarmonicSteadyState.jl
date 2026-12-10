@@ -132,11 +132,27 @@ end
         )
         return first.(solution.u)[1:(end - 1)], solution.t[1:(end - 1)]
     end
+    # Krylov-Bogoliubov equations read the response out through their full ansatz, which
+    # improves on first order by an order of the detuning from the harmonic
+    krylov = map((1, 2)) do order
+        r = get_steady_states(
+            get_krylov_equations(diff_eq; order), ω => [1.0], fixed; show_progress=false
+        )
+        b = argmin(map(s -> abs(real(s[1]) - u) + abs(real(s[2]) - v), only(r.solutions)))
+        return r, b
+    end
     for Ω in (0.9, 1.1, 1.3)
         (probed, ts), (unprobed, _) = displacement(Ω, ε), displacement(Ω, 0.0)
         measured = 2 / T * sum((probed .- unprobed) .* cis.(Ω .* ts)) * dt / ε
         χ = only(get_susceptibility(result, x, branch, LabFrame(); Ω_range=[Ω]))
         @test χ ≈ measured rtol = 1e-2
+        first_order, second_order = map(krylov) do (r, b)
+            return abs(
+                only(get_susceptibility(r, x, b, LabFrame(); Ω_range=[Ω])) - measured
+            )
+        end
+        @test second_order < first_order / 4
+        @test second_order < 4e-2 * abs(measured)
     end
 end
 
