@@ -173,7 +173,11 @@ function QuestBase.HarmonicEquation(MFeqs::MeanfieldEquations, parameters; frequ
 
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
-    return QuestBase.HarmonicEquation(equations_lhs, hvars, Num.(parameters), jac, MFeqs)
+    # a force on `ȧ = …` enters each equation as itself
+    forcing = Num[i == j for i in eachindex(vars), j in eachindex(vars)]
+    return QuestBase.HarmonicEquation(
+        equations_lhs, hvars, Num.(parameters), jac, forcing, MFeqs
+    )
 end
 
 """

@@ -140,11 +140,14 @@ channels through which a force on its equation enters the harmonic equations.
 # Fields
 $(TYPEDFIELDS)
 """
-struct Response{T,J}
+struct Response{P,T,J}
     "The readout of each output harmonic (rows) from the harmonic variables."
     readout::Matrix{ComplexF64}
-    "The force of each input channel (columns) on the harmonic equations."
-    probe::Matrix{ComplexF64}
+    """
+    The forcing of the harmonic equations, compiled as a function of the steady state, and
+    the force of each input channel (columns) along the ansatz terms.
+    """
+    probe::P
     "The input channel of each output harmonic that is driven at its own frequency."
     direct::Vector{Int}
     """
@@ -158,6 +161,7 @@ end
 
 function Response(res::Result, var, frame::ResponseFrame)
     hvs = var_harmonics(res)
+    forcing = HarmonicSteadyState._harmonic_equation(res, "compute a linear response").forcing
     inputs = harmonics_of(hvs, natural_variable(hvs, var))
     outputs = selected_harmonics(hvs, inputs, var)
     frame isa HarmonicFrame && length(outputs) > 1 && error(
@@ -174,16 +178,18 @@ function Response(res::Result, var, frame::ResponseFrame)
             readout[k, only(h)] = 1
         end
     end
-    # a pair is forced through its amplitude u + iv from `+ω`, and through u - iv from `-ω`
+    # a pair is forced through its amplitude u + iv from `+ω`, and through u - iv from `-ω`:
+    # along its ansatz terms by `1` and `∓i`, which the forcing maps onto the equations
     channels = [(h, s) for h in inputs for s in (length(h) == 2 ? (1, -1) : (0,))]
-    probe = zeros(ComplexF64, n, length(channels))
+    weights = zeros(ComplexF64, n, length(channels))
     for (c, (h, s)) in enumerate(channels)
         if s == 0
-            probe[only(h), c] = 1
+            weights[only(h), c] = 1
         else
-            probe[h[1], c], probe[h[2], c] = 1, -s * im
+            weights[h[1], c], weights[h[2], c] = 1, -s * im
         end
     end
+    probe = compiled(res, forcing), weights
     direct = [findfirst(==((k, length(k) == 2 ? 1 : 0)), channels) for k in outputs]
 
     detunings = frame_detunings(frame, res, hvs, outputs, var)
@@ -225,11 +231,13 @@ function amplitudes(resp::Response, res::Result, branch, i, Ω_range)
     b = branch isa Integer ? branch : branch[i]
     vals = get_variable_solutions(res; branch=b, index=i)
     J0, J1, J2 = map(J -> J(vals), resp.derivatives)
+    forcing, weights = resp.probe
+    probe = forcing(vals) * weights
     δs, ks = resp.detunings(vals, Ω_range)
-    A = zeros(ComplexF64, length(Ω_range), size(resp.probe, 2))
+    A = zeros(ComplexF64, length(Ω_range), size(probe, 2))
     for j in eachindex(δs)
         δ = δs[j]
-        response = (-δ^2 * J2 - im * δ * J1 + J0) \ resp.probe
+        response = (-δ^2 * J2 - im * δ * J1 + J0) \ probe
         A[j, :] = transpose(view(resp.readout, ks[j], :)) * response
     end
     return A, ks
@@ -258,15 +266,9 @@ function var_harmonics(res::Result)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
     any(hv -> hv.kind == LimitCycleFrequency, eom.variables) &&
         error("The linear response of a limit cycle is not implemented.")
-    # the probe enters the right-hand side, which holds only for the orientation of the
-    # natural equation, with the derivatives on the left
-    derivatives_on_right = any(eom.equations) do eq
-        return any(Symbolics.is_derivative, Symbolics.get_variables(eq.rhs))
-    end
-    derivatives_on_right && error(
-        "The harmonic equations have their derivatives on the right-hand side, as \
-        Krylov-Bogoliubov equations do. They are not projections of the natural equation, \
-        so their response to a force on it is not implemented.",
+    size(eom.forcing, 2) == length(eom.variables) || error(
+        "The harmonic equations do not record how a force on the natural equations enters \
+        them. Derive them with `get_harmonic_equations` or `get_krylov_equations`.",
     )
     return eom.variables
 end

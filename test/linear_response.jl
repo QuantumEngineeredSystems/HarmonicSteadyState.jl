@@ -58,6 +58,11 @@ end
         show_progress=false,
     )
     @test_throws ErrorException get_susceptibility(explicit, u, 1, frame; Ω_range)
+    # nor do harmonic equations that do not record their forcing
+    unforced = copy(harmonic_eq)
+    unforced.forcing = zeros(Num, length(unforced.equations), 0)
+    unforced_result = get_steady_states(unforced, varied, fixed; show_progress=false)
+    @test_throws ErrorException get_susceptibility(unforced_result, x, 1, frame; Ω_range)
 end
 
 @testset "exact response of a linear oscillator" begin
@@ -142,8 +147,33 @@ end
     varied = ω => range(0.95, 1.1, 10)
     result = get_steady_states(kylov_eq, varied, fixed)
 
-    # Krylov-Bogoliubov equations are no projections of the natural equation
-    @test_throws ErrorException get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)
+    @test size(get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)) ==
+        (length(Ω_range), 10)
+end
+
+@testset "forcing of transformed equations" begin
+    # Krylov-Bogoliubov and rearranged equations are no projections of the natural equation;
+    # their forcing makes a slow flow exact at the drive for a linear oscillator, with a mass
+    @variables ω, ω0, F, γ, m, t, x(t)
+    diff_eq = DifferentialEquation(
+        m * d(x, t, 2) + ω0^2 * x + γ * d(x, t) ~ F * cos(ω * t), x
+    )
+    add_harmonic!(diff_eq, x, ω)
+    fixed = (ω0 => 1.0, γ => 0.05, F => 0.1, m => 2.0)
+    drives = range(0.6, 0.8, 5)
+    exact = [1 / (1 - 2ωd^2 - 0.05im * ωd) for ωd in drives]
+    for eom in (
+        get_krylov_equations(diff_eq; order=1),
+        get_krylov_equations(diff_eq; order=2),
+        rearrange_standard(get_harmonic_equations(diff_eq)),
+    )
+        result = get_steady_states(eom, ω => drives, fixed; show_progress=false)
+        χ = [
+            only(get_susceptibility(result, x, 1, LabFrame(); Ω_range=[ωd])[:, i]) for
+            (i, ωd) in enumerate(drives)
+        ]
+        @test χ ≈ exact
+    end
 end
 
 @testset "eigenvalues" begin
