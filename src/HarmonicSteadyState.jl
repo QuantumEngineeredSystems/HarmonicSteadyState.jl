@@ -13,6 +13,7 @@ using QuestBase:
     CosineQuadrature,
     SineQuadrature,
     ZeroHarmonic,
+    RealPart,
     LimitCycleFrequency,
     source,
     source_type

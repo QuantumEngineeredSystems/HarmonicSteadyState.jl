@@ -232,6 +232,8 @@ struct SecondOrderSpectrum{G0,G1,G2,H}
     spacing::Rational{Int}
     "The cosine and sine quadratures of each harmonic, as pairs of variable indices."
     quadratures::Vector{Tuple{Int,Int}}
+    "The real and imaginary parts `(u, v)` of the amplitude of each harmonic of a complex variable."
+    complex_pairs::Vector{Tuple{Int,Int}}
     "The variables of zero harmonics."
     zero_harmonics::Vector{Int}
     "The number of Floquet exponents, the orders of the natural equations summed."
@@ -285,7 +287,8 @@ $(TYPEDSIGNATURES)
 
 The mean frequency in the lab frame of the perturbation `δu` with eigenvalue `λ`, weighted by
 its power, for the harmonic frequencies `ωs` of the variables. A quadrature pair `(δuₖ, δvₖ)`
-oscillates at `Im λ ± ωₖ` with amplitudes `|δuₖ ∓ i δvₖ| / 2`.
+oscillates at `Im λ ± ωₖ` with amplitudes `|δuₖ ∓ i δvₖ| / 2`, and the amplitude
+`(δuₖ + i δvₖ) e^{-iωₖt}` of a complex variable at `Im λ - ωₖ`.
 """
 function lab_frequency(s::SecondOrderSpectrum, λ::Number, δu::AbstractVector, ωs::Vector)
     power = sum(i -> abs2(δu[i]), s.zero_harmonics; init=0.0)
@@ -294,6 +297,11 @@ function lab_frequency(s::SecondOrderSpectrum, λ::Number, δu::AbstractVector, 
         up, down = abs2(δu[c] - im * δu[q]) / 4, abs2(δu[c] + im * δu[q]) / 4
         power += up + down
         moment += (up - down) * ωs[c]
+    end
+    for (u, v) in s.complex_pairs
+        amplitude = abs2(δu[u] + im * δu[v])
+        power += amplitude
+        moment -= amplitude * ωs[u]
     end
     return imag(λ) + moment / power
 end

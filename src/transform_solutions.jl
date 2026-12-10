@@ -315,3 +315,44 @@ end
 function to_lab_frame(res::Result, nat_var::Num, times; index::Int, branch::Int)
     return to_lab_frame(res[index][branch], res, nat_var, times)
 end
+
+"""
+    to_lab_frame(res::Result, a::Complex{Num}, times; index::Int, branch::Int)
+    to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
+
+The complex variable `a` at `times` in the lab frame, `a(t) = Σ (u + i v) e^{-iωt}` over the
+terms of its ansatz. Pass `d(a, t)` for its derivative.
+"""
+function to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
+    velocity = Symbolics.is_derivative(unwrap(a.re))
+    velocity &&
+        QuestBase.count_derivatives(a.re) > 1 &&
+        throw(ArgumentError("Only the first derivative is supported"))
+    part = velocity ? first(Symbolics.arguments(unwrap(a.re))) : unwrap(a.re)
+    var = Num(only(Symbolics.arguments(part)))
+    what = "transform a solution to the lab frame"
+    eom = _harmonic_equation(res, what)
+    _natural_equation(eom, what)
+    haskey(eom.ansatz, var) || error(
+        "$var is not a natural variable of the system: $(join(keys(eom.ansatz), ", "))."
+    )
+    brackets = Dict(hv.symbol => remove_brackets(hv.symbol) for hv in eom.variables)
+    value(x) = real(
+        SymbolicUtils.unwrap_const(
+            SymbolicUtils.unwrap(
+                substitute_all(substitute_all(SymbolicUtils.unwrap(x), brackets), soln)
+            ),
+        ),
+    )
+    timetrace = zeros(ComplexF64, length(times))
+    for c in eom.ansatz[var]
+        ω = value(c.frequency)
+        amplitude = complex(value(c.cosine), value(c.sine))
+        velocity && (amplitude *= -im * ω)
+        timetrace .+= amplitude .* cis.(-ω .* times)
+    end
+    return timetrace
+end
+function to_lab_frame(res::Result, a::Complex{Num}, times; index::Int, branch::Int)
+    return to_lab_frame(res[index][branch], res, a, times)
+end

@@ -96,10 +96,13 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
     sym_order = _free_symbols(res)
     # each natural variable has as many Floquet exponents as the order of its equation
     natural = [hv.natural_variable for hv in eom.variables]
-    exponents = sum(unique(natural)) do x
-        return any(!iszero, J2[:, findall(isequal(x), natural)]) ? 2 : 1
-    end
     hvs = eom.variables
+    # a complex variable has a Floquet exponent for its real part and one for its imaginary part
+    exponents = sum(unique(natural)) do x
+        own = findall(isequal(x), natural)
+        parts = any(i -> hvs[i].kind == RealPart, own) ? 2 : 1
+        return parts * (any(!iszero, J2[:, own]) ? 2 : 1)
+    end
     harmonics = Num[hv.kind == ZeroHarmonic ? 0 : hv.ω for hv in hvs]
     reference, spacing = copy_spacing(substitute_all(harmonics, rules))
     quadratures = map(findall(hv -> hv.kind == CosineQuadrature, hvs)) do c
@@ -110,6 +113,7 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
         end
         return (c, something(q))
     end
+    complex_pairs = [(i, i + 1) for i in findall(hv -> hv.kind == RealPart, hvs)]
     return SecondOrderSpectrum(
         compile_matrix(_get_J_matrix(eom; order=0), sym_order; rules),
         compile_matrix(_get_J_matrix(eom; order=1), sym_order; rules),
@@ -118,6 +122,7 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
         reference,
         spacing,
         quadratures,
+        complex_pairs,
         findall(hv -> hv.kind == ZeroHarmonic, hvs),
         exponents,
     )

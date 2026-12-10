@@ -423,3 +423,11 @@ function compiled(res::Result, M::Matrix{Num})
         M, HarmonicSteadyState._free_symbols(res); rules=res.fixed_parameters
     )
 end
+
+# a complex variable `a(t)::Complex` responds as its natural variable `a(t)`
+for f in (:get_susceptibility, :get_noise_spectrum)
+    @eval function $f(res::Result, a::Complex{Num}, branch, frame::ResponseFrame; kwargs...)
+        natural = Num(only(Symbolics.arguments(Symbolics.unwrap(a.re))))
+        return $f(res, natural, branch, frame; kwargs...)
+    end
+end
