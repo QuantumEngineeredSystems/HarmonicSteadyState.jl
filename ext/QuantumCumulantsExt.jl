@@ -2,7 +2,7 @@ module QuantumCumulantsExt
 
 using QuantumCumulants: QuantumCumulants, average, meanfield, MeanfieldEquations
 using QuantumCumulants.SecondQuantizedAlgebra: QField, QAdd
-using Symbolics: Symbolics, Num, expand
+using Symbolics: Symbolics, Num, expand, @variables
 using SymbolicUtils: SymbolicUtils
 using HarmonicSteadyState: HarmonicSteadyState, Result, ResponseFrame
 using QuestBase: QuestBase
@@ -23,13 +23,14 @@ function find_conjugate_pairs(ops)
 end
 
 """
-The real variables of the averages `ops_av` of the conjugate pairs of operators
-`conjugate_pairs`, `⟨a⟩ = aᵣ + i aᵢ` for a complex average and `⟨a⁺a⟩ = a⁺aᵣ` for a real one,
-with the name, operator index and realness of each average, and the right-hand sides
-`equations` in these variables.
+The mean-field equations `equations` of the averages `ops_av` of the conjugate pairs of
+operators `conjugate_pairs`, as a `DifferentialEquation` in `iv`: a complex average `⟨a⟩` is a
+complex variable `a(t)::Complex`, held by its parts `aᵣ` and `aᵢ`, and a real one, such as
+`⟨a⁺a⟩`, a real variable `a⁺aᵣ`. Also returns the variable, operator index, name and realness
+of each average.
 """
-function convert_to_symbolics(equations, ops_av, conjugate_pairs)
-    variables = Num[]
+function mean_field_equation(equations, ops_av, conjugate_pairs, iv)
+    variables = Union{Num,Complex{Num}}[]
     averages = Tuple{Int,String,Bool}[] # operator, name and realness of each average
     values = Dict{Any,Union{Num,Complex{Num}}}()
     for (i, j) in conjugate_pairs
@@ -42,19 +43,23 @@ function convert_to_symbolics(equations, ops_av, conjugate_pairs)
             "'" => "⁺",
             " " => "",
         )
-        real_part = Symbolics.variable(Symbol(name * "ᵣ"))
-        push!(variables, real_part)
         push!(averages, (i, name, i == j))
         if i == j
-            values[Symbolics.unwrap(ops_av[i])] = real_part
+            x = QuestBase.declare_variable(name * "ᵣ", Num(iv))
+            values[Symbolics.unwrap(ops_av[i])] = x
+            push!(variables, x)
         else
-            imaginary_part = Symbolics.variable(Symbol(name * "ᵢ"))
-            push!(variables, imaginary_part)
-            values[Symbolics.unwrap(ops_av[i])] = real_part + im * imaginary_part
-            values[Symbolics.unwrap(ops_av[j])] = real_part - im * imaginary_part
+            z = only(@variables $(Symbol(name))(iv)::Complex)
+            values[Symbolics.unwrap(ops_av[i])] = z
+            values[Symbolics.unwrap(ops_av[j])] = conj(z)
+            push!(variables, z)
         end
     end
-    return variables, averages, [complex_value(eq, values) for eq in equations]
+    eqs = [
+        QuestBase.d(x, Num(iv)) ~ complex_value(eq, values) for
+        (x, eq) in zip(variables, equations)
+    ]
+    return QuestBase.DifferentialEquation(eqs, variables), averages
 end
 
 """
@@ -86,28 +91,11 @@ function compute_real_equations(eqs::MeanfieldEquations)
         isnothing(k) && error("The mean-field equations have no equation for $(ops[i]).")
         return eqs.equations[k].rhs
     end
-    vars, averages, eqs_complex = convert_to_symbolics(equations, ops_av, conjugate_pairs)
-
+    diff_eq, averages = mean_field_equation(equations, ops_av, conjugate_pairs, eqs.iv)
     # the real part of each equation, then the imaginary part unless the average is real
-    eqs_real = Num[]
-    for ((_, name, is_real), eq) in zip(averages, expand.(eqs_complex))
-        push!(eqs_real, real(eq))
-        if is_real
-            iszero(imag(eq)) || error("The equation of the real average $name is complex.")
-        else
-            push!(eqs_real, imag(eq))
-        end
-    end
-    return eqs_real, Num.(vars), ops, averages
-end
-
-function add_iv(eqs, vars, iv)
-    var_new = map(vars) do var
-        return QuestBase.declare_variable(string(var), iv)
-    end
-    subs = Dict(zip(vars, var_new))
-    eqs_new = QuestBase.substitute_all(eqs, subs)
-    return eqs_new, var_new
+    vars = collect(keys(diff_eq.equations))
+    eqs_real = Num[expand(diff_eq.equations[x].rhs) for x in vars]
+    return eqs_real, vars, ops, averages
 end
 
 function HarmonicSteadyState.HomotopyContinuationProblem(
@@ -141,13 +129,11 @@ of input-output theory, `ċ = … + ξ`, which also drives the higher moments of
 function QuestBase.HarmonicEquation(
     MFeqs::MeanfieldEquations, parameters; frequencies=Dict()
 )
-    eqs_real, raw_vars, ops, averages = compute_real_equations(MFeqs)
-    equations_lhs, vars = eqs_real, raw_vars
+    eqs_real, vars, ops, averages = compute_real_equations(MFeqs)
     check_frequencies(frequencies, ops, parameters)
-    @assert length(equations_lhs) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
-    equations_lhs, vars = add_iv(equations_lhs, vars, MFeqs.iv)
+    @assert length(eqs_real) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
 
-    eqs_jac, vars_jac = QuestBase.remove_brackets(equations_lhs, vars)
+    eqs_jac, vars_jac = QuestBase.remove_brackets(eqs_real, vars)
     jac = HarmonicSteadyState.get_Jacobian(eqs_jac, vars_jac)
 
     # the variables come in the order of the averages, the real part before the imaginary
@@ -175,11 +161,10 @@ function QuestBase.HarmonicEquation(
 
     equations_lhs = map(enumerate(vars)) do (idx, var)
         dvar = QuestBase.d(var, MFeqs.iv)
-        return dvar ~ equations_lhs[idx] # derivatives on the left, as in HarmonicBalance
+        return dvar ~ eqs_real[idx] # derivatives on the left, as in HarmonicBalance
     end
 
-    forcing = input_forcing(MFeqs, averages, ops, eqs_real, raw_vars, Num.(parameters))
-    forcing = Num.(first(add_iv(forcing, raw_vars, MFeqs.iv)))
+    forcing = input_forcing(MFeqs, averages, ops, eqs_real, vars, Num.(parameters))
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
     # the probe of an average enters its equations, not the ansatz
