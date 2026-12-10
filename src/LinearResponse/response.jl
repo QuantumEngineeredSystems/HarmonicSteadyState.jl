@@ -3,8 +3,8 @@
 
 Calculate the eigenvalues of the [`stability_spectrum`](@ref HarmonicSteadyState.stability_spectrum)
 of a `branch` for a one dimensional sweep in the [`Result`](@ref HarmonicSteadyState.Result)
-struct. These are the eigenvalues of the Jacobian of the slow flow, or those of the quadratic
-eigenvalue problem if the harmonic equations keep the second slow-time derivatives.
+struct. These are the eigenvalues of the Jacobian of the slow flow, or those of the polynomial
+eigenvalue problem if the harmonic equations keep higher slow-time derivatives.
 
 # Arguments
 - `res::Result`: Result object containing solutions and jacobian information

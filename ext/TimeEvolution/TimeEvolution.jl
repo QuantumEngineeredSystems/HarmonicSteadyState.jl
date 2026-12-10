@@ -15,6 +15,9 @@ using HarmonicSteadyState:
     SteadyState
 
 using QuestBase:
+    QuestBase,
+    d,
+    var_name,
     rearrange_standard,
     is_rearranged,
     substitute_all,

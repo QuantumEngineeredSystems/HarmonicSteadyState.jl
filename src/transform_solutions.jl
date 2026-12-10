@@ -270,16 +270,14 @@ end
     to_lab_frame(res::Result, x::Num, times; index::Int, branch::Int)
     to_lab_frame(soln::OrderedDict, res::Result, nat_var::Num, times)
 
-Transform a solution into the lab frame (i.e., invert the harmonic ansatz) for the natural variable `x` for `times`. You can also compute the velocity by passing `d(x,t)` for the natural variable `x`.
+Transform a solution into the lab frame (i.e., invert the harmonic ansatz) for the natural variable `x` for `times`. Pass `d(x, t, k)` for its `k`-th derivative.
 For Krylov-Bogoliubov equations beyond first order, the natural variable follows from the
 averaged variables by the near-identity transformation of the averaging, with the higher
 harmonics it generates.
 Either extract the solution from `res::Result` by `index` and `branch` or input `soln::OrderedDict` explicitly.
 """
 function to_lab_frame(soln::OrderedDict, res::Result, nat_var::Num, times)
-    QuestBase.count_derivatives(nat_var) > 2 &&
-        throw(ArgumentError("Only the first derivative is supported"))
-
+    k = QuestBase.count_derivatives(nat_var)
     var = if Symbolics.is_derivative(unwrap(nat_var))
         wrap(first(Symbolics.arguments(unwrap(nat_var))))
     else
@@ -300,15 +298,12 @@ function to_lab_frame(soln::OrderedDict, res::Result, nat_var::Num, times)
     haskey(eom.ansatz, var) || error(
         "$var is not a natural variable of the system: $(join(keys(eom.ansatz), ", "))."
     )
-    velocity = Symbolics.is_derivative(unwrap(nat_var))
     timetrace = zeros(length(times))
     for c in eom.ansatz[var]
         ω, A, B = value(c.frequency), value(c.cosine), value(c.sine)
-        timetrace .+= if velocity
-            ω .* (B .* cos.(ω .* times) .- A .* sin.(ω .* times))
-        else
-            A .* cos.(ω .* times) .+ B .* sin.(ω .* times)
-        end
+        # the `k`-th derivative advances the phase by `kπ/2`
+        θ = ω .* times .+ k * π / 2
+        timetrace .+= ω^k .* (A .* cos.(θ) .+ B .* sin.(θ))
     end
     return timetrace
 end
@@ -321,14 +316,11 @@ end
     to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
 
 The complex variable `a` at `times` in the lab frame, `a(t) = Σ (u + i v) e^{-iωt}` over the
-terms of its ansatz. Pass `d(a, t)` for its derivative.
+terms of its ansatz. Pass `d(a, t, k)` for its `k`-th derivative.
 """
 function to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
-    velocity = Symbolics.is_derivative(unwrap(a.re))
-    velocity &&
-        QuestBase.count_derivatives(a.re) > 1 &&
-        throw(ArgumentError("Only the first derivative is supported"))
-    part = velocity ? first(Symbolics.arguments(unwrap(a.re))) : unwrap(a.re)
+    k = QuestBase.count_derivatives(a.re)
+    part = k > 0 ? first(Symbolics.arguments(unwrap(a.re))) : unwrap(a.re)
     var = Num(only(Symbolics.arguments(part)))
     what = "transform a solution to the lab frame"
     eom = _harmonic_equation(res, what)
@@ -348,7 +340,7 @@ function to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
     for c in eom.ansatz[var]
         ω = value(c.frequency)
         amplitude = complex(value(c.cosine), value(c.sine))
-        velocity && (amplitude *= -im * ω)
+        amplitude *= (-im * ω)^k
         timetrace .+= amplitude .* cis.(-ω .* times)
     end
     return timetrace

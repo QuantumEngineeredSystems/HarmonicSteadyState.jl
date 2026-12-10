@@ -19,6 +19,10 @@ The right-hand side is compiled once; each evaluation only computes numerical sw
 If `u0` is specified, it is used as an initial condition; otherwise state values are read in
 harmonic-variable order from `fixed_parameters`. Both harmonic symbols and the bracket-free
 symbols returned by `get_single_solution` are accepted.
+
+Harmonic equations that keep higher slow-time derivatives of a variable, such as `ü` of an
+unrotated second-order variable, are lowered to first order: the state holds each variable
+followed by its derivatives below its order, which start at zero unless `u0` gives them.
 """
 function OrdinaryDiffEqTsit5.ODEProblem(
     eom::HarmonicEquation,
@@ -39,12 +43,27 @@ function OrdinaryDiffEqTsit5.ODEProblem(
     for variable in vcat(vars, declare_variables(eom))
         delete!(fixed, variable)
     end
-    rhs = real.(substitute_all(Num.(getfield.(eom.equations, :lhs)), fixed))
+    time = only(get_independent_variables(eom))
+    # the derivatives below the order of each variable are states of their own
+    orders = [max(QuestBase.derivative_order(eom, u), 1) for u in vars]
+    lower = [
+        (u, k, Symbolics.variable(Symbol(var_name(u), "ˍT", k))) for
+        (u, p) in zip(vars, orders) for k in 1:(p - 1)
+    ]
+    states = vcat(vars, last.(lower))
+    derivatives = Dict{Num,Num}(d(u, time, k) => s for (u, k, s) in lower)
+    highest = substitute_all(Num.(getfield.(eom.equations, :lhs)), derivatives)
+    # the `k`-th derivative of `u` changes at the rate of the next, the highest by its equation
+    rate(i, k) = k + 1 == orders[i] ? highest[i] : derivatives[d(vars[i], time, k + 1)]
+    rates = vcat(
+        Num[rate(i, 0) for i in eachindex(vars)],
+        Num[rate(findfirst(isequal(u), vars), k) for (u, k, _) in lower],
+    )
+    rhs = real.(substitute_all(rates, fixed))
     parameters = collect(keys(sweep))
     functions = Tuple(sweep[parameter] for parameter in parameters)
-    time = only(get_independent_variables(eom))
     _, compiled! = Symbolics.build_function(
-        rhs, vars, parameters, time; expression=Val(false)
+        rhs, states, parameters, time; expression=Val(false)
     )
 
     function f!(du, u, p, T)
@@ -56,7 +75,10 @@ function OrdinaryDiffEqTsit5.ODEProblem(
     end
 
     initial = if isempty(u0)
-        real.(initial_values(eom, fixed_parameters)) * (1 - perturb_initial)
+        vcat(
+            real.(initial_values(eom, fixed_parameters)) * (1 - perturb_initial),
+            zeros(length(lower)),
+        )
     else
         u0
     end

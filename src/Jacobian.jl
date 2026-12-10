@@ -175,7 +175,7 @@ The stability spectrum of a steady state of harmonic equations that are first or
 slow time: the eigenvalues of the Jacobian `jacobian`. This covers systems that are
 first order themselves (exact) and the usual slow flow, which drops the second slow-time
 derivatives and is reliable only for eigenvalues small compared to the harmonic frequencies
-(see [`SecondOrderSpectrum`](@ref)).
+(see [`PolynomialSpectrum`](@ref)).
 
 # Fields
 $(TYPEDFIELDS)
@@ -198,17 +198,17 @@ eigenmodes(s::FirstOrderSpectrum, vals::Vector) = eigen(s.jacobian(vals))
 """
 $(TYPEDEF)
 
-The stability spectrum of a steady state of harmonic equations that keep the second
-slow-time derivatives of the harmonic variables, `J₂ ü + J₁ u̇ + G(u) = 0`. Linearising
-around the steady state gives the quadratic eigenvalue problem
+The stability spectrum of a steady state of harmonic equations that keep slow-time
+derivatives of the harmonic variables up to an order `p > 1`, e.g. `J₂ ü + J₁ u̇ + G(u) = 0`
+for `p = 2`. Linearising around the steady state gives the polynomial eigenvalue problem
 
 ```math
-\\left(λ^2 J_2 + λ J_1 + J_0\\right) δ\\mathbf{u} = 0 \\,,
+\\left(\\sum_{k=0}^{p} λ^k J_k\\right) δ\\mathbf{u} = 0 \\,,
 ```
 
 which is Hill's method restricted to the ansatz harmonics. It is solved via the generalised
-eigenproblem of its companion pencil (allowing singular `J₂` for mixed first- and
-second-order systems), keeping one eigenvalue per Floquet exponent of the natural system in
+eigenproblem of its companion pencil (allowing singular `Jₚ` for systems that mix orders),
+keeping one eigenvalue per Floquet exponent of the natural system in
 order of `|Im λ|` so that truncated frequency-shifted copies do not introduce spurious
 instabilities.
 
@@ -217,13 +217,11 @@ negative Floquet multiplier appears as a conjugate pair and is distinguished fro
 pair by the symmetry of its eigenvector in the lab frame: the lower member is dropped when
 the power-weighted mean lab-frame frequency vanishes within a small tolerance (`1e-2 * Δ`).
 """
-struct SecondOrderSpectrum{G0,G1,G2,H}
-    "The derivative `J₀` of the harmonic equations by the harmonic variables, called on `[variables..., swept parameters...]`."
-    J0::G0
-    "The coefficient `J₁` of the first slow-time derivatives."
-    J1::G1
-    "The coefficient `J₂` of the second slow-time derivatives."
-    J2::G2
+struct PolynomialSpectrum{G,H}
+    "The coefficients `[J₀ J₁ … Jₚ]` of the slow-time derivatives of the harmonic variables in the harmonic equations, side by side, called on `[variables..., swept parameters...]`."
+    coefficients::G
+    "The order `p` of the highest slow-time derivative."
+    degree::Int
     "The frequency of the harmonic of each variable, `0` for a zero harmonic, as an `n×1` matrix."
     harmonics::H
     "The variable whose harmonic is the unit of `spacing`."
@@ -270,15 +268,18 @@ end
 $(TYPEDSIGNATURES)
 
 The companion pencil `(A, B)` of `spectrum` at `vals`, whose generalised eigenvectors
-`[δu; λ δu]` linearise the quadratic eigenvalue problem.
+`[δu; λ δu; …; λᵖ⁻¹ δu]` linearise the polynomial eigenvalue problem.
 """
-function companion_pencil(s::SecondOrderSpectrum, vals::Vector)
-    J0 = real.(s.J0(vals))
-    J1 = real.(s.J1(vals))
-    J2 = real.(s.J2(vals))
-    n = size(J0, 1)
-    A = [zeros(n, n) LinearAlgebra.I; -J0 -J1]
-    B = [LinearAlgebra.I zeros(n, n); zeros(n, n) J2]
+function companion_pencil(s::PolynomialSpectrum, vals::Vector)
+    J = real.(s.coefficients(vals))
+    n, p = size(J, 1), s.degree
+    A = zeros(p * n, p * n)
+    B = Matrix{Float64}(LinearAlgebra.I, p * n, p * n)
+    for k in 1:(p - 1)
+        A[((k - 1) * n + 1):(k * n), (k * n + 1):((k + 1) * n)] = LinearAlgebra.I(n)
+    end
+    A[((p - 1) * n + 1):end, :] = -J[:, 1:(p * n)]
+    B[((p - 1) * n + 1):end, ((p - 1) * n + 1):end] = J[:, (p * n + 1):end]
     return A, B
 end
 
@@ -290,7 +291,7 @@ its power, for the harmonic frequencies `ωs` of the variables. A quadrature pai
 oscillates at `Im λ ± ωₖ` with amplitudes `|δuₖ ∓ i δvₖ| / 2`, and the amplitude
 `(δuₖ + i δvₖ) e^{-iωₖt}` of a complex variable at `Im λ - ωₖ`.
 """
-function lab_frequency(s::SecondOrderSpectrum, λ::Number, δu::AbstractVector, ωs::Vector)
+function lab_frequency(s::PolynomialSpectrum, λ::Number, δu::AbstractVector, ωs::Vector)
     power = sum(i -> abs2(δu[i]), s.zero_harmonics; init=0.0)
     moment = 0.0
     for (c, q) in s.quadratures
@@ -310,17 +311,18 @@ end
 $(TYPEDSIGNATURES)
 
 The indices of the eigenvalues `F.values` of the companion pencil `(A, B)` of `spectrum` at
-`vals` that represent its Floquet exponents, one for each, see [`SecondOrderSpectrum`](@ref).
-Eigenvalues beyond `‖A‖ / (√ε ‖B‖)` stem from a numerically singular `J₂` and count as
+`vals` that represent its Floquet exponents, one for each, see [`PolynomialSpectrum`](@ref).
+Eigenvalues beyond `‖A‖ / (√ε ‖B‖)` stem from a numerically singular `Jₚ` and count as
 infinite.
 """
 function principal_exponents(
-    s::SecondOrderSpectrum, F::LinearAlgebra.GeneralizedEigen, A, B, vals::Vector
+    s::PolynomialSpectrum, F::LinearAlgebra.GeneralizedEigen, A, B, vals::Vector
 )
     λs = F.values
     ωs = vec(real.(s.harmonics(vals)))
-    Δ = s.spacing * abs(ωs[s.reference])
-    n = size(A, 1) ÷ 2
+    # without nonzero harmonics there are no copies of an exponent
+    Δ = isinf(s.spacing) ? Inf : s.spacing * abs(ωs[s.reference])
+    n = size(A, 1) ÷ s.degree
     cutoff = LinearAlgebra.norm(A) / (sqrt(eps()) * LinearAlgebra.norm(B))
     finite = filter(j -> abs(λs[j]) < cutoff, eachindex(λs))
     # in order of |Im λ|, upper members of conjugate pairs first
@@ -333,8 +335,8 @@ function principal_exponents(
     end
     kept = filter(!edge, order)
     length(kept) < s.exponents && @warn(
-        "Only $(length(kept)) eigenvalues of the quadratic eigenvalue problem represent " *
-            "$(s.exponents) Floquet exponents at $vals; J₂ may be numerically singular.",
+        "Only $(length(kept)) eigenvalues of the polynomial eigenvalue problem represent " *
+            "$(s.exponents) Floquet exponents at $vals; Jₚ may be numerically singular.",
         maxlog=1
     )
     return first(kept, s.exponents)
@@ -347,13 +349,13 @@ while complex pairs sit at their frequency of oscillation.
 """
 const EDGE_SYMMETRY = 1e-2
 
-(s::SecondOrderSpectrum)(vals::Vector) = eigenmodes(s, vals).values
+(s::PolynomialSpectrum)(vals::Vector) = eigenmodes(s, vals).values
 
-function eigenmodes(s::SecondOrderSpectrum, vals::Vector)
+function eigenmodes(s::PolynomialSpectrum, vals::Vector)
     A, B = companion_pencil(s, vals)
     F = eigen(A, B)
     kept = principal_exponents(s, F, A, B, vals)
-    V = F.vectors[1:(size(A, 1) ÷ 2), kept] # the δu block
+    V = F.vectors[1:(size(A, 1) ÷ s.degree), kept] # the δu block
     foreach(LinearAlgebra.normalize!, eachcol(V))
     return LinearAlgebra.Eigen(F.values[kept], V)
 end
@@ -366,12 +368,10 @@ end
 # for implicit evaluation, the numerical values precede the rearrangement
 # for limit cycles, the zero eigenvalue causes the rearrangement to fail -> filter it out
 # THIS SETS ALL DERIVATIVES TO ZERO - assumes use for steady states
-# `order=2` is the coefficient of the second slow-time derivatives, which the harmonic
-# equations keep only when derived with a slow flow of `degree=3`; it is zero otherwise
+# `order=k` is the coefficient of the `k`-th slow-time derivatives, which the harmonic
+# equations keep for an unrotated variable up to its order, and for a rotated one below the
+# `degree` of the slow flow
 function _get_J_matrix(eom::HarmonicEquation; order=0)
-    order > 2 && error("Cannot get a J matrix of order > 2 from the harmonic equations.\n
-                       These are by definition missing higher derivatives")
-
     vars_simp = Dict([var => remove_brackets(var) for var in get_variables(eom)])
     T = get_independent_variables(eom)[1]
     # J = Symbolics.jacobian(eom.equations, d(get_variables(eom), T, order))

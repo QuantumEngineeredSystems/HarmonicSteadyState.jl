@@ -53,8 +53,8 @@ end
     ]
     diff_eq = DifferentialEquation(optomechanics, [a, x])
     add_harmonic!(diff_eq, a, ω)
-    # the second slow-time derivative of the mechanics carries its own oscillation
-    eom = get_harmonic_equations(diff_eq; degree=3)
+    # the mechanics is not rotated, so it keeps its second derivative and its own oscillation
+    eom = get_harmonic_equations(diff_eq)
     ωs = range(0.9, 1.5, 13)
     result = get_steady_states(
         eom,
@@ -89,4 +89,62 @@ end
         @test real(s[1]) ≈ 1.3
         @test abs(s[2]) ≈ sqrt(μ_value)
     end
+    # the ansatz rotates at the frequency of the cycle, with its phase fixed
+    trace = to_lab_frame(result, a, [0.0, 1.0]; index=2, branch=1)
+    @test abs.(trace) ≈ [1.0, 1.0]
+    @test trace[2] ≈ trace[1] * cis(-1.3)
+end
+
+@testset "third-order equation" begin
+    @variables c
+    # x⁽³⁾ + 2ẍ + 2ẋ + x = 0 decays with the exponents -1 and (-1 ± i√3)/2
+    jerk = DifferentialEquation(d(x, t, 3) + 2d(x, t, 2) + 2d(x, t) + x + c * x^3 ~ 0, x)
+    result = get_steady_states(
+        get_harmonic_equations(jerk), c => [1.0], (); show_progress=false
+    )
+    spectrum = HarmonicSteadyState.stability_spectrum(result)
+    @test spectrum isa HarmonicSteadyState.PolynomialSpectrum
+    exponents = sort(spectrum([0.0]); by=imag)
+    @test exponents ≈ [(-1 - im * sqrt(3)) / 2, -1, (-1 + im * sqrt(3)) / 2]
+    origin = findfirst(s -> abs(s[1]) < 1e-10, result.solutions[1])
+    @test result.classes["stable"][1][origin]
+end
+
+@testset "lab-frame derivatives" begin
+    diff_eq = DifferentialEquation(d(x, t, 2) + γ * d(x, t) + x ~ F * cos(ω * t), x)
+    add_harmonic!(diff_eq, x, ω)
+    result = get_steady_states(
+        get_harmonic_equations(diff_eq),
+        ω => [1.2],
+        (γ => 0.1, F => 1.0);
+        show_progress=false,
+    )
+    times = range(0, 5, 11)
+    traces = [to_lab_frame(result, d(x, t, k), times; index=1, branch=1) for k in 0:2]
+    # the harmonic solves the equation in the lab frame
+    @test traces[3] .+ 0.1 .* traces[2] .+ traces[1] ≈ cos.(1.2 .* times)
+end
+
+@testset "time evolution of a mechanical mode" begin
+    optomechanics = [
+        d(a, t) ~ -im * (ω0 - g * x) * a - κ / 2 * a - im * F * exp(-im * ω * t),
+        d(x, t, 2) + γ * d(x, t) + Ωm^2 * x ~ g * conj(a) * a,
+    ]
+    diff_eq = DifferentialEquation(optomechanics, [a, x])
+    add_harmonic!(diff_eq, a, ω)
+    eom = get_harmonic_equations(diff_eq)
+    fixed = Dict(ω0 => 1.0, κ => 0.1, F => 0.05, g => 0.1, Ωm => 0.3, γ => 0.01)
+    result = get_steady_states(eom, ω => [0.95], fixed; show_progress=false)
+    branch = findfirst(identity, result.classes["stable"][1])
+    steady = get_single_solution(result; branch, index=1)
+    # the state holds the mechanical velocity besides the three variables
+    problem = ODEProblem(
+        eom,
+        merge(fixed, Dict(ω => 0.95), steady);
+        timespan=(0.0, 3000.0),
+        perturb_initial=0.05,
+    )
+    @test length(problem.u0) == 4
+    final = solve(problem, Tsit5()).u[end]
+    @test final[1:3] ≈ real.(collect(values(steady))[1:3]) rtol = 1e-3
 end

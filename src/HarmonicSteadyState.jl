@@ -14,6 +14,7 @@ using QuestBase:
     SineQuadrature,
     ZeroHarmonic,
     RealPart,
+    imaginary_partner,
     LimitCycleFrequency,
     source,
     source_type
@@ -94,7 +95,7 @@ export get_cycle_variables, get_limit_cycles, add_pairs!
 
 # LinearResponse
 export eigenvalues, eigenvectors
-public stability_spectrum, FirstOrderSpectrum, SecondOrderSpectrum
+public stability_spectrum, FirstOrderSpectrum, PolynomialSpectrum
 export HarmonicFrame, LabFrame, Harmonic
 public ResponseFrame
 export get_susceptibility, get_noise_spectrum

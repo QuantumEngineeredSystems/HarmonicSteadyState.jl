@@ -1,5 +1,5 @@
 using HarmonicBalance, HarmonicSteadyState, Test
-using HarmonicSteadyState: stability_spectrum, FirstOrderSpectrum, SecondOrderSpectrum
+using HarmonicSteadyState: stability_spectrum, FirstOrderSpectrum, PolynomialSpectrum
 
 # x'' + γx' + x³ = F cos(ωt) with an [ω, 3ω] ansatz. The references are the Floquet exponents
 # of the periodic orbits of this equation itself, found by shooting on it: at ω = 0.8 its
@@ -32,7 +32,7 @@ end
     res = get_steady_states(
         duffing([ω, 3ω]; degree=3), ω => [0.8], fixed; show_progress=false
     )
-    @test stability_spectrum(res) isa SecondOrderSpectrum
+    @test stability_spectrum(res) isa PolynomialSpectrum
     @test stability_spectrum(res).spacing == 2 # the copies lie 2ω apart
     @test count(res.classes["stable"][1]) == 1
     @test !any(res.classes["Hopf"][1])
@@ -67,7 +67,7 @@ end
         (α => 1.0, ω0 => 1.0, F => 0.1, γ => 0.05, η => 0.01);
         show_progress=false,
     )
-    @test stability_spectrum(res) isa SecondOrderSpectrum
+    @test stability_spectrum(res) isa PolynomialSpectrum
     # two Floquet exponents of x, one of y
     @test all(λs -> length(λs) == 3, spectra(res))
 end
@@ -133,7 +133,7 @@ end
     res = get_steady_states(
         heq, ω => [1.1], (μ => 0.1, ω0 => 1.0, F => 0.01); show_progress=false
     )
-    @test stability_spectrum(res) isa SecondOrderSpectrum
+    @test stability_spectrum(res) isa PolynomialSpectrum
     @test count(res.classes["Hopf"][1]) == count(res.classes["physical"][1]) == 1
 
     # detuned by more than a quarter of the spacing 2ω, the pair lies inside the strip, so

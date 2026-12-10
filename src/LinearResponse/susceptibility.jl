@@ -53,7 +53,7 @@ $(TYPEDSIGNATURES)
 The response `χ(Ω)` of the variable `var` to a weak force at frequency `Ω` on its equation,
 for each steady state in the class `class` on `branch` of `res`. The force is added to the
 right-hand side of the natural equation of `var`, and thereby of its harmonic equations,
-linearised around the steady state as `J₂ δü + J₁ δu̇ + J₀ δu = f`, whose derivatives are
+linearised around the steady state as `Σₖ Jₖ dᵏδu/dTᵏ = f`, whose derivatives are
 the ones that decide stability. The response is therefore exact for harmonic equations of any
 order, for Krylov-Bogoliubov equations and for mean-field equations alike, through the
 `forcing` the harmonic equations record. For mean-field equations, `ȧ = … + ξ`, the force is
@@ -166,7 +166,7 @@ struct Response{R,P,T,J}
     function of the steady state and the probe frequencies.
     """
     detunings::T
-    "The derivatives `J₀`, `J₁` and `J₂`, compiled as functions of the steady state."
+    "The derivatives `[J₀ J₁ … Jₚ]` side by side, compiled as a function of the steady state."
     derivatives::J
 end
 
@@ -265,18 +265,20 @@ index `i` on `branch` of `res`.
 function amplitudes(resp::Response, res::Result, branch, i, Ω_range)
     b = branch isa Integer ? branch : branch[i]
     vals = get_variable_solutions(res; branch=b, index=i)
-    J0, J1, J2 = map(J -> J(vals), resp.derivatives)
+    J = resp.derivatives(vals)
     forcing, weights = resp.probe
     probe = forcing(vals) * weights
     δs, ks = resp.detunings(vals, Ω_range)
     readout = first(resp.readout)(vals) + im * last(resp.readout)(vals)
     n = size(probe, 1)
+    blocks = [view(J, :, (k * n + 1):((k + 1) * n)) for k in 0:(size(J, 2) ÷ n - 1)]
     # the response of the harmonic variables, and the force that enters the ansatz directly
     feedthrough = view(readout, :, (n + 1):(2n)) * weights
     A = zeros(ComplexF64, length(Ω_range), size(probe, 2))
     for j in eachindex(δs)
         δ = δs[j]
-        response = (-δ^2 * J2 - im * δ * J1 + J0) \ probe
+        # a perturbation `e^{-iδT}` turns the `k`-th slow-time derivative into `(-iδ)ᵏ`
+        response = sum(k -> (-im * δ)^(k - 1) * blocks[k], eachindex(blocks)) \ probe
         A[j, :] =
             transpose(response) * view(readout, ks[j], 1:n) + view(feedthrough, ks[j], :)
     end
@@ -405,15 +407,15 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The derivatives `J₀`, `J₁` and `J₂` of the harmonic equations of `res` by the harmonic
-variables and their first and second slow-time derivatives, compiled as functions of
-`[variables..., swept parameters...]`. `J₂` vanishes unless the equations keep the second
-slow-time derivatives.
+The derivatives `[J₀ J₁ … Jₚ]` of the harmonic equations of `res` by the harmonic variables
+and their slow-time derivatives up to the highest order `p` they keep, at least one, side by
+side and compiled as a function of `[variables..., swept parameters...]`.
 """
 function derivative_matrices(res::Result)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
-    return ntuple(
-        order -> compiled(res, HarmonicSteadyState._get_J_matrix(eom; order=order - 1)), 3
+    p = max(HarmonicSteadyState.slow_order(eom), 1)
+    return compiled(
+        res, reduce(hcat, [HarmonicSteadyState._get_J_matrix(eom; order) for order in 0:p])
     )
 end
 

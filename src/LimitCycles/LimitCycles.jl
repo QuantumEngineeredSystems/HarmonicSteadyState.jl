@@ -3,6 +3,9 @@ module LimitCycles
 using QuestBase:
     QuestBase,
     LimitCycleFrequency,
+    CosineQuadrature,
+    RealPart,
+    FourierComponent,
     get_all_terms,
     substitute_all,
     DifferentialEquation,

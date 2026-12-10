@@ -78,8 +78,8 @@ _is_physical(res::Result) = classify_solutions(res, _is_physical)
 $(TYPEDSIGNATURES)
 
 The spectrum deciding the stability of the steady states in `res`: a
-[`SecondOrderSpectrum`](@ref) if the harmonic equations keep the second slow-time
-derivatives, a [`FirstOrderSpectrum`](@ref) of `res.jacobian` otherwise. Limit cycles keep
+[`PolynomialSpectrum`](@ref) if the harmonic equations keep slow-time derivatives beyond the
+first, a [`FirstOrderSpectrum`](@ref) of `res.jacobian` otherwise. Limit cycles keep
 the gauge-fixed Jacobian they were solved with, and problems entered as explicit equations
 carry no harmonic equations to take the derivative blocks from.
 """
@@ -88,11 +88,13 @@ stability_spectrum(res::Result, ::Nothing) = FirstOrderSpectrum(res.jacobian)
 function stability_spectrum(res::Result, eom::HarmonicEquation)
     any(hv -> hv.kind == LimitCycleFrequency, eom.variables) &&
         return FirstOrderSpectrum(res.jacobian)
-    _keeps_second_derivatives(eom) || return FirstOrderSpectrum(res.jacobian)
     rules = res.fixed_parameters
-    # at the fixed parameters, a variable may lose its second derivative, e.g. a zero mass
-    J2 = substitute_all(_get_J_matrix(eom; order=2), rules)
-    all(iszero, J2) && return FirstOrderSpectrum(res.jacobian)
+    # at the fixed parameters, a variable may lose its highest derivatives, e.g. a zero mass
+    Js = [substitute_all(_get_J_matrix(eom; order), rules) for order in 0:slow_order(eom)]
+    while length(Js) > 2 && all(iszero, last(Js))
+        pop!(Js)
+    end
+    length(Js) > 2 || return FirstOrderSpectrum(res.jacobian)
     sym_order = _free_symbols(res)
     # each natural variable has as many Floquet exponents as the order of its equation
     natural = [hv.natural_variable for hv in eom.variables]
@@ -101,7 +103,8 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
     exponents = sum(unique(natural)) do x
         own = findall(isequal(x), natural)
         parts = any(i -> hvs[i].kind == RealPart, own) ? 2 : 1
-        return parts * (any(!iszero, J2[:, own]) ? 2 : 1)
+        order = findlast(J -> any(!iszero, J[:, own]), Js) - 1
+        return parts * max(order, 1)
     end
     harmonics = Num[hv.kind == ZeroHarmonic ? 0 : hv.ω for hv in hvs]
     reference, spacing = copy_spacing(substitute_all(harmonics, rules))
@@ -111,13 +114,17 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
                    isequal(hv.natural_variable, hvs[c].natural_variable) &&
                    isequal(hv.ω, hvs[c].ω)
         end
-        return (c, something(q))
+        isnothing(q) && throw(
+            ArgumentError("The cosine quadrature $(hvs[c].name) has no sine quadrature."),
+        )
+        return (c, q)
     end
-    complex_pairs = [(i, i + 1) for i in findall(hv -> hv.kind == RealPart, hvs)]
-    return SecondOrderSpectrum(
-        compile_matrix(_get_J_matrix(eom; order=0), sym_order; rules),
-        compile_matrix(_get_J_matrix(eom; order=1), sym_order; rules),
-        compile_matrix(J2, sym_order; rules),
+    complex_pairs = [
+        (i, imaginary_partner(hvs, hvs[i])) for i in findall(hv -> hv.kind == RealPart, hvs)
+    ]
+    return PolynomialSpectrum(
+        compile_matrix(reduce(hcat, Js), sym_order; rules),
+        length(Js) - 1,
         compile_matrix(reshape(harmonics, :, 1), sym_order; rules),
         reference,
         spacing,
@@ -128,13 +135,9 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
     )
 end
 
-"Whether the harmonic equations `eom` hold a second slow-time derivative of a harmonic variable."
-function _keeps_second_derivatives(eom::HarmonicEquation)
-    T = get_independent_variables(eom)[1]
-    second = Set(unwrap.(d(get_variables(eom), T, 2)))
-    return any(eom.equations) do eq
-        return Symbolics.hasnode(in(second), unwrap(eq.lhs - eq.rhs))
-    end
+"The order of the highest slow-time derivative of a harmonic variable in `eom`."
+function slow_order(eom::HarmonicEquation)
+    return maximum(u -> QuestBase.derivative_order(eom, u), get_variables(eom); init=0)
 end
 
 """

@@ -54,7 +54,7 @@ phase_diagram
 ```@docs
 HarmonicSteadyState.stability_spectrum
 HarmonicSteadyState.FirstOrderSpectrum
-HarmonicSteadyState.SecondOrderSpectrum
+HarmonicSteadyState.PolynomialSpectrum
 ```
 
 ### Steady state plotting

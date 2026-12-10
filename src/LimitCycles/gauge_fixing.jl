@@ -74,7 +74,10 @@ end
 
 function _choose_fixed(eom, ω_lc)
     vars = get_cycle_variables(eom, ω_lc)
-    return first(vars) # This is arbitrary; better would be to substitute with values
+    # any variable fixes the phase; a cosine quadrature or real part keeps the ansatz in the
+    # form `u cos(ωt)` or `u e^{-iωt}`
+    i = findfirst(hv -> hv.kind in (CosineQuadrature, RealPart), vars)
+    return isnothing(i) ? first(vars) : vars[i]
 end
 
 function limit_cycle_problem(
@@ -156,6 +159,11 @@ function _fix_gauge!(eom::HarmonicEquation, ω_lc::Num, fixed_var::HarmonicVaria
     new_symbol = declare_variable(string(ω_lc), first(get_independent_variables(eom)))
     rules = Dict(ω_lc => new_symbol, fixed_var.symbol => Num(0))
     eom.equations = expand_derivatives.(substitute_all(eom.equations, rules))
+    # the ansatz rotates at the limit cycle frequency the solution gives
+    eom.ansatz = Dict(
+        x => FourierComponent[substitute_all(c, rules) for c in series] for
+        (x, series) in eom.ansatz
+    )
     eom.parameters = setdiff(eom.parameters, [ω_lc]) # ω_lc is now NOT a parameter anymore
 
     fixed_var.kind = LimitCycleFrequency

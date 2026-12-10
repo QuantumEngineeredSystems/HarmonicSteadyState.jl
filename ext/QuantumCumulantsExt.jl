@@ -2,7 +2,8 @@ module QuantumCumulantsExt
 
 using QuantumCumulants: QuantumCumulants, average, meanfield, MeanfieldEquations
 using QuantumCumulants.SecondQuantizedAlgebra: QField, QAdd
-using Symbolics: Symbolics, parse_expr_to_symbolic, Num, expand
+using Symbolics: Symbolics, Num, expand
+using SymbolicUtils: SymbolicUtils
 using HarmonicSteadyState: HarmonicSteadyState, Result, ResponseFrame
 using QuestBase: QuestBase
 using OrderedCollections: OrderedDict
@@ -21,53 +22,57 @@ function find_conjugate_pairs(ops)
     return pairs
 end
 
-function replace_to_reals(eqs::Vector{String}, ops_av::Vector{String}, conjugate_pairs)
-    f(i) = isodd(i) ? "+" : "-" # ⟨a⟩ = aᵣ + i aᵢ
-    replacements = Pair{String,String}[]
-    variables = String[]
+"""
+The real variables of the averages `ops_av` of the conjugate pairs of operators
+`conjugate_pairs`, `⟨a⟩ = aᵣ + i aᵢ` for a complex average and `⟨a⁺a⟩ = a⁺aᵣ` for a real one,
+with the name, operator index and realness of each average, and the right-hand sides
+`equations` in these variables.
+"""
+function convert_to_symbolics(equations, ops_av, conjugate_pairs)
+    variables = Num[]
     averages = Tuple{Int,String,Bool}[] # operator, name and realness of each average
-    # prefactor = "√(2/(ħ))" # should contain frequency when we have multiple kinds of bosons
-
-    foreach(conjugate_pairs) do pair
-        is_real = isequal(pair...)
-        op_pair = ops_av[pair[1]]
-        op_name = replace(
-            op_pair, "⟨" => "", "⟩" => "", "*" => "", "′" => "⁺", "'" => "⁺", " " => ""
+    values = Dict{Any,Union{Num,Complex{Num}}}()
+    for (i, j) in conjugate_pairs
+        name = replace(
+            string(ops_av[i]),
+            "⟨" => "",
+            "⟩" => "",
+            "*" => "",
+            "′" => "⁺",
+            "'" => "⁺",
+            " " => "",
         )
-        op_r = op_name * "ᵣ"
-        op_i = op_name * "ᵢ"
-
-        push!(variables, op_r)
-        is_real || push!(variables, op_i)
-        push!(averages, (pair[1], op_name, is_real))
-        conj_replace = map(eachindex(pair)) do i
-            op = ops_av[pair[i]] # ∨ f(i) contains "+" or "-"
-            return op => if is_real
-                "(" * op_r * ")"
-            else
-                "(" * op_r * " $(f(i)) im*" * op_i * ")"
-            end
-        end
-        if isequal(pair...)
-            push!(replacements, conj_replace[1])
+        real_part = Symbolics.variable(Symbol(name * "ᵣ"))
+        push!(variables, real_part)
+        push!(averages, (i, name, i == j))
+        if i == j
+            values[Symbolics.unwrap(ops_av[i])] = real_part
         else
-            push!(replacements, conj_replace...)
+            imaginary_part = Symbolics.variable(Symbol(name * "ᵢ"))
+            push!(variables, imaginary_part)
+            values[Symbolics.unwrap(ops_av[i])] = real_part + im * imaginary_part
+            values[Symbolics.unwrap(ops_av[j])] = real_part - im * imaginary_part
         end
     end
-
-    return variables, averages, replace.(eqs, replacements...)
+    return variables, averages, [complex_value(eq, values) for eq in equations]
 end
 
-function convert_to_symbolics(equations, ops_av, conjugate_pairs)
-    eqs_str = string.(equations)
-    ops_str = string.(ops_av)
-
-    vars, averages, eqs_re = replace_to_reals(eqs_str, ops_str, conjugate_pairs)
-    eqs_expr = Meta.parse.(eqs_re)
-    vars_expr = Meta.parse.(vars)
-    eqs_symbolic = [parse_expr_to_symbolic(eq, @__MODULE__) for eq in eqs_expr]
-    vars_symbolic = [parse_expr_to_symbolic(v, @__MODULE__) for v in vars_expr]
-    return vars_symbolic, averages, eqs_symbolic
+"""
+The expression `expr`, which may hold `im` within a real expression tree, evaluated with
+complex `values` for its averages, as a `Num` or `Complex{Num}` whose real and imaginary
+parts are real expressions.
+"""
+function complex_value(expr, values)
+    x = Symbolics.unwrap(expr)
+    haskey(values, x) && return values[x]
+    # numbers stay numbers, such as the integer exponent of a power
+    constant = SymbolicUtils.unwrap_const(x)
+    constant isa Number && return constant
+    # the mean-field equations write the imaginary unit as a symbol `im`
+    SymbolicUtils.issym(x) && nameof(x) == :im && return im
+    SymbolicUtils.iscall(x) || return Num(x)
+    arguments = [complex_value(a, values) for a in SymbolicUtils.arguments(x)]
+    return SymbolicUtils.operation(x)(arguments...)
 end
 
 function compute_real_equations(eqs::MeanfieldEquations)
