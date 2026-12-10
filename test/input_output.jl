@@ -1,4 +1,5 @@
 using HarmonicSteadyState, QuantumCumulants, Test
+using QuestBase: RealPart, ImaginaryPart
 
 @testset "magnon-polariton" begin
     # Hilbertspace
@@ -84,11 +85,38 @@ end
     )
     harmonic_eq = HarmonicEquation(eqs, [Δ, κ, F, ωd]; frequencies=Dict(a => ωd))
     result = get_steady_states(
-        harmonic_eq, TotalDegree(), (F => [0.01]), (Δ => 0.3, κ => 0.1, ωd => 5.0);
+        harmonic_eq,
+        TotalDegree(),
+        (F => [0.01]),
+        (Δ => 0.3, κ => 0.1, ωd => 5.0);
         show_progress=false,
     )
     @test vec(get_susceptibility(result, a, 1, LabFrame(); Ω_range=Ω_range .+ 5)) ≈ χ
     # a linear cavity converts no noise from the mirror frequency
     psd = vec(get_noise_spectrum(result, a, 1, LabFrame(); Ω_range=Ω_range .+ 5))
     @test psd ≈ abs2.(χ)
+end
+
+@testset "average without rotation" begin
+    # ⟨a⁺b⟩ of two modes in the same frame does not rotate, yet stays complex
+    h = FockSpace(:a) ⊗ FockSpace(:b)
+    @qnumbers a::Destroy(h, 1) b::Destroy(h, 2)
+    @variables Δ::Real g::Real κ::Real F::Real ωd::Real
+    H = Δ * a' * a + Δ * b' * b + g * (a' * b + b' * a) + F * (a + a')
+    eqs = complete(meanfield([a, b, a' * b], H, [a, b]; rates=[κ, κ], order=2))
+    harmonic_eq = HarmonicEquation(
+        eqs, [Δ, g, κ, F, ωd]; frequencies=Dict(a => ωd, b => ωd)
+    )
+    @test [hv.kind for hv in harmonic_eq.variables[5:6]] == [RealPart, ImaginaryPart]
+    @test all(hv -> isequal(hv.ω, 0), harmonic_eq.variables[5:6])
+    result = get_steady_states(
+        harmonic_eq,
+        TotalDegree(),
+        (F => [0.01]),
+        (Δ => 0.3, g => 0.1, κ => 0.1, ωd => 5.0);
+        show_progress=false,
+    )
+    Ω_range = range(-1, 1, 11)
+    @test get_susceptibility(result, a' * b, 1, LabFrame(); Ω_range) ≈
+        get_susceptibility(result, a' * b, 1, HarmonicFrame(); Ω_range)
 end

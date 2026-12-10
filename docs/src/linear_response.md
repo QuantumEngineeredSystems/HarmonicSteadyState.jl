@@ -16,15 +16,18 @@ Three functions cover it:
 ## Conventions
 
 A force is added to the right-hand side of the natural equation of a variable, and enters
-the right-hand side ``\mathbf{f}`` of its harmonic equations, linearised around the steady
-state as
-``J_2 \delta\ddot{\mathbf{u}} + J_1 \delta\dot{\mathbf{u}} + J_0 \delta\mathbf{u} = \mathbf{f}``.
-For harmonic balance equations this is a force on the natural equation, projected onto each
-harmonic. For mean-field equations ``\dot{a} = \dots + \xi`` it is the input ``\xi`` of
-input-output theory. Time dependences go as ``e^{-i\Omega t}``. A pair of quadratures ``(u, v)`` of a harmonic
-``\omega`` describes the complex amplitude ``z = u + i v`` of ``\mathrm{Re}[z\, e^{-i\omega t}]``.
-For mean-field equations, ``\langle a \rangle = a_r + i a_i`` is such a pair, rotating at
-the frequency of the frame of ``a``.
+its harmonic equations as the force ``\mathbf{f}`` on
+``J_2 \delta\ddot{\mathbf{u}} + J_1 \delta\dot{\mathbf{u}} + J_0 \delta\mathbf{u} = \mathbf{f}``,
+the equations linearised around the steady state. How it enters is recorded by the harmonic
+equations as their `forcing`. For harmonic balance equations it is the force projected onto
+each harmonic. Krylov-Bogoliubov equations divide it by the mass and rotate it, and
+rearranging the equations mixes it between them. For mean-field equations
+``\dot{a} = \dots + \xi`` it is the input ``\xi`` of input-output theory. Time dependences
+go as ``e^{-i\Omega t}``. A pair of quadratures ``(u, v)`` of a harmonic ``\omega`` describes
+the complex amplitude ``z = u + i v`` of the real variable
+``\mathrm{Re}[z\, e^{-i\omega t}]``. For mean-field equations,
+``\langle a \rangle = a_r + i a_i`` is the complex amplitude of the complex variable
+``\langle a \rangle e^{-i\omega t}``, in the frame ``\omega`` of ``a``.
 
 The variable is a natural variable, such as `x`, with all its harmonics, or one harmonic of
 it, [`Harmonic`](@ref)`(x, 3ω)`. For mean-field equations, it is the operator whose average
@@ -116,7 +119,8 @@ for a cavity at ``\omega_c``. Giving this frequency to the harmonic equations tu
 ``\langle a \rangle`` into a harmonic at ``\omega_d``, as in a harmonic ansatz, and so
 defines its response in the [`LabFrame`](@ref). Each average rotates at the sum of the
 frequencies of its operators, with a minus sign for adjoints, so ``\langle a^\dagger a \rangle``
-stays a zero harmonic.
+stays a zero harmonic. An average such as ``\langle a^\dagger b \rangle`` of two modes in
+the same frame does not rotate either, yet stays complex.
 
 ```@example linear_response
 @variables ωc::Real
@@ -143,13 +147,21 @@ of a linear system at any probe frequency.
 The equations of each harmonic hold close to that harmonic, and for a linear system they carry
 the whole response on their own. The [`LabFrame`](@ref) therefore reads the response at
 ``\Omega`` from the closest harmonic, instead of adding up the harmonics, which would count
-it more than once. The noise spectrum includes every frequency the steady state converts to
+it more than once. A real variable ``\mathrm{Re}[z\, e^{-i\omega t}]`` also has the harmonic
+``-\omega``, carried by ``z^*``, so that its response obeys ``\chi(-\Omega) = \chi(\Omega)^*``.
+The harmonic equations hold for probes detuned from the closest harmonic by much less than the
+harmonic itself; further away, the response is that of the harmonic equations, not of the
+natural ones. The noise spectrum includes every frequency the steady state converts to
 ``\Omega``: for a variable with harmonics ``\omega`` and ``3\omega``, the spectrum close to
 ``3\omega`` also holds the noise close to ``\omega``, converted by ``2\omega``. These
 frequencies differ, so their contributions add up incoherently.
 
+Krylov-Bogoliubov equations beyond first order are in averaged variables, which differ from
+the harmonics of the natural variable at that order. Their response, as their steady states,
+is that of the averaged variables.
+
 A problem built from explicitly entered equations does not retain the harmonic variables, so
-its response is undefined. The linear response of a limit cycle is not implemented.
+its response is undefined, as is that of harmonic equations that do not record their `forcing`. The linear response of a limit cycle is not implemented.
 
 ## API
 

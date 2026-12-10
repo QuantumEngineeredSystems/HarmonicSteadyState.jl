@@ -4,6 +4,7 @@ using Latexify: Latexify
 using Test
 using Plots: Plots
 using OrderedCollections: OrderedDict
+using OrdinaryDiffEqTsit5: ODEProblem, Tsit5, solve
 
 @variables α, ω, ω0, F, γ, t, x(t);
 
@@ -41,7 +42,9 @@ end
     # a harmonic variable, or a parameter, is not a natural variable
     @test_throws ErrorException get_susceptibility(result, u1, 1, frame; Ω_range)
     @test_throws ErrorException get_susceptibility(result, α, 1, frame; Ω_range)
-    @test_throws ErrorException get_susceptibility(result, Harmonic(x, 2ω), 1, frame; Ω_range)
+    @test_throws ErrorException get_susceptibility(
+        result, Harmonic(x, 2ω), 1, frame; Ω_range
+    )
     @test_throws ErrorException get_susceptibility(result, x, 1, frame; Ω_range, class="a")
     @test_throws ErrorException get_noise_spectrum(result, x, fill(1, 3), frame; Ω_range)
     # no point of the branch in the class
@@ -95,6 +98,46 @@ end
     # a branch followed through the sweep picks a branch at each point
     followed = fill(1, size(result))
     @test get_noise_spectrum(result, x, followed, LabFrame(); Ω_range) ≈ psd nans = true
+
+    # a real variable responds at -Ω through the mirror harmonic, as the conjugate
+    χ = get_susceptibility(result, x, 1, LabFrame(); Ω_range)
+    @test get_susceptibility(result, x, 1, LabFrame(); Ω_range=-Ω_range) ≈ conj.(χ) nans =
+        true
+    @test get_noise_spectrum(result, x, 1, LabFrame(); Ω_range=-Ω_range) ≈ psd nans = true
+end
+
+@testset "response in the time domain" begin
+    # a weak probe ε cos(Ωt) on a driven Duffing oscillator moves x by Re[χ ε e^{-iΩt}]
+    @variables α, ω, ω0, F, γ, t, x(t)
+    diff_eq = DifferentialEquation(
+        d(x, t, 2) + ω0^2 * x + α * x^3 + γ * d(x, t) ~ F * cos(ω * t), x
+    )
+    add_harmonic!(diff_eq, x, ω)
+    fixed = (ω0 => 1.0, α => 0.5, γ => 0.1, F => 0.05)
+    result = get_steady_states(
+        get_harmonic_equations(diff_eq; degree=3), ω => [1.0], fixed; show_progress=false
+    )
+    branch = findfirst(
+        b -> only(get_class(result, b, "stable")), 1:length(only(result.solutions))
+    )
+    u, v = real.(only(result.solutions)[branch])
+
+    # the window holds whole periods of the drive, the probe and the idler at 2ω - Ω
+    T, settle, dt, ε = 8π / 0.1, 300.0, 0.01, 1e-4
+    function displacement(Ω, q)
+        f(y, q, s) = [y[2], -y[1] - 0.5y[1]^3 - 0.1y[2] + 0.05cos(s) + q * cos(Ω * s)]
+        problem = ODEProblem(f, [u, v], (0.0, settle + T), q)
+        solution = solve(
+            problem, Tsit5(); abstol=1e-11, reltol=1e-11, saveat=settle:dt:(settle + T)
+        )
+        return first.(solution.u)[1:(end - 1)], solution.t[1:(end - 1)]
+    end
+    for Ω in (0.9, 1.1, 1.3)
+        (probed, ts), (unprobed, _) = displacement(Ω, ε), displacement(Ω, 0.0)
+        measured = 2 / T * sum((probed .- unprobed) .* cis.(Ω .* ts)) * dt / ε
+        χ = only(get_susceptibility(result, x, branch, LabFrame(); Ω_range=[Ω]))
+        @test χ ≈ measured rtol = 1e-2
+    end
 end
 
 @testset "several harmonics" begin
@@ -108,7 +151,9 @@ end
     result = get_steady_states(
         harmonic_eq, ω => range(0.9, 1.1, 5), fixed; show_progress=false
     )
-    @test all(isfinite, filter(!isnan, get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)))
+    @test all(
+        isfinite, filter(!isnan, get_noise_spectrum(result, x, 1, LabFrame(); Ω_range))
+    )
     @test_throws ErrorException get_susceptibility(result, x, 1, HarmonicFrame(); Ω_range)
 
     # in the lab frame, the harmonic closest to the probe carries the response

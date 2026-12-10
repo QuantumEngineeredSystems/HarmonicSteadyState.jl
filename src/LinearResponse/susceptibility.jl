@@ -19,11 +19,15 @@ struct HarmonicFrame <: ResponseFrame end
 $(TYPEDEF)
 
 The frame of the natural equations: a probe at `Ω` is detuned by `Ω - ωₖ` from the harmonic
-`ωₖ` of the probed variable closest to it, which carries the response there. The harmonic
-equations hold close to their harmonics only, and the equations of each harmonic carry the
-whole response of a linear system, so the responses of different harmonics are not added up.
-Requires the frequency of every harmonic. Mean-field equations have it only when their frame frequencies
-are given, as `HarmonicEquation(eqs, parameters; frequencies)`.
+`ωₖ` of the probed variable closest to it, which carries the response there. A real variable
+`Re[z e^{-iωt}]` has a harmonic at `-ω` too, carried by `z*`, so that its response obeys
+`χ(-Ω) = χ(Ω)*`. A complex variable, such as `⟨a⟩` of mean-field equations, has only `+ω`.
+The harmonic equations hold close to their harmonics only, so the response is accurate only
+for probes detuned from the closest harmonic by much less than the harmonic itself. The
+equations of each harmonic carry the whole response of a linear system, so the responses of
+different harmonics are not added up. Requires the frequency of every harmonic. Mean-field
+equations have it only when their frame frequencies are given, as
+`HarmonicEquation(eqs, parameters; frequencies)`.
 """
 struct LabFrame <: ResponseFrame end
 
@@ -51,8 +55,11 @@ for each steady state in the class `class` on `branch` of `res`. The force is ad
 right-hand side of the natural equation of `var`, and thereby of its harmonic equations,
 linearised around the steady state as `J₂ δü + J₁ δu̇ + J₀ δu = f`, whose derivatives are
 the ones that decide stability. The response is therefore exact for harmonic equations of any
-order, for Krylov-Bogoliubov equations and for mean-field equations alike. For mean-field
-equations, `ȧ = … + ξ`, the force is the input `ξ` of input-output theory.
+order, for Krylov-Bogoliubov equations and for mean-field equations alike, through the
+`forcing` the harmonic equations record. For mean-field equations, `ȧ = … + ξ`, the force is
+the input `ξ` of input-output theory. Krylov-Bogoliubov equations beyond first order are in
+averaged variables, which differ from the harmonics of the natural variable at that order;
+their response, as their steady states, is that of the averaged variables.
 
 Time dependences go as `e^{-iΩt}`. A quadrature pair `(u, v)` of harmonic `ω` describes the
 complex amplitude `z = u + i v` of `Re[z e^{-iωt}]`, and of `⟨a⟩ = aᵣ + i aᵢ` for mean-field
@@ -161,21 +168,27 @@ end
 
 function Response(res::Result, var, frame::ResponseFrame)
     hvs = var_harmonics(res)
-    forcing = HarmonicSteadyState._harmonic_equation(res, "compute a linear response").forcing
+    forcing =
+        HarmonicSteadyState._harmonic_equation(res, "compute a linear response").forcing
+    eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
     inputs = harmonics_of(hvs, natural_variable(hvs, var))
-    outputs = selected_harmonics(hvs, inputs, var)
-    frame isa HarmonicFrame && length(outputs) > 1 && error(
-        "$var has several harmonics, so it has no single harmonic frame. Select one with \
+    selected = selected_harmonics(eom, inputs, var)
+    frame isa HarmonicFrame &&
+        length(selected) > 1 &&
+        error(
+            "$var has several harmonics, so it has no single harmonic frame. Select one with \
         `Harmonic($var, ω)`.",
-    )
+        )
+    # a harmonic is read out from `z` at `+ω`, and from `z*` at `-ω` if the variable is real
+    outputs = [(h, s) for h in selected for s in output_signs(frame, hvs, h)]
 
     n = length(hvs)
     readout = zeros(ComplexF64, length(outputs), n)
-    for (k, h) in enumerate(outputs)
-        if length(h) == 2
-            readout[k, h[1]], readout[k, h[2]] = 1 / 2, im / 2
-        else
+    for (k, (h, s)) in enumerate(outputs)
+        if s == 0
             readout[k, only(h)] = 1
+        else
+            readout[k, h[1]], readout[k, h[2]] = 1 / 2, s * im / 2
         end
     end
     # a pair is forced through its amplitude u + iv from `+ω`, and through u - iv from `-ω`:
@@ -190,9 +203,9 @@ function Response(res::Result, var, frame::ResponseFrame)
         end
     end
     probe = compiled(res, forcing), weights
-    direct = [findfirst(==((k, length(k) == 2 ? 1 : 0)), channels) for k in outputs]
+    direct = [findfirst(==(k), channels) for k in outputs]
 
-    detunings = frame_detunings(frame, res, hvs, outputs, var)
+    detunings = frame_detunings(frame, res, eom, outputs, var)
     return Response(readout, probe, direct, detunings, derivative_matrices(res))
 end
 
@@ -202,17 +215,18 @@ $(TYPEDSIGNATURES)
 The output harmonic among `outputs` that carries each probe frequency, and the detuning from
 it, in `frame`, as a function of the steady state `vals` and the probe frequencies `Ω_range`.
 """
-function frame_detunings(::HarmonicFrame, res, hvs, outputs, var)
+function frame_detunings(::HarmonicFrame, res, eom, outputs, var)
     return (vals, Ω_range) -> (collect(Ω_range), fill(1, length(Ω_range)))
 end
-function frame_detunings(::LabFrame, res, hvs, outputs, var)
-    any(k -> hvs[first(k)].kind == RealPart, outputs) && error(
+function frame_detunings(::LabFrame, res, eom, outputs, var)
+    hvs = eom.variables
+    all(k -> known_frequency(eom, first(k)), outputs) || error(
         "The frame frequency of $(remove_brackets(natural_variable(hvs, var))) is unknown, so \
-        its response has no lab frame. Give it \
-        to the harmonic equations, as `HarmonicEquation(eqs, parameters; frequencies)`, or \
-        use `HarmonicFrame()`.",
+        its response has no lab frame. Give it to the harmonic equations, as \
+        `HarmonicEquation(eqs, parameters; frequencies)`, or use `HarmonicFrame()`.",
     )
-    harmonics = compiled(res, reshape(Num[frame_frequency(hvs, k) for k in outputs], :, 1))
+    frequencies = Num[s * frame_frequency(hvs, h) for (h, s) in outputs]
+    harmonics = compiled(res, reshape(frequencies, :, 1))
     return function (vals, Ω_range)
         ωs = real.(vec(harmonics(vals)))
         ks = [argmin(abs.(Ω .- ωs)) for Ω in Ω_range]
@@ -250,10 +264,8 @@ function selected_points(res::Result, branch, class::String)
     )
     branch isa AbstractArray &&
         size(branch) != size(res.solutions) &&
-        error(
-            "The branches have size $(size(branch)), but the sweep has size \
-            $(size(res.solutions)).",
-        )
+        error("The branches have size $(size(branch)), but the sweep has size \
+            $(size(res.solutions)).")
     points = filter(CartesianIndices(res.solutions)) do i
         return res.classes[class][i][branch isa Integer ? branch : branch[i]]
     end
@@ -287,7 +299,9 @@ function natural_variable(hvs::Vector{HarmonicVariable}, var::Num)
     naturals = unique(string.(remove_brackets.(getfield.(hvs, :natural_variable))))
     return error("$var is not a natural variable of the system: $(join(naturals, ", ")).")
 end
-natural_variable(hvs::Vector{HarmonicVariable}, h::Harmonic) = natural_variable(hvs, h.variable)
+function natural_variable(hvs::Vector{HarmonicVariable}, h::Harmonic)
+    return natural_variable(hvs, h.variable)
+end
 
 """
 $(TYPEDSIGNATURES)
@@ -323,14 +337,33 @@ function partner_of(a::HarmonicVariable, b::HarmonicVariable)
     return b.kind == SineQuadrature && isequal(a.ω, b.ω)
 end
 
+"""
+The signs of the frequencies at which the harmonic `h` is read out in `frame`: `+ω`, and
+`-ω` for a harmonic of a real variable in the lab frame, or `0` for a zero harmonic.
+"""
+function output_signs(::HarmonicFrame, hvs, h)
+    return length(h) == 1 ? (0,) : (1,)
+end
+function output_signs(::LabFrame, hvs, h)
+    length(h) == 1 && return (0,)
+    return hvs[first(h)].kind == RealPart ? (1,) : (1, -1)
+end
+
+"Whether the frequency of the harmonic `h` of `eom` is given by its parameters."
+function known_frequency(eom, h::Vector{Int})
+    ω = frame_frequency(eom.variables, h)
+    return all(v -> any(p -> isequal(p, v), eom.parameters), Symbolics.get_variables(ω))
+end
+
 "The harmonics among `inputs` that `var` selects."
-selected_harmonics(hvs, inputs, ::Num) = inputs
-function selected_harmonics(hvs, inputs, h::Harmonic)
-    known = filter(k -> hvs[first(k)].kind != RealPart, inputs)
+selected_harmonics(eom, inputs, ::Num) = inputs
+function selected_harmonics(eom, inputs, h::Harmonic)
+    hvs = eom.variables
+    known = filter(k -> known_frequency(eom, k), inputs)
     selected = filter(k -> isequal(frame_frequency(hvs, k), h.ω), known)
     isempty(selected) && error(
         "$(h.variable) has no harmonic $(h.ω) of known frequency. Its harmonics are at \
-        $(join(string.(frame_frequency.(Ref(hvs), known)), ", ")).",
+        $(join(string.(frame_frequency.(Ref(hvs), known)), ", "))."
     )
     return selected
 end
