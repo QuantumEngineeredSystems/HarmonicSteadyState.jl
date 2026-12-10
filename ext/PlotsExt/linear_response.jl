@@ -3,8 +3,8 @@ $(TYPEDSIGNATURES)
 
 Plot the [`get_noise_spectrum`](@ref) of the variable `var` on `branch` of the one dimensional
 [`Result`](@ref HarmonicSteadyState.Result) `res` as a heatmap over the swept parameter and
-the probe frequency, in `frame` ([`LabFrame`](@ref) by default, or [`HarmonicFrame`](@ref)).
-Points outside `class` stay blank.
+the probe frequency, in `frame`, [`LabFrame`](@ref) or [`HarmonicFrame`](@ref). Points
+outside `class` stay blank.
 
 # Keyword arguments
 - `Ω_range`: the probe frequencies.
@@ -14,14 +14,14 @@ Points outside `class` stay blank.
 
 # Example
 ```julia
-plot_linear_response(result, x, 1; Ω_range=range(0.9, 1.1, 300), transform=log10)
+plot_linear_response(result, x, 1, LabFrame(); Ω_range=range(0.9, 1.1, 300), transform=log10)
 ```
 """
 function HarmonicSteadyState.plot_linear_response(
     res::Result{D},
-    var::Num,
+    var,
     branch,
-    frame::ResponseFrame=LabFrame();
+    frame::ResponseFrame;
     Ω_range,
     transform=identity,
     class::String="stable",
@@ -29,7 +29,6 @@ function HarmonicSteadyState.plot_linear_response(
 ) where {D}
     D != 1 && error("The results are two dimensional. Consider using the `cut` keyword.")
     C = get_noise_spectrum(res, var, branch, frame; Ω_range, class)
-    all(isnan, C) && error("No $class steady states on the given branch.")
     return heatmap(
         swept_parameters(res),
         Ω_range,

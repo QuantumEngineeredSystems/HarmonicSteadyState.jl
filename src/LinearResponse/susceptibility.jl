@@ -10,68 +10,49 @@ abstract type ResponseFrame end
 $(TYPEDEF)
 
 The frame of the harmonic equations: a probe at `Ω` is detuned by `Ω` from the harmonic of
-the probed variable. For equations without a harmonic ansatz, such as mean-field equations,
-this is the frame the equations are written in and coincides with [`LabFrame`](@ref).
-Only defined for a variable with a single harmonic.
+the probed variable. For mean-field equations, this is the frame the equations are written
+in. Only defined for a single harmonic, see [`Harmonic`](@ref).
 """
 struct HarmonicFrame <: ResponseFrame end
 
 """
 $(TYPEDEF)
 
-The frame of the natural equations: a probe at `Ω` is detuned by `Ω - ωₖ` from each harmonic
-`ωₖ` of the probed variable, and the responses of all harmonics add up at `Ω`.
+The frame of the natural equations: a probe at `Ω` is detuned by `Ω - ωₖ` from the harmonic
+`ωₖ` of the probed variable closest to it, which carries the response there. The harmonic
+equations hold close to their harmonics only, and the equations of each harmonic carry the
+whole response of a linear system, so the responses of different harmonics are not added up.
+Requires the frequency of every harmonic. Mean-field equations have it only when their frame frequencies
+are given, as `HarmonicEquation(eqs, parameters; frequencies)`.
 """
 struct LabFrame <: ResponseFrame end
 
 """
-$(TYPEDSIGNATURES)
+$(TYPEDEF)
 
-The quadrature pairs `(cos, sin)` and the zero harmonics through which `var` is probed, as
-indices into `hvs`. `var` is either a natural variable, probed through all its harmonics, or
-a harmonic variable, probed through its own harmonic.
+Selects the harmonic `ω` of the natural variable `variable`, e.g. `Harmonic(x, 3ω)`. A bare
+natural variable `x` stands for all its harmonics.
+
+# Fields
+$(TYPEDFIELDS)
 """
-function probed_quadratures(hvs::Vector{HarmonicVariable}, var::Num)
-    name = remove_brackets(var)
-    own = filter(hv -> isequal(remove_brackets(hv.symbol), name), hvs)
-    selected = if isempty(own)
-        findall(hv -> isequal(remove_brackets(hv.natural_variable), name), hvs)
-    else
-        findall(hvs) do hv
-            return isequal(hv.natural_variable, only(own).natural_variable) &&
-                   isequal(hv.ω, only(own).ω)
-        end
-    end
-    isempty(selected) &&
-        error("$var is neither a natural nor a harmonic variable of the system.")
-    kinds = (CosineQuadrature, SineQuadrature, ZeroHarmonic)
-    all(i -> hvs[i].kind in kinds, selected) || error(
-        "$var has a harmonic that is not a pair of quadratures or a zero harmonic, such as \
-        the frequency of a limit cycle, so its response to a probe is undefined.",
-    )
-    cosines = filter(i -> hvs[i].kind == CosineQuadrature, selected)
-    pairs = map(cosines) do c
-        sines = filter(selected) do i
-            return hvs[i].kind == SineQuadrature && isequal(hvs[i].ω, hvs[c].ω)
-        end
-        length(sines) == 1 || error("No single sine quadrature for $(hvs[c].symbol).")
-        return (c, only(sines))
-    end
-    count(i -> hvs[i].kind == SineQuadrature, selected) == length(pairs) ||
-        error("A sine quadrature of $var has no cosine quadrature.")
-    zero_harmonics = filter(i -> hvs[i].kind == ZeroHarmonic, selected)
-    return pairs, zero_harmonics
+struct Harmonic
+    "The natural variable."
+    variable::Num
+    "The frequency of the selected harmonic, as in the harmonic ansatz."
+    ω::Num
 end
 
 """
 $(TYPEDSIGNATURES)
 
-The response `χ(Ω)` of the variable `var` to a weak force at frequency `Ω` on its equations,
+The response `χ(Ω)` of the variable `var` to a weak force at frequency `Ω` on its equation,
 for each steady state in the class `class` on `branch` of `res`. The force is added to the
-right-hand side of the harmonic equations, linearised around the steady state as
-`J₂ δü + J₁ δu̇ + J₀ δu = f`, whose derivatives are the ones that decide stability. The response is therefore exact for harmonic
-equations of any order, for Krylov-Bogoliubov equations and for mean-field equations alike.
-For mean-field equations, `ȧ = … + ξ`, the force is the input `ξ` of input-output theory.
+right-hand side of the natural equation of `var`, and thereby of its harmonic equations,
+linearised around the steady state as `J₂ δü + J₁ δu̇ + J₀ δu = f`, whose derivatives are
+the ones that decide stability. The response is therefore exact for harmonic equations of any
+order, for Krylov-Bogoliubov equations and for mean-field equations alike. For mean-field
+equations, `ȧ = … + ξ`, the force is the input `ξ` of input-output theory.
 
 Time dependences go as `e^{-iΩt}`. A quadrature pair `(u, v)` of harmonic `ω` describes the
 complex amplitude `z = u + i v` of `Re[z e^{-iωt}]`, and of `⟨a⟩ = aᵣ + i aᵢ` for mean-field
@@ -80,10 +61,11 @@ as `χ(δ) = u / ξ_u`. The detuning `δ` is set by `frame`, see [`ResponseFrame
 
 # Arguments
 - `res`: the [`Result`](@ref HarmonicSteadyState.Result) to evaluate.
-- `var`: a natural variable, or a harmonic variable to probe a single harmonic.
-- `branch`: a branch index, or a vector with the branch at each point of the sweep, as
+- `var`: a natural variable, with all its harmonics, or one [`Harmonic`](@ref) of it. For
+  mean-field equations, the operator whose average is probed, such as `a`.
+- `branch`: a branch index, or an array with the branch at each point of the sweep, as
   returned by `follow_branch`.
-- `frame`: [`LabFrame`](@ref) (default) or [`HarmonicFrame`](@ref).
+- `frame`: [`LabFrame`](@ref) or [`HarmonicFrame`](@ref).
 
 # Keyword arguments
 - `Ω_range`: the probe frequencies.
@@ -95,34 +77,23 @@ A complex array of size `(length(Ω_range), size(res)...)`.
 # Example
 Transmission past a cavity mode `a` coupled at rate `κ_ext`, in dB:
 ```julia
-χ = get_susceptibility(result, aᵣ, 1; Ω_range)
+χ = get_susceptibility(result, a, 1, HarmonicFrame(); Ω_range)
 S21 = 20 .* log10.(abs.(1 .- κ_ext / 2 .* χ))
 ```
 """
 function get_susceptibility(
     res::Result{D,S,P},
-    var::Num,
-    branch,
-    frame::ResponseFrame=LabFrame();
+    var::Union{Num,Harmonic},
+    branch::Union{Integer,AbstractArray{<:Integer}},
+    frame::ResponseFrame;
     Ω_range,
     class::String="stable",
 ) where {D,S,P}
-    hvs = var_harmonics(res)
-    pairs, zero_harmonics = probed_quadratures(hvs, var)
-    frame isa HarmonicFrame &&
-        length(pairs) + length(zero_harmonics) > 1 &&
-        error("$var has several harmonics, so it has no single harmonic frame.")
-    probe, readout, harmonics = probe_vectors(res, hvs, pairs, zero_harmonics)
-    J0, J1, J2 = derivative_matrices(res)
-
+    resp = Response(res, var, frame)
     χ = fill(complex(P(NaN)), length(Ω_range), size(res.solutions)...)
-    for i in CartesianIndices(res.solutions)
-        b = branch isa Integer ? branch : branch[i]
-        res.classes[class][i][b] || continue
-        vals = get_variable_solutions(res; branch=b, index=i)
-        δs = detunings(frame, Ω_range, harmonics(vals))
-        M = (J0(vals), J1(vals), J2(vals))
-        χ[:, i] = sum(transfer(M, readout, probe, δs); dims=2)
+    for i in selected_points(res, branch, class)
+        A, ks = amplitudes(resp, res, branch, i, Ω_range)
+        χ[:, i] = [A[j, resp.direct[ks[j]]] for j in eachindex(ks)]
     end
     return χ
 end
@@ -130,11 +101,13 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The power spectral density of the variable `var` when white noise acts on its equations, for
-each steady state in the class `class` on `branch` of `res`. Besides the direct response
-[`get_susceptibility`](@ref), noise at the mirror frequency of each quadrature pair is
-converted to `Ω` by the steady state. The two add up incoherently. For a variable with
-several harmonics, noise converted between different harmonics is not included.
+The power spectral density of the variable `var` when white noise acts on its equation, for
+each steady state in the class `class` on `branch` of `res`. The harmonic that carries `Ω`
+receives the noise at `Ω`, and the steady state converts to `Ω` the noise at every frequency
+that drives a harmonic of `var`: `Ω - ωₖ ± ωₗ` through the harmonic `ωₗ` and its mirror
+frequency. These come from different frequencies, so they add up incoherently. Noise on the
+complex amplitude of mean-field equations is circular, as the input noise of input-output
+theory.
 
 Arguments and keyword arguments are those of [`get_susceptibility`](@ref).
 
@@ -143,36 +116,141 @@ A real array of size `(length(Ω_range), size(res)...)`, `NaN` outside `class`.
 """
 function get_noise_spectrum(
     res::Result{D,S,P},
-    var::Num,
-    branch,
-    frame::ResponseFrame=LabFrame();
+    var::Union{Num,Harmonic},
+    branch::Union{Integer,AbstractArray{<:Integer}},
+    frame::ResponseFrame;
     Ω_range,
     class::String="stable",
 ) where {D,S,P}
-    hvs = var_harmonics(res)
-    pairs, zero_harmonics = probed_quadratures(hvs, var)
-    frame isa HarmonicFrame &&
-        length(pairs) + length(zero_harmonics) > 1 &&
-        error("$var has several harmonics, so it has no single harmonic frame.")
-    probe, readout, harmonics = probe_vectors(res, hvs, pairs, zero_harmonics)
-    # the mirror frequency drives the conjugate amplitude u - i v of each pair
-    np = length(pairs)
-    probe = [probe conj.(probe[:, 1:np])]
-    readout = [readout; readout[1:np, :]]
-    J0, J1, J2 = derivative_matrices(res)
-
+    resp = Response(res, var, frame)
     psd = fill(P(NaN), length(Ω_range), size(res.solutions)...)
-    for i in CartesianIndices(res.solutions)
-        b = branch isa Integer ? branch : branch[i]
-        res.classes[class][i][b] || continue
-        vals = get_variable_solutions(res; branch=b, index=i)
-        δs = detunings(frame, Ω_range, harmonics(vals))
-        M = (J0(vals), J1(vals), J2(vals))
-        r = transfer(M, readout, probe, [δs δs[:, 1:np]])
-        direct = abs2.(sum(r[:, 1:(end - np)]; dims=2))
-        psd[:, i] = direct .+ sum(abs2, r[:, (end - np + 1):end]; dims=2)
+    for i in selected_points(res, branch, class)
+        A, _ = amplitudes(resp, res, branch, i, Ω_range)
+        psd[:, i] = sum(abs2, A; dims=2)
     end
     return psd
+end
+
+"""
+$(TYPEDEF)
+
+The linear response of a variable: the harmonics through which it is read out, and the input
+channels through which a force on its equation enters the harmonic equations.
+
+# Fields
+$(TYPEDFIELDS)
+"""
+struct Response{T,J}
+    "The readout of each output harmonic (rows) from the harmonic variables."
+    readout::Matrix{ComplexF64}
+    "The force of each input channel (columns) on the harmonic equations."
+    probe::Matrix{ComplexF64}
+    "The input channel of each output harmonic that is driven at its own frequency."
+    direct::Vector{Int}
+    """
+    The output harmonic that carries each probe frequency, and the detuning from it, as a
+    function of the steady state and the probe frequencies.
+    """
+    detunings::T
+    "The derivatives `J₀`, `J₁` and `J₂`, compiled as functions of the steady state."
+    derivatives::J
+end
+
+function Response(res::Result, var, frame::ResponseFrame)
+    hvs = var_harmonics(res)
+    inputs = harmonics_of(hvs, natural_variable(hvs, var))
+    outputs = selected_harmonics(hvs, inputs, var)
+    frame isa HarmonicFrame && length(outputs) > 1 && error(
+        "$var has several harmonics, so it has no single harmonic frame. Select one with \
+        `Harmonic($var, ω)`.",
+    )
+
+    n = length(hvs)
+    readout = zeros(ComplexF64, length(outputs), n)
+    for (k, h) in enumerate(outputs)
+        if length(h) == 2
+            readout[k, h[1]], readout[k, h[2]] = 1 / 2, im / 2
+        else
+            readout[k, only(h)] = 1
+        end
+    end
+    # a pair is forced through its amplitude u + iv from `+ω`, and through u - iv from `-ω`
+    channels = [(h, s) for h in inputs for s in (length(h) == 2 ? (1, -1) : (0,))]
+    probe = zeros(ComplexF64, n, length(channels))
+    for (c, (h, s)) in enumerate(channels)
+        if s == 0
+            probe[only(h), c] = 1
+        else
+            probe[h[1], c], probe[h[2], c] = 1, -s * im
+        end
+    end
+    direct = [findfirst(==((k, length(k) == 2 ? 1 : 0)), channels) for k in outputs]
+
+    detunings = frame_detunings(frame, res, hvs, outputs, var)
+    return Response(readout, probe, direct, detunings, derivative_matrices(res))
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+The output harmonic among `outputs` that carries each probe frequency, and the detuning from
+it, in `frame`, as a function of the steady state `vals` and the probe frequencies `Ω_range`.
+"""
+function frame_detunings(::HarmonicFrame, res, hvs, outputs, var)
+    return (vals, Ω_range) -> (collect(Ω_range), fill(1, length(Ω_range)))
+end
+function frame_detunings(::LabFrame, res, hvs, outputs, var)
+    any(k -> hvs[first(k)].kind == RealPart, outputs) && error(
+        "The frame frequency of $(remove_brackets(natural_variable(hvs, var))) is unknown, so \
+        its response has no lab frame. Give it \
+        to the harmonic equations, as `HarmonicEquation(eqs, parameters; frequencies)`, or \
+        use `HarmonicFrame()`.",
+    )
+    harmonics = compiled(res, reshape(Num[frame_frequency(hvs, k) for k in outputs], :, 1))
+    return function (vals, Ω_range)
+        ωs = real.(vec(harmonics(vals)))
+        ks = [argmin(abs.(Ω .- ωs)) for Ω in Ω_range]
+        return collect(Ω_range) .- ωs[ks], ks
+    end
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+The complex amplitudes by which each input channel (columns) reaches the output harmonic that
+carries each probe frequency in `Ω_range` (rows), and that harmonic, at the steady state at
+index `i` on `branch` of `res`.
+"""
+function amplitudes(resp::Response, res::Result, branch, i, Ω_range)
+    b = branch isa Integer ? branch : branch[i]
+    vals = get_variable_solutions(res; branch=b, index=i)
+    J0, J1, J2 = map(J -> J(vals), resp.derivatives)
+    δs, ks = resp.detunings(vals, Ω_range)
+    A = zeros(ComplexF64, length(Ω_range), size(resp.probe, 2))
+    for j in eachindex(δs)
+        δ = δs[j]
+        response = (-δ^2 * J2 - im * δ * J1 + J0) \ resp.probe
+        A[j, :] = transpose(view(resp.readout, ks[j], :)) * response
+    end
+    return A, ks
+end
+
+"The indices of the points of `res` in `class` on `branch`."
+function selected_points(res::Result, branch, class::String)
+    haskey(res.classes, class) || error(
+        "There is no class \"$class\". The classes are $(join(keys(res.classes), ", ")).",
+    )
+    branch isa AbstractArray &&
+        size(branch) != size(res.solutions) &&
+        error(
+            "The branches have size $(size(branch)), but the sweep has size \
+            $(size(res.solutions)).",
+        )
+    points = filter(CartesianIndices(res.solutions)) do i
+        return res.classes[class][i][branch isa Integer ? branch : branch[i]]
+    end
+    isempty(points) && error("No point of the branch is in the class \"$class\".")
+    return points
 end
 
 "The harmonic variables of `res`, in the order of its variables."
@@ -181,6 +259,74 @@ function var_harmonics(res::Result)
     any(hv -> hv.kind == LimitCycleFrequency, hvs) &&
         error("The linear response of a limit cycle is not implemented.")
     return hvs
+end
+
+"The natural variable among those of `hvs` that `var` stands for."
+function natural_variable(hvs::Vector{HarmonicVariable}, var::Num)
+    name = remove_brackets(var)
+    i = findfirst(hv -> isequal(remove_brackets(hv.natural_variable), name), hvs)
+    isnothing(i) || return hvs[i].natural_variable
+    j = findfirst(hv -> isequal(remove_brackets(hv.symbol), name), hvs)
+    isnothing(j) || error(
+        "$var is a harmonic variable of $(remove_brackets(hvs[j].natural_variable)). Pass \
+        $(remove_brackets(hvs[j].natural_variable)), or select one of its harmonics with \
+        `Harmonic`.",
+    )
+    naturals = unique(string.(remove_brackets.(getfield.(hvs, :natural_variable))))
+    return error("$var is not a natural variable of the system: $(join(naturals, ", ")).")
+end
+natural_variable(hvs::Vector{HarmonicVariable}, h::Harmonic) = natural_variable(hvs, h.variable)
+
+"""
+$(TYPEDSIGNATURES)
+
+The harmonics of the natural variable `x`: the indices in `hvs` of the two quadratures of
+each pair, or of a zero harmonic.
+"""
+function harmonics_of(hvs::Vector{HarmonicVariable}, x::Num)
+    own = findall(hv -> isequal(hv.natural_variable, x), hvs)
+    harmonics = Vector{Int}[]
+    for i in own
+        kind = hvs[i].kind
+        if kind == ZeroHarmonic
+            push!(harmonics, [i])
+        elseif kind in (CosineQuadrature, RealPart)
+            partner = filter(own) do j
+                return partner_of(hvs[i], hvs[j])
+            end
+            length(partner) == 1 || error("No single partner of $(hvs[i].symbol).")
+            push!(harmonics, [i, only(partner)])
+        elseif !(kind in (SineQuadrature, ImaginaryPart))
+            error("$x has a harmonic variable of kind $kind.")
+        end
+    end
+    sum(length, harmonics) == length(own) ||
+        error("A quadrature of $x has no partner quadrature.")
+    return harmonics
+end
+
+"Whether `b` is the second quadrature of the pair whose first quadrature is `a`."
+function partner_of(a::HarmonicVariable, b::HarmonicVariable)
+    a.kind == RealPart && return b.kind == ImaginaryPart
+    return b.kind == SineQuadrature && isequal(a.ω, b.ω)
+end
+
+"The harmonics among `inputs` that `var` selects."
+selected_harmonics(hvs, inputs, ::Num) = inputs
+function selected_harmonics(hvs, inputs, h::Harmonic)
+    known = filter(k -> hvs[first(k)].kind != RealPart, inputs)
+    selected = filter(k -> isequal(frame_frequency(hvs, k), h.ω), known)
+    isempty(selected) && error(
+        "$(h.variable) has no harmonic $(h.ω) of known frequency. Its harmonics are at \
+        $(join(string.(frame_frequency.(Ref(hvs), known)), ", ")).",
+    )
+    return selected
+end
+
+"The frequency of the harmonic `h`."
+function frame_frequency(hvs::Vector{HarmonicVariable}, h::Vector{Int})
+    hv = hvs[first(h)]
+    return hv.kind == ZeroHarmonic ? Num(0) : hv.ω
 end
 
 """
@@ -193,58 +339,14 @@ slow-time derivatives.
 """
 function derivative_matrices(res::Result)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
-    return map(0:2) do order
-        return HarmonicSteadyState.compile_matrix(
-            HarmonicSteadyState._get_J_matrix(eom; order),
-            HarmonicSteadyState._free_symbols(res);
-            rules=res.fixed_parameters,
-        )
-    end
-end
-
-"""
-$(TYPEDSIGNATURES)
-
-The probe vectors (columns), the readout vectors (rows) and the compiled harmonic frequencies
-of the quadrature pairs `pairs` and zero harmonics `zero_harmonics`, one for each.
-"""
-function probe_vectors(res::Result, hvs, pairs, zero_harmonics)
-    n, k = length(hvs), length(pairs) + length(zero_harmonics)
-    probe = zeros(ComplexF64, n, k)
-    readout = zeros(ComplexF64, k, n)
-    for (p, (c, q)) in enumerate(pairs)
-        probe[c, p], probe[q, p] = 1, -im
-        readout[p, c], readout[p, q] = 1 / 2, im / 2
-    end
-    for (p, z) in enumerate(zero_harmonics)
-        probe[z, length(pairs) + p] = 1
-        readout[length(pairs) + p, z] = 1
-    end
-    ωs = Num[[hvs[c].ω for (c, _) in pairs]; zeros(Num, length(zero_harmonics))]
-    compiled = HarmonicSteadyState.compile_matrix(
-        reshape(ωs, :, 1),
-        HarmonicSteadyState._free_symbols(res);
-        rules=res.fixed_parameters,
+    return ntuple(
+        order -> compiled(res, HarmonicSteadyState._get_J_matrix(eom; order=order - 1)), 3
     )
-    harmonics(vals) = real.(vec(compiled(vals)))
-    return probe, readout, harmonics
 end
 
-"The detuning from each harmonic `ωs` of each probe frequency in `Ω_range`, in `frame`."
-detunings(::LabFrame, Ω_range, ωs) = [Ω - ω for Ω in Ω_range, ω in ωs]
-detunings(::HarmonicFrame, Ω_range, ωs) = [Ω for Ω in Ω_range, _ in ωs]
-
-"""
-$(TYPEDSIGNATURES)
-
-The responses `readout[k, :] ⋅ (s² J₂ + s J₁ + J₀)⁻¹ probe[:, k]` at `s = -i δs[j, k]`, of the
-linearised harmonic equations with derivatives `M = (J₀, J₁, J₂)` to the forces `probe`.
-"""
-function transfer(M, readout, probe, δs)
-    J0, J1, J2 = M
-    return [
-        transpose(view(readout, k, :)) *
-        ((-δs[j, k]^2 * J2 - im * δs[j, k] * J1 + J0) \ view(probe, :, k)) for
-        j in axes(δs, 1), k in axes(δs, 2)
-    ]
+"`M` compiled as a function of `[variables..., swept parameters...]` of `res`."
+function compiled(res::Result, M::Matrix{Num})
+    return HarmonicSteadyState.compile_matrix(
+        M, HarmonicSteadyState._free_symbols(res); rules=res.fixed_parameters
+    )
 end

@@ -170,10 +170,10 @@ end
 
     # the noise peaks at the exponents in the lab frame, which the slow flow misses
     Ω_range = range(0.85, 1.15, 301)
-    exact = vec(get_noise_spectrum(res, x, 1; Ω_range))
+    exact = vec(get_noise_spectrum(res, x, 1, LabFrame(); Ω_range))
     @test minimum(λ -> abs(0.9 + imag(λ) - Ω_range[argmax(exact)]), λs) ≤ step(Ω_range)
     slow = get_steady_states(duffing(ω; degree=2), ω => [0.9], single; show_progress=false)
-    slow_flow = vec(get_noise_spectrum(slow, x, 1; Ω_range))
+    slow_flow = vec(get_noise_spectrum(slow, x, 1, LabFrame(); Ω_range))
     @test argmax(slow_flow) != argmax(exact)
 
     # the susceptibility has its poles at the exponents

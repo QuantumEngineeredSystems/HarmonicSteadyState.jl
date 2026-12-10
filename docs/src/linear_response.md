@@ -9,29 +9,36 @@ QuantumCumulants.jl mean-field equations.
 
 Three functions cover it:
 
-- [`get_susceptibility`](@ref) gives the complex response ``\chi(\Omega)`` of a variable to a force on its own equations.
+- [`get_susceptibility`](@ref) gives the complex response ``\chi(\Omega)`` of a variable to a force on its own equation.
 - [`get_noise_spectrum`](@ref) gives the power spectral density of a variable driven by white noise.
 - [`plot_linear_response`](@ref) plots the noise spectrum over a one dimensional sweep.
 
 ## Conventions
 
-A force ``\mathbf{f}`` is added to the right-hand side of the harmonic equations, linearised
-around the steady state as
+A force is added to the right-hand side of the natural equation of a variable, and enters
+the right-hand side ``\mathbf{f}`` of its harmonic equations, linearised around the steady
+state as
 ``J_2 \delta\ddot{\mathbf{u}} + J_1 \delta\dot{\mathbf{u}} + J_0 \delta\mathbf{u} = \mathbf{f}``.
 For harmonic balance equations this is a force on the natural equation, projected onto each
 harmonic. For mean-field equations ``\dot{a} = \dots + \xi`` it is the input ``\xi`` of
 input-output theory. Time dependences go as ``e^{-i\Omega t}``. A pair of quadratures ``(u, v)`` of a harmonic
 ``\omega`` describes the complex amplitude ``z = u + i v`` of ``\mathrm{Re}[z\, e^{-i\omega t}]``.
-For mean-field equations, ``\langle a \rangle = a_r + i a_i`` is such a pair with ``\omega = 0``.
+For mean-field equations, ``\langle a \rangle = a_r + i a_i`` is such a pair, rotating at
+the frequency of the frame of ``a``.
 
-The frame of the probe frequency is a type:
+The variable is a natural variable, such as `x`, with all its harmonics, or one harmonic of
+it, [`Harmonic`](@ref)`(x, 3ω)`. For mean-field equations, it is the operator whose average
+is probed, such as `a`. The frame of the probe frequency is a type, and is always given:
 
-- [`LabFrame`](@ref) (default): a probe at ``\Omega`` is detuned by ``\Omega - \omega_k`` from each harmonic ``\omega_k`` of the variable, and their responses add up at ``\Omega``.
-- [`HarmonicFrame`](@ref): ``\Omega`` is the detuning from the harmonic itself. This requires a variable with a single harmonic.
+- [`LabFrame`](@ref): a probe at ``\Omega`` is detuned by ``\Omega - \omega_k`` from the harmonic ``\omega_k`` of the variable closest to it, which carries the response there.
+- [`HarmonicFrame`](@ref): ``\Omega`` is the detuning from the harmonic itself. This requires a single harmonic.
 
-Mean-field equations have no harmonic ansatz, so both frames are the frame the equations
-are written in. For harmonic balance results the two differ by the drive frequency, see the
+For harmonic balance results the two differ by the frequency of the harmonic, see the
 [linear response tutorial of HarmonicBalance.jl](https://quantumengineeredsystems.github.io/HarmonicBalance.jl/stable/tutorials/linear_response).
+Mean-field equations are written in a rotating frame whose frequency they do not contain. Their
+response is therefore in the [`HarmonicFrame`](@ref), unless the frame frequencies are given,
+see [The lab frame](#The-lab-frame) below. A frame that is unknown never defaults to a
+value: the [`LabFrame`](@ref) then throws an error.
 
 ## Noise spectrum of a Kerr cavity
 
@@ -60,17 +67,16 @@ the cavity mode, which softens to ``\Omega = 0`` where the branch ends at a sadd
 bifurcation:
 
 ```@example linear_response
-aᵣ = result.problem.variables[1]
 Ω_range = range(-0.1, 0.1, 401)
+frame = HarmonicFrame()
 plot(
-    plot_linear_response(result, aᵣ, 1; Ω_range, transform=log10, title="branch 1"),
-    plot_linear_response(result, aᵣ, 2; Ω_range, transform=log10, title="branch 2");
+    plot_linear_response(result, a, 1, frame; Ω_range, transform=log10, title="branch 1"),
+    plot_linear_response(result, a, 2, frame; Ω_range, transform=log10, title="branch 2");
     size=(800, 350),
 )
 ```
 
-Points of the sweep where the branch is not stable stay blank. Both quadratures of a pair
-select the same amplitude, so `aᵢ` gives the same spectrum as `aᵣ`.
+Points of the sweep where the branch is not stable stay blank.
 
 ## Susceptibility and transmission
 
@@ -81,7 +87,7 @@ amplitude branch up to its end and the low amplitude branch beyond:
 
 ```@example linear_response
 branches = [stable ? 1 : 2 for stable in get_class(result, 1, "stable")]
-χ = get_susceptibility(result, aᵣ, branches; Ω_range)
+χ = get_susceptibility(result, a, branches, HarmonicFrame(); Ω_range)
 size(χ)
 ```
 
@@ -103,13 +109,44 @@ one.
 The [forward transmission example](examples/forward_transmission.md) applies this to magnon
 three-wave mixing.
 
+## The lab frame
+
+The Hamiltonian above is written in the frame of the drive, at ``\omega_d = \omega_c + \Delta``
+for a cavity at ``\omega_c``. Giving this frequency to the harmonic equations turns
+``\langle a \rangle`` into a harmonic at ``\omega_d``, as in a harmonic ansatz, and so
+defines its response in the [`LabFrame`](@ref). Each average rotates at the sum of the
+frequencies of its operators, with a minus sign for adjoints, so ``\langle a^\dagger a \rangle``
+stays a zero harmonic.
+
+```@example linear_response
+@variables ωc::Real
+harmonic_eq = HarmonicEquation(eqs, [Δ, K, F, κ, ωc]; frequencies=Dict(a => ωc + Δ))
+result = get_steady_states(
+    harmonic_eq, TotalDegree(), varied, (fixed..., ωc => 1.0); show_progress=false
+)
+plot_linear_response(
+    result, a, 1, LabFrame(); Ω_range=range(0.9, 1.1, 401), transform=log10, title="branch 1"
+)
+```
+
+The cavity mode now stays close to ``\omega_c = 1``, pulled by the Kerr shift of the populated
+branch. The mean-field equations rest on a rotating-wave approximation, so this response is
+valid close to the frame frequencies only.
+
 ## Scope
 
 The response is as accurate as the harmonic equations. The slow flow drops the second
 slow-time derivatives and so misplaces the response far from the harmonics of the ansatz.
 Harmonic equations that keep them (`degree=3` in HarmonicBalance.jl) give the exact response
-of a linear system at any probe frequency. For a variable with several harmonics, the noise
-spectrum leaves out noise converted between different harmonics.
+of a linear system at any probe frequency.
+
+The equations of each harmonic hold close to that harmonic, and for a linear system they carry
+the whole response on their own. The [`LabFrame`](@ref) therefore reads the response at
+``\Omega`` from the closest harmonic, instead of adding up the harmonics, which would count
+it more than once. The noise spectrum includes every frequency the steady state converts to
+``\Omega``: for a variable with harmonics ``\omega`` and ``3\omega``, the spectrum close to
+``3\omega`` also holds the noise close to ``\omega``, converted by ``2\omega``. These
+frequencies differ, so their contributions add up incoherently.
 
 A problem built from explicitly entered equations does not retain the harmonic variables, so
 its response is undefined. The linear response of a limit cycle is not implemented.
@@ -122,5 +159,6 @@ get_noise_spectrum
 HarmonicSteadyState.LinearResponse.ResponseFrame
 LabFrame
 HarmonicFrame
+Harmonic
 plot_linear_response
 ```

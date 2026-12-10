@@ -94,7 +94,7 @@ export get_cycle_variables, get_limit_cycles, add_pairs!
 # LinearResponse
 export eigenvalues, eigenvectors
 public stability_spectrum, FirstOrderSpectrum, SecondOrderSpectrum
-export HarmonicFrame, LabFrame
+export HarmonicFrame, LabFrame, Harmonic
 public ResponseFrame
 export get_susceptibility, get_noise_spectrum
 

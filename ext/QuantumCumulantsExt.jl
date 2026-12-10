@@ -1,8 +1,9 @@
 module QuantumCumulantsExt
 
 using QuantumCumulants: QuantumCumulants, average, MeanfieldEquations
+using QuantumCumulants.SecondQuantizedAlgebra: QField, op_terms, to_qadd
 using Symbolics: Symbolics, parse_expr_to_symbolic, Num, expand
-using HarmonicSteadyState: HarmonicSteadyState
+using HarmonicSteadyState: HarmonicSteadyState, Result, ResponseFrame
 using QuestBase: QuestBase
 using OrderedCollections: OrderedDict
 
@@ -34,6 +35,7 @@ function replace_to_reals(eqs::Vector{String}, ops_av::Vector{String}, conjugate
     f(i) = isodd(i) ? "+" : "-" # ⟨a⟩ = aᵣ + i aᵢ
     replacements = Pair{String,String}[]
     variables = String[]
+    averages = Tuple{Int,String,Bool}[] # operator, name and realness of each average
     # prefactor = "√(2/(ħ))" # should contain frequency when we have multiple kinds of bosons
 
     foreach(conjugate_pairs) do pair
@@ -47,6 +49,7 @@ function replace_to_reals(eqs::Vector{String}, ops_av::Vector{String}, conjugate
 
         push!(variables, op_r)
         is_real || push!(variables, op_i)
+        push!(averages, (pair[1], op_name, is_real))
         conj_replace = map(eachindex(pair)) do i
             op = ops_av[pair[i]] # ∨ f(i) contains "+" or "-"
             return op => if is_real
@@ -62,19 +65,19 @@ function replace_to_reals(eqs::Vector{String}, ops_av::Vector{String}, conjugate
         end
     end
 
-    return variables, replace.(eqs, replacements...)
+    return variables, averages, replace.(eqs, replacements...)
 end
 
 function convert_to_symbolics(equations, ops_av, conjugate_pairs)
     eqs_str = string.(equations)
     ops_str = string.(ops_av)
 
-    vars, eqs_re = replace_to_reals(eqs_str, ops_str, conjugate_pairs)
+    vars, averages, eqs_re = replace_to_reals(eqs_str, ops_str, conjugate_pairs)
     eqs_expr = Meta.parse.(eqs_re)
     vars_expr = Meta.parse.(vars)
     eqs_symbolic = [parse_expr_to_symbolic(eq, @__MODULE__) for eq in eqs_expr]
     vars_symbolic = [parse_expr_to_symbolic(v, @__MODULE__) for v in vars_expr]
-    return vars_symbolic, eqs_symbolic
+    return vars_symbolic, averages, eqs_symbolic
 end
 
 function compute_real_equations(eqs::MeanfieldEquations)
@@ -83,7 +86,7 @@ function compute_real_equations(eqs::MeanfieldEquations)
     conjugate_pairs = find_conjugate_pairs(ops)
 
     equations = get_filtered_equations(eqs)
-    vars, eqs_complex = convert_to_symbolics(equations, ops_av, conjugate_pairs)
+    vars, averages, eqs_complex = convert_to_symbolics(equations, ops_av, conjugate_pairs)
 
     eqs_complex = expand.(eqs_complex)
     eqs_real = Num[]
@@ -93,7 +96,7 @@ function compute_real_equations(eqs::MeanfieldEquations)
         iszero(eq_re) || push!(eqs_real, eq_re)
         return iszero(eq_im) || push!(eqs_real, eq_im)
     end
-    return eqs_real, Num.(vars)
+    return eqs_real, Num.(vars), ops, averages
 end # TODO: test if order of vars and eqs is correct
 
 function add_iv(eqs, vars, iv)
@@ -106,38 +109,60 @@ function add_iv(eqs, vars, iv)
 end
 
 function HarmonicSteadyState.HomotopyContinuationProblem(
-    MFeqs::MeanfieldEquations, parameters, swept, fixed
+    MFeqs::MeanfieldEquations, parameters, swept, fixed; frequencies=Dict()
 )
     # through the harmonic equations, so the problem retains the quadratures of the averages
     return HarmonicSteadyState.HomotopyContinuationProblem(
-        QuestBase.HarmonicEquation(MFeqs, parameters),
+        QuestBase.HarmonicEquation(MFeqs, parameters; frequencies),
         OrderedDict(swept),
         OrderedDict(fixed),
     )
 end
 
-function QuestBase.HarmonicEquation(MFeqs::MeanfieldEquations, parameters)
-    equations_lhs, vars = compute_real_equations(MFeqs)
+"""
+    HarmonicEquation(eqs::MeanfieldEquations, parameters; frequencies=Dict())
+
+The mean-field equations `eqs` as harmonic equations in the real and imaginary parts of the
+averages, `⟨a⟩ = aᵣ + i aᵢ`, with `d(aᵣ) ~ …` as in the harmonic equations of a
+`DifferentialEquation`. The averages are written in the frame of `eqs`, whose frequency is
+unknown unless given by `frequencies`, a dictionary from operators to the frequency of their
+frame, e.g. `Dict(a => ω_d)` for a mode `a` driven at `ω_d`. Each average rotates at the sum
+of the frequencies of its operators, with a minus sign for adjoints, and is then a quadrature
+pair of that harmonic. A real average, such as `⟨a⁺a⟩`, is a zero harmonic. A complex average
+whose frequencies are not all given has an unknown frame, so its response has no lab frame.
+"""
+function QuestBase.HarmonicEquation(MFeqs::MeanfieldEquations, parameters; frequencies=Dict())
+    equations_lhs, vars, ops, averages = compute_real_equations(MFeqs)
     @assert length(equations_lhs) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
-    # equations_lhs, vars = reparse_with_iv(equations_lhs, vars, MFeqs.iv)
     equations_lhs, vars = add_iv(equations_lhs, vars, MFeqs.iv)
 
     eqs_jac, vars_jac = QuestBase.remove_brackets(equations_lhs, vars)
     jac = HarmonicSteadyState.get_Jacobian(eqs_jac, vars_jac)
 
-    # ⟨a⟩ = aᵣ + i aᵢ is a quadrature pair in the frame of the equations; a real average,
-    # such as ⟨a⁺a⟩, is a zero harmonic
-    names = string.(QuestBase.var_name.(vars))
-    hvars = map(vars, names) do var, name
-        real_part = last(name) == 'ᵣ'
-        partner = findfirst(==(chop(name) * (real_part ? "ᵢ" : "ᵣ")), names)
-        kind = if isnothing(partner)
-            QuestBase.ZeroHarmonic
+    # the variables come in the order of the averages, the real part before the imaginary
+    hvars = QuestBase.HarmonicVariable[]
+    for (op_index, name, is_real) in averages
+        natural = QuestBase.declare_variable(name, MFeqs.iv)
+        parts = is_real ? (vars[length(hvars) + 1],) : vars[length(hvars) .+ (1:2)]
+        known = has_frame(ops[op_index], frequencies)
+        kinds = if is_real
+            (QuestBase.ZeroHarmonic,)
+        elseif known
+            (QuestBase.CosineQuadrature, QuestBase.SineQuadrature)
         else
-            real_part ? QuestBase.CosineQuadrature : QuestBase.SineQuadrature
+            (QuestBase.RealPart, QuestBase.ImaginaryPart)
         end
-        natural = real_part || isnothing(partner) ? var : vars[partner]
-        return QuestBase.HarmonicVariable(Num(var), "", kind, Num(0), Num(natural))
+        # an unknown frame frequency is a symbol of its own, never given a value
+        ω = if is_real
+            Num(0)
+        elseif known
+            frame_frequency(ops[op_index], frequencies)
+        else
+            Symbolics.variable(Symbol(:ω_frame_, name))
+        end
+        foreach(parts, kinds) do var, kind
+            return push!(hvars, QuestBase.HarmonicVariable(Num(var), "", kind, ω, natural))
+        end
     end
 
     equations_lhs = map(enumerate(vars)) do (idx, var)
@@ -148,6 +173,47 @@ function QuestBase.HarmonicEquation(MFeqs::MeanfieldEquations, parameters)
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
     return QuestBase.HarmonicEquation(equations_lhs, hvars, Num.(parameters), jac, MFeqs)
+end
+
+"Whether `frequencies` gives the frame frequency of every operator of the monomial `op`."
+function has_frame(op, frequencies)
+    return all(factors(op)) do factor
+        return any(o -> isequal(o, factor) || isequal(o, factor'), keys(frequencies))
+    end
+end
+
+"""
+The frequency at which the average of the monomial `op` rotates in the lab frame: the sum of
+the frame frequencies in `frequencies` of its operators, with a minus sign for adjoints.
+"""
+function frame_frequency(op, frequencies)
+    return sum(factors(op); init=Num(0)) do factor
+        return sum(frequencies; init=Num(0)) do (o, ω)
+            return isequal(o, factor) ? ω : isequal(o, factor') ? -ω : Num(0)
+        end
+    end
+end
+
+"The operators of the monomial `op`."
+factors(op) = last(only(op_terms(to_qadd(op))))
+
+"The natural variable of `res` for the average of the operator `op`."
+function natural_variable(res::Result, op::QField)
+    name = replace(
+        string(average(op)), "⟨" => "", "⟩" => "", "*" => "", "′" => "⁺", "'" => "⁺", " " => ""
+    )
+    iv = only(QuestBase.get_independent_variables(source_harmonic_equation(res)))
+    return QuestBase.declare_variable(name, iv)
+end
+source_harmonic_equation(res::Result) =
+    HarmonicSteadyState._harmonic_equation(res, "select the average of an operator")
+
+for f in (:get_susceptibility, :get_noise_spectrum)
+    @eval function HarmonicSteadyState.$f(
+        res::Result, op::QField, branch, frame::ResponseFrame; kwargs...
+    )
+        return HarmonicSteadyState.$f(res, natural_variable(res, op), branch, frame; kwargs...)
+    end
 end
 
 end

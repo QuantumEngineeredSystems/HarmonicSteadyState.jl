@@ -32,7 +32,7 @@ using Test
 
     plot(result; y="ω_lc")
     # the frequency of the limit cycle replaces a quadrature of its harmonic
-    @test_throws ErrorException get_noise_spectrum(result, x, 1; Ω_range=range(2.4, 2.6, 2))
+    @test_throws ErrorException get_noise_spectrum(result, x, 1, LabFrame(); Ω_range=range(2.4, 2.6, 2))
 end
 # real(ComplexF64[0.0 + 0.0im 1.375193014698595 + 0.0im 0.0 + 0.0im 0.0 + 0.0im; 0.0 + 0.0im -0.09353667681429773 + 0.0im 0.0 + 0.0im 0.0 + 0.0im; 0.0 + 0.0im 0.0 + 0.0im -0.10927509336716573 + 0.0im 4.158613703389808 + 0.0im; 0.0 + 0.0im 0.0 + 0.0im -4.092544384801762 + 0.0im -0.0777982602614297 + 0.0im])
 # takes to long

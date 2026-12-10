@@ -16,10 +16,10 @@ using HarmonicSteadyState:
     is_swept_parameter,
     _get_mask
 
-using Symbolics: Num, get_variables
+using Symbolics: get_variables
 using LinearAlgebra: LinearAlgebra
 
-using HarmonicSteadyState.LinearResponse: ResponseFrame, LabFrame, get_noise_spectrum
+using HarmonicSteadyState.LinearResponse: ResponseFrame, get_noise_spectrum
 
 using Plots: heatmap, theme_palette, scatter, RGB, cgrad
 using Latexify: Latexify, latexify

@@ -31,8 +31,7 @@ using HarmonicSteadyState, QuantumCumulants, Test
     Ω_range = range(-0.2, 0.2, 500)
 
     @testset "S21" begin
-        mᵣ = result.problem.variables[1]
-        χ = get_susceptibility(result, mᵣ, 3; Ω_range)
+        χ = get_susceptibility(result, m, 3, HarmonicFrame(); Ω_range)
         stable = get_class(result, 3, "stable")
         @test all(isnan, χ[:, .!stable])
         χ = χ[:, stable]
@@ -70,7 +69,21 @@ end
         [real(-0.01 / (0.3 - 0.05im)), imag(-0.01 / (0.3 - 0.05im))]
 
     Ω_range = range(-1, 1, 201)
-    χ = vec(get_susceptibility(result, aᵣ, 1; Ω_range))
+    χ = vec(get_susceptibility(result, a, 1, HarmonicFrame(); Ω_range))
     @test χ ≈ @. 1 / (0.05 - im * (Ω_range - 0.3))
-    @test vec(get_susceptibility(result, aᵢ, 1, HarmonicFrame(); Ω_range)) ≈ χ
+    # without its frame frequency, ⟨a⟩ has no lab frame, and a quadrature is no natural variable
+    @test_throws ErrorException get_susceptibility(result, a, 1, LabFrame(); Ω_range)
+    @test_throws ErrorException get_susceptibility(result, aᵣ, 1, HarmonicFrame(); Ω_range)
+
+    # with it, the lab frame is the frame of the equations shifted by the drive frequency
+    @variables ωd::Real
+    harmonic_eq = HarmonicEquation(eqs, [Δ, κ, F, ωd]; frequencies=Dict(a => ωd))
+    result = get_steady_states(
+        harmonic_eq, TotalDegree(), (F => [0.01]), (Δ => 0.3, κ => 0.1, ωd => 5.0);
+        show_progress=false,
+    )
+    @test vec(get_susceptibility(result, a, 1, LabFrame(); Ω_range=Ω_range .+ 5)) ≈ χ
+    # a linear cavity converts no noise from the mirror frequency
+    psd = vec(get_noise_spectrum(result, a, 1, LabFrame(); Ω_range=Ω_range .+ 5))
+    @test psd ≈ abs2.(χ)
 end

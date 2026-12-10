@@ -1,6 +1,6 @@
 module LinearResponse
 
-using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF
+using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF, TYPEDFIELDS
 
 using Symbolics: Symbolics, Num
 
@@ -20,6 +20,8 @@ using QuestBase:
     CosineQuadrature,
     SineQuadrature,
     ZeroHarmonic,
+    RealPart,
+    ImaginaryPart,
     LimitCycleFrequency
 
 include("response.jl")
@@ -30,6 +32,7 @@ export eigenvalues,
     ResponseFrame,
     HarmonicFrame,
     LabFrame,
+    Harmonic,
     get_susceptibility,
     get_noise_spectrum
 

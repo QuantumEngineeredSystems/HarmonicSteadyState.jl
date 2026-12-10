@@ -3,6 +3,7 @@ using HarmonicSteadyState, Symbolics, HarmonicBalance
 using Latexify: Latexify
 using Test
 using Plots: Plots
+using OrderedCollections: OrderedDict
 
 @variables α, ω, ω0, F, γ, t, x(t);
 
@@ -20,7 +21,7 @@ result = get_steady_states(harmonic_eq, varied, fixed; show_progress=false)
 Ω_range = range(0.9, 1.1, 201)
 
 @testset "susceptibility" begin
-    χ = get_susceptibility(result, x, 1; Ω_range)
+    χ = get_susceptibility(result, x, 1, LabFrame(); Ω_range)
     @test size(χ) == (length(Ω_range), size(result)...)
     stable = get_class(result, 1, "stable")
     @test all(isfinite, χ[:, stable]) && all(isnan, χ[:, .!stable])
@@ -30,11 +31,33 @@ result = get_steady_states(harmonic_eq, varied, fixed; show_progress=false)
     χ_rot = get_susceptibility(result, x, 1, HarmonicFrame(); Ω_range=Ω_range .- ω6)
     @test χ_rot[:, 6] ≈ χ[:, 6]
 
-    # a harmonic variable selects its own harmonic, here the only one
-    u1 = first(result.problem.variables)
-    @test get_susceptibility(result, u1, 1; Ω_range) ≈ χ nans = true
+    # `Harmonic` selects one harmonic, here the only one
+    @test get_susceptibility(result, Harmonic(x, ω), 1, LabFrame(); Ω_range) ≈ χ nans = true
+end
 
-    @test_throws ErrorException get_susceptibility(result, α, 1; Ω_range)
+@testset "errors" begin
+    u1 = first(result.problem.variables)
+    frame = LabFrame()
+    # a harmonic variable, or a parameter, is not a natural variable
+    @test_throws ErrorException get_susceptibility(result, u1, 1, frame; Ω_range)
+    @test_throws ErrorException get_susceptibility(result, α, 1, frame; Ω_range)
+    @test_throws ErrorException get_susceptibility(result, Harmonic(x, 2ω), 1, frame; Ω_range)
+    @test_throws ErrorException get_susceptibility(result, x, 1, frame; Ω_range, class="a")
+    @test_throws ErrorException get_noise_spectrum(result, x, fill(1, 3), frame; Ω_range)
+    # no point of the branch in the class
+    @test_throws ErrorException get_noise_spectrum(
+        result, x, 1, frame; Ω_range, class="unstable"
+    )
+    # a problem of explicit equations does not retain the harmonic equations
+    @variables u p
+    explicit = get_steady_states(
+        HarmonicSteadyState.HomotopyContinuationProblem(
+            [u - p], [u], [p], OrderedDict(p => [1.0]), OrderedDict{Num,Float64}()
+        ),
+        TotalDegree();
+        show_progress=false,
+    )
+    @test_throws ErrorException get_susceptibility(explicit, u, 1, frame; Ω_range)
 end
 
 @testset "exact response of a linear oscillator" begin
@@ -49,11 +72,11 @@ end
     )
     Ω_range = range(0.5, 1.5, 51)
     exact = [1 / (1 - Ω^2 - 0.05im * Ω) for Ω in Ω_range]
-    @test get_susceptibility(result, x, 1; Ω_range) ≈ repeat(exact, 1, 9)
+    @test get_susceptibility(result, x, 1, LabFrame(); Ω_range) ≈ repeat(exact, 1, 9)
 end
 
 @testset "noise spectrum" begin
-    psd = get_noise_spectrum(result, x, 1; Ω_range)
+    psd = get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)
     stable = get_class(result, 1, "stable")
     @test all(≥(0), psd[:, stable])
     # the peak sits at the exponents of the steady state, shifted by the harmonic
@@ -66,7 +89,7 @@ end
 
     # a branch followed through the sweep picks a branch at each point
     followed = fill(1, size(result))
-    @test get_noise_spectrum(result, x, followed; Ω_range) ≈ psd nans = true
+    @test get_noise_spectrum(result, x, followed, LabFrame(); Ω_range) ≈ psd nans = true
 end
 
 @testset "several harmonics" begin
@@ -80,12 +103,31 @@ end
     result = get_steady_states(
         harmonic_eq, ω => range(0.9, 1.1, 5), fixed; show_progress=false
     )
-    @test all(isfinite, filter(!isnan, get_noise_spectrum(result, x, 1; Ω_range)))
+    @test all(isfinite, filter(!isnan, get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)))
     @test_throws ErrorException get_susceptibility(result, x, 1, HarmonicFrame(); Ω_range)
+
+    # in the lab frame, the harmonic closest to the probe carries the response
+    Ωs = range(0.5, 3.5, 61)
+    χ = get_susceptibility(result, x, 1, LabFrame(); Ω_range=Ωs)
+    χ1 = get_susceptibility(result, Harmonic(x, ω), 1, LabFrame(); Ω_range=Ωs)
+    χ3 = get_susceptibility(result, Harmonic(x, 3ω), 1, LabFrame(); Ω_range=Ωs)
+    for i in findall(get_class(result, 1, "stable"))
+        ωi = result.swept_parameters[ω][i]
+        near = abs.(Ωs .- ωi) .≤ abs.(Ωs .- 3ωi) # a tie goes to the first
+        @test χ[near, i] ≈ χ1[near, i]
+        @test χ[.!near, i] ≈ χ3[.!near, i]
+    end
+    ω3 = result.swept_parameters[ω][3]
+    χ3_rot = get_susceptibility(result, Harmonic(x, 3ω), 1, HarmonicFrame(); Ω_range)
+    χ3_lab = get_susceptibility(
+        result, Harmonic(x, 3ω), 1, LabFrame(); Ω_range=Ω_range .+ 3ω3
+    )
+    @test χ3_rot[:, 3] ≈ χ3_lab[:, 3]
 end
 
 @testset "plot" begin
-    @test plot_linear_response(result, x, 1; Ω_range, transform=log10) isa Plots.Plot
+    @test plot_linear_response(result, x, 1, LabFrame(); Ω_range, transform=log10) isa
+        Plots.Plot
     @test plot_linear_response(result, x, 1, HarmonicFrame(); Ω_range=Ω_range .- 1) isa
         Plots.Plot
 end
@@ -100,7 +142,8 @@ end
     varied = ω => range(0.95, 1.1, 10)
     result = get_steady_states(kylov_eq, varied, fixed)
 
-    @test size(get_noise_spectrum(result, x, 1; Ω_range)) == (length(Ω_range), 10)
+    @test size(get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)) ==
+        (length(Ω_range), 10)
 end
 
 @testset "eigenvalues" begin
