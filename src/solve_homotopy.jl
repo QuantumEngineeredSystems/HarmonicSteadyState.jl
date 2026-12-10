@@ -167,7 +167,8 @@ If length(order) < length(array), the remaining positions are kept.
 """
 function _reorder_nested(a::Array, order::Vector{Int})
     a[1] isa Union{Array,BitVector} || return a
-    order = length(order) == length(a[1]) ? order : vcat(order, setdiff(1:length(a[1]), order)) # pad if needed
+    order =
+        length(order) == length(a[1]) ? order : vcat(order, setdiff(1:length(a[1]), order)) # pad if needed
     return new_array = [el[order] for el in a]
 end
 

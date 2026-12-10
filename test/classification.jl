@@ -37,7 +37,9 @@ end
     heq = get_harmonic_equations(eq)
     fixed = (α => 1.0, ω₀ => 1.0, F => 0.01, γ => 0.01)
     for ωs in ([1.1], [1.1, 1.1001], [1.1, 1.1001, 1.1002], [0.9])
-        result = get_steady_states(heq, TotalDegree(), (ω => ωs,), fixed; show_progress=false)
+        result = get_steady_states(
+            heq, TotalDegree(), (ω => ωs,), fixed; show_progress=false
+        )
         @test all(==(3) ∘ length, result.solutions)
     end
 end
