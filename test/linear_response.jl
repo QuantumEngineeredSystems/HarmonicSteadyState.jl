@@ -37,6 +37,21 @@ result = get_steady_states(harmonic_eq, varied, fixed; show_progress=false)
     @test_throws ErrorException get_susceptibility(result, α, 1; Ω_range)
 end
 
+@testset "exact response of a linear oscillator" begin
+    @variables ω, ω0, F, γ, t, x(t)
+    diff_eq = DifferentialEquation(d(x, t, 2) + ω0^2 * x + γ * d(x, t) ~ F * cos(ω * t), x)
+    add_harmonic!(diff_eq, x, ω)
+    fixed = (ω0 => 1.0, γ => 0.05, F => 0.1)
+    varied = ω => range(0.2, 1.8, 9)
+    # keeping the second slow-time derivatives, the response is exact at any drive
+    result = get_steady_states(
+        get_harmonic_equations(diff_eq; degree=3), varied, fixed; show_progress=false
+    )
+    Ω_range = range(0.5, 1.5, 51)
+    exact = [1 / (1 - Ω^2 - 0.05im * Ω) for Ω in Ω_range]
+    @test get_susceptibility(result, x, 1; Ω_range) ≈ repeat(exact, 1, 9)
+end
+
 @testset "noise spectrum" begin
     psd = get_noise_spectrum(result, x, 1; Ω_range)
     stable = get_class(result, 1, "stable")

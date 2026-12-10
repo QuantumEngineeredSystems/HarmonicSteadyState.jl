@@ -29,6 +29,7 @@ function HarmonicSteadyState.plot_linear_response(
 ) where {D}
     D != 1 && error("The results are two dimensional. Consider using the `cut` keyword.")
     C = get_noise_spectrum(res, var, branch, frame; Ω_range, class)
+    all(isnan, C) && error("No $class steady states on the given branch.")
     return heatmap(
         swept_parameters(res),
         Ω_range,

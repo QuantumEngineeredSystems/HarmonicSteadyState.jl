@@ -142,7 +142,7 @@ function QuestBase.HarmonicEquation(MFeqs::MeanfieldEquations, parameters)
 
     equations_lhs = map(enumerate(vars)) do (idx, var)
         dvar = QuestBase.d(var, MFeqs.iv)
-        return equations_lhs[idx] ~ dvar # by convention lhs in HB
+        return dvar ~ equations_lhs[idx] # derivatives on the left, as in HarmonicBalance
     end
 
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic

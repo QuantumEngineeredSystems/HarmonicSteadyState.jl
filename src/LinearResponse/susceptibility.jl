@@ -66,14 +66,12 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The response `χ(Ω)` of the variable `var` to a weak probe at frequency `Ω` that acts on its
-equations, for each steady state in the class `class` on `branch` of `res`. The probe enters
-the slow flow additively, `u̇ = J u + ξ`, and `χ` is evaluated from the
-[`stability_spectrum`](@ref HarmonicSteadyState.stability_spectrum), so it holds for harmonic
-equations of any order and for mean-field equations alike. For mean-field equations this is
-the input of input-output theory. For a variable with several harmonics, each harmonic is
-probed on its own slow flow, which weighs the harmonics differently from a force on the
-natural equation.
+The response `χ(Ω)` of the variable `var` to a weak force at frequency `Ω` on its equations,
+for each steady state in the class `class` on `branch` of `res`. The force is added to the
+right-hand side of the harmonic equations, linearised around the steady state as
+`J₂ δü + J₁ δu̇ + J₀ δu = f`, whose derivatives are the ones that decide stability. The response is therefore exact for harmonic
+equations of any order, for Krylov-Bogoliubov equations and for mean-field equations alike.
+For mean-field equations, `ȧ = … + ξ`, the force is the input `ξ` of input-output theory.
 
 Time dependences go as `e^{-iΩt}`. A quadrature pair `(u, v)` of harmonic `ω` describes the
 complex amplitude `z = u + i v` of `Re[z e^{-iωt}]`, and of `⟨a⟩ = aᵣ + i aᵢ` for mean-field
@@ -115,7 +113,7 @@ function get_susceptibility(
         length(pairs) + length(zero_harmonics) > 1 &&
         error("$var has several harmonics, so it has no single harmonic frame.")
     probe, readout, harmonics = probe_vectors(res, hvs, pairs, zero_harmonics)
-    spectrum = stability_spectrum(res)
+    J0, J1, J2 = derivative_matrices(res)
 
     χ = fill(complex(P(NaN)), length(Ω_range), size(res.solutions)...)
     for i in CartesianIndices(res.solutions)
@@ -123,7 +121,8 @@ function get_susceptibility(
         res.classes[class][i][b] || continue
         vals = get_variable_solutions(res; branch=b, index=i)
         δs = detunings(frame, Ω_range, harmonics(vals))
-        χ[:, i] = sum(transfer(spectrum, vals, readout, probe, δs); dims=2)
+        M = (J0(vals), J1(vals), J2(vals))
+        χ[:, i] = sum(transfer(M, readout, probe, δs); dims=2)
     end
     return χ
 end
@@ -160,7 +159,7 @@ function get_noise_spectrum(
     np = length(pairs)
     probe = [probe conj.(probe[:, 1:np])]
     readout = [readout; readout[1:np, :]]
-    spectrum = stability_spectrum(res)
+    J0, J1, J2 = derivative_matrices(res)
 
     psd = fill(P(NaN), length(Ω_range), size(res.solutions)...)
     for i in CartesianIndices(res.solutions)
@@ -168,7 +167,8 @@ function get_noise_spectrum(
         res.classes[class][i][b] || continue
         vals = get_variable_solutions(res; branch=b, index=i)
         δs = detunings(frame, Ω_range, harmonics(vals))
-        r = transfer(spectrum, vals, readout, probe, [δs δs[:, 1:np]])
+        M = (J0(vals), J1(vals), J2(vals))
+        r = transfer(M, readout, probe, [δs δs[:, 1:np]])
         direct = abs2.(sum(r[:, 1:(end - np)]; dims=2))
         psd[:, i] = direct .+ sum(abs2, r[:, (end - np + 1):end]; dims=2)
     end
@@ -177,7 +177,29 @@ end
 
 "The harmonic variables of `res`, in the order of its variables."
 function var_harmonics(res::Result)
-    return HarmonicSteadyState._harmonic_equation(res, "compute a linear response").variables
+    hvs = HarmonicSteadyState._harmonic_equation(res, "compute a linear response").variables
+    any(hv -> hv.kind == LimitCycleFrequency, hvs) &&
+        error("The linear response of a limit cycle is not implemented.")
+    return hvs
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+The derivatives `J₀`, `J₁` and `J₂` of the harmonic equations of `res` by the harmonic
+variables and their first and second slow-time derivatives, compiled as functions of
+`[variables..., swept parameters...]`. `J₂` vanishes unless the equations keep the second
+slow-time derivatives.
+"""
+function derivative_matrices(res::Result)
+    eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
+    return map(0:2) do order
+        return HarmonicSteadyState.compile_matrix(
+            HarmonicSteadyState._get_J_matrix(eom; order),
+            HarmonicSteadyState._free_symbols(res);
+            rules=res.fixed_parameters,
+        )
+    end
 end
 
 """
@@ -215,30 +237,14 @@ detunings(::HarmonicFrame, Ω_range, ωs) = [Ω for Ω in Ω_range, _ in ωs]
 """
 $(TYPEDSIGNATURES)
 
-The responses `readout[k, :] ⋅ T(s) probe[:, k]` of the steady state `vals` at `s = -i δs[j, k]`,
-with `T(s) = (s - J)⁻¹` the transfer function of the slow flow.
+The responses `readout[k, :] ⋅ (s² J₂ + s J₁ + J₀)⁻¹ probe[:, k]` at `s = -i δs[j, k]`, of the
+linearised harmonic equations with derivatives `M = (J₀, J₁, J₂)` to the forces `probe`.
 """
-function transfer(spectrum::FirstOrderSpectrum, vals, readout, probe, δs)
-    J = spectrum.jacobian(vals)
-    return [
-        transpose(view(readout, k, :)) * ((-im * δs[j, k] * I - J) \ view(probe, :, k)) for
-        j in axes(δs, 1), k in axes(δs, 2)
-    ]
-end
-
-"""
-$(TYPEDSIGNATURES)
-
-The same for harmonic equations that keep the second slow-time derivatives,
-`J₂ ü + J₁ u̇ + J₀ u = J₁ ξ`, with `T(s) = (s² J₂ + s J₁ + J₀)⁻¹ J₁`. This reduces to the
-first-order transfer function when `J₂ = 0`.
-"""
-function transfer(spectrum::SecondOrderSpectrum, vals, readout, probe, δs)
-    J0, J1, J2 = spectrum.J0(vals), spectrum.J1(vals), spectrum.J2(vals)
-    forces = J1 * probe
+function transfer(M, readout, probe, δs)
+    J0, J1, J2 = M
     return [
         transpose(view(readout, k, :)) *
-        ((-δs[j, k]^2 * J2 - im * δs[j, k] * J1 + J0) \ view(forces, :, k)) for
+        ((-δs[j, k]^2 * J2 - im * δs[j, k] * J1 + J0) \ view(probe, :, k)) for
         j in axes(δs, 1), k in axes(δs, 2)
     ]
 end
