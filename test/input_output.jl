@@ -1,4 +1,5 @@
 using HarmonicSteadyState, QuantumCumulants, Test
+using Symbolics: Symbolics, Num
 using QuestBase: RealPart, ImaginaryPart
 
 @testset "magnon-polariton" begin
@@ -119,4 +120,18 @@ end
     Ω_range = range(-1, 1, 11)
     @test get_susceptibility(result, a' * b, 1, LabFrame(); Ω_range) ≈
         get_susceptibility(result, a' * b, 1, HarmonicFrame(); Ω_range)
+end
+
+@testset "input on higher moments" begin
+    # the input ξ on ċ also drives ⟨c⁺c⟩ and ⟨cc⟩; the drive F(c + c⁺) is the input ξ = -iF
+    h = FockSpace(:cavity)
+    @qnumbers c::Destroy(h)
+    @variables K::Real κ::Real Δ::Real F::Real
+    H = -Δ * c' * c + K * c'^2 * c^2 + F * (c + c')
+    eqs = complete(meanfield([c, c' * c, c * c], H, [c]; rates=[κ], order=2))
+    harmonic_eq = HarmonicEquation(eqs, [K, κ, Δ, F])
+    drive = Symbolics.derivative.([eq.rhs for eq in harmonic_eq.equations], F)
+    @test isequal(Symbolics.expand.(drive .+ harmonic_eq.forcing[:, 2]), zeros(Num, 5))
+    # beyond the averages of modes, an average is forced on its own equation
+    @test isequal(harmonic_eq.forcing[:, 3:5], Num[0 0 0; 0 0 0; 1 0 0; 0 1 0; 0 0 1])
 end

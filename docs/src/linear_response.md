@@ -22,7 +22,8 @@ the equations linearised around the steady state. How it enters is recorded by t
 equations as their `forcing`. For harmonic balance equations it is the force projected onto
 each harmonic. Krylov-Bogoliubov equations divide it by the mass and rotate it, and
 rearranging the equations mixes it between them. For mean-field equations
-``\dot{a} = \dots + \xi`` it is the input ``\xi`` of input-output theory. Time dependences
+``\dot{a} = \dots + \xi`` it is the input ``\xi`` of input-output theory, which also drives
+the higher moments of ``a``, such as ``\langle a^\dagger a \rangle``. Time dependences
 go as ``e^{-i\Omega t}``. A pair of quadratures ``(u, v)`` of a harmonic ``\omega`` describes
 the complex amplitude ``z = u + i v`` of the real variable
 ``\mathrm{Re}[z\, e^{-i\omega t}]``. For mean-field equations,

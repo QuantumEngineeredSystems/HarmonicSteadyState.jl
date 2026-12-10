@@ -194,6 +194,14 @@ end
 
     @test size(get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)) ==
         (length(Ω_range), 10)
+
+    # at second order, the forcing depends on the steady state
+    second = get_steady_states(
+        get_krylov_equations(diff_eq; order=2), varied, fixed; show_progress=false
+    )
+    @test all(
+        isfinite, filter(!isnan, get_susceptibility(second, x, 1, LabFrame(); Ω_range))
+    )
 end
 
 @testset "forcing of transformed equations" begin

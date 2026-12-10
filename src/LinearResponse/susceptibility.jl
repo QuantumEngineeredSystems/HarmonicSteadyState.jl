@@ -168,9 +168,10 @@ end
 
 function Response(res::Result, var, frame::ResponseFrame)
     hvs = var_harmonics(res)
-    forcing =
-        HarmonicSteadyState._harmonic_equation(res, "compute a linear response").forcing
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
+    # the forcing may depend on the steady state, whose variables compile without brackets
+    brackets = Dict(hv.symbol => remove_brackets(hv.symbol) for hv in eom.variables)
+    forcing = Num[QuestBase.substitute_all(f, brackets) for f in eom.forcing]
     inputs = harmonics_of(hvs, natural_variable(hvs, var))
     selected = selected_harmonics(eom, inputs, var)
     frame isa HarmonicFrame &&

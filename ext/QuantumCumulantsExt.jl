@@ -1,7 +1,7 @@
 module QuantumCumulantsExt
 
-using QuantumCumulants: QuantumCumulants, average, MeanfieldEquations
-using QuantumCumulants.SecondQuantizedAlgebra: QField, QAdd
+using QuantumCumulants: QuantumCumulants, average, meanfield, MeanfieldEquations
+using QuantumCumulants.SecondQuantizedAlgebra: QField, QAdd, is_create, is_destroy
 using Symbolics: Symbolics, parse_expr_to_symbolic, Num, expand
 using HarmonicSteadyState: HarmonicSteadyState, Result, ResponseFrame
 using QuestBase: QuestBase
@@ -128,11 +128,15 @@ to the frequency of their frame, e.g. `Dict(a => ω_d)` for a mode `a` driven at
 average rotates at the sum of the frequencies of its operators, with a minus sign for
 adjoints, which may vanish, as for `⟨a⁺b⟩` of two modes in the same frame. A complex average
 whose frequencies are not all given has an unknown frame, so its response has no lab frame.
+
+A mode `c` is forced by the coherent input `ξ` of input-output theory, `ċ = … + ξ`, which
+also drives the higher moments of `c`. The equation of any other average is forced on its own.
 """
 function QuestBase.HarmonicEquation(
     MFeqs::MeanfieldEquations, parameters; frequencies=Dict()
 )
-    equations_lhs, vars, ops, averages = compute_real_equations(MFeqs)
+    eqs_real, raw_vars, ops, averages = compute_real_equations(MFeqs)
+    equations_lhs, vars = eqs_real, raw_vars
     check_frequencies(frequencies, ops, parameters)
     @assert length(equations_lhs) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
     equations_lhs, vars = add_iv(equations_lhs, vars, MFeqs.iv)
@@ -168,13 +172,68 @@ function QuestBase.HarmonicEquation(
         return dvar ~ equations_lhs[idx] # derivatives on the left, as in HarmonicBalance
     end
 
+    forcing = Num.(
+        first(add_iv(input_forcing(MFeqs, averages, ops, eqs_real), raw_vars, MFeqs.iv))
+    )
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
-    # a force on `ȧ = …` enters each equation as itself
-    forcing = Num[i == j for i in eachindex(vars), j in eachindex(vars)]
     return QuestBase.HarmonicEquation(
         equations_lhs, hvars, Num.(parameters), jac, forcing, MFeqs
     )
+end
+
+"""
+The forcing of the real mean-field equations `eqs_real` of `MFeqs`, with `averages` and `ops`
+as returned by [`compute_real_equations`](@ref). The average of a mode `c`, or of `c⁺`, is
+forced by the coherent input `ξ` of input-output theory, `ċ = … + ξ`, entered as the
+Hamiltonian `i(ξ c⁺ - ξ* c)`. It thereby drives the higher moments of `c` too, as
+`d⟨c c⟩/dt = … + 2ξ⟨c⟩`. Any other average is forced on its own equation.
+"""
+function input_forcing(MFeqs, averages, ops, eqs_real)
+    n = length(eqs_real)
+    forcing = Num[i == j for i in 1:n, j in 1:n]
+    H = MFeqs.hamiltonian
+    inputs = Tuple{Int,Num,Num,Int}[] # real part of the average, its input, and the sign of ξᵢ
+    first_part = 1
+    for (op_index, name, is_real) in averages
+        part = first_part
+        first_part += is_real ? 1 : 2
+        mode = factors(ops[op_index])
+        (is_real || length(mode) != 1) && continue
+        is_destroy(only(mode)) || is_create(only(mode)) || continue
+        c = is_destroy(only(mode)) ? only(mode) : only(mode)'
+        ξᵣ, ξᵢ = Symbolics.variable(Symbol(:ξ_in_, name, :_r)),
+        Symbolics.variable(Symbol(:ξ_in_, name, :_i))
+        H += im * ((ξᵣ + im * ξᵢ) * c' - (ξᵣ - im * ξᵢ) * c)
+        # the input on ⟨c⁺⟩ is the conjugate of that on ⟨c⟩
+        push!(inputs, (part, ξᵣ, ξᵢ, is_destroy(only(mode)) ? 1 : -1))
+    end
+    isempty(inputs) && return forcing
+
+    probed = meanfield(
+        MFeqs.operators,
+        H,
+        MFeqs.jumps;
+        Jdagger=MFeqs.jumps_dagger,
+        rates=MFeqs.rates,
+        order=MFeqs.order,
+        iv=MFeqs.iv,
+    )
+    probed_real = first(compute_real_equations(probed))
+    unprobed = Dict(ξ => 0 for (_, ξᵣ, ξᵢ, _) in inputs for ξ in (ξᵣ, ξᵢ))
+    reproduced = map(probed_real, eqs_real) do probed_eq, eq
+        return iszero(expand(QuestBase.substitute_all(probed_eq, unprobed) - eq))
+    end
+    all(reproduced) || error(
+        "The mean-field equations, derived again with an input on each mode, differ from \
+        the given ones, so the input cannot be added to them. Please report an issue with \
+        a minimal working example.",
+    )
+    for (part, ξᵣ, ξᵢ, sign) in inputs
+        forcing[:, part] = Symbolics.derivative.(probed_real, ξᵣ)
+        forcing[:, part + 1] = sign .* Symbolics.derivative.(probed_real, ξᵢ)
+    end
+    return forcing
 end
 
 """
