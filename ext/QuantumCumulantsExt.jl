@@ -133,6 +133,7 @@ whose frequencies are not all given has an unknown frame, so its response has no
 """
 function QuestBase.HarmonicEquation(MFeqs::MeanfieldEquations, parameters; frequencies=Dict())
     equations_lhs, vars, ops, averages = compute_real_equations(MFeqs)
+    check_frequencies(frequencies, ops, parameters)
     @assert length(equations_lhs) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
     equations_lhs, vars = add_iv(equations_lhs, vars, MFeqs.iv)
 
@@ -175,6 +176,26 @@ function QuestBase.HarmonicEquation(MFeqs::MeanfieldEquations, parameters; frequ
     return QuestBase.HarmonicEquation(equations_lhs, hvars, Num.(parameters), jac, MFeqs)
 end
 
+"""
+Throw an error unless each key of `frequencies` is an operator of `ops`, given once, with a
+frequency in terms of `parameters`.
+"""
+function check_frequencies(frequencies, ops, parameters)
+    operators = unique(reduce(vcat, factors.(ops)))
+    for (o, ω) in frequencies
+        any(f -> isequal(f, o), operators) ||
+            error("$o in `frequencies` is not an operator of the mean-field equations.")
+        any(k -> isequal(k, o'), keys(frequencies)) &&
+            error("Both $o and its adjoint are in `frequencies`; give the frequency once.")
+        unknown = filter(v -> !any(p -> isequal(p, v), parameters), Symbolics.get_variables(ω))
+        isempty(unknown) || error(
+            "The frequency $ω of $o depends on $(join(unknown, ", ")), which is not among \
+            the parameters.",
+        )
+    end
+    return nothing
+end
+
 "Whether `frequencies` gives the frame frequency of every operator of the monomial `op`."
 function has_frame(op, frequencies)
     return all(factors(op)) do factor
@@ -199,12 +220,27 @@ factors(op) = last(only(op_terms(to_qadd(op))))
 
 "The natural variable of `res` for the average of the operator `op`."
 function natural_variable(res::Result, op::QField)
-    name = replace(
+    name = natural_variable_name(op)
+    eom = source_harmonic_equation(res)
+    iv = only(QuestBase.get_independent_variables(eom))
+    natural = QuestBase.declare_variable(name, iv)
+    stored(x) = any(hv -> isequal(hv.natural_variable, x), eom.variables)
+    adjoint = natural_variable_name(op')
+    stored(natural) || !stored(QuestBase.declare_variable(adjoint, iv)) ||
+        error(
+            "The average of $op is stored as that of its adjoint, $adjoint, which comes \
+            first in the operators of the mean-field equations. Select $(op') instead, or \
+            list $op first.",
+        )
+    return natural
+end
+"The name of the natural variable of the average of `op`."
+function natural_variable_name(op)
+    return replace(
         string(average(op)), "⟨" => "", "⟩" => "", "*" => "", "′" => "⁺", "'" => "⁺", " " => ""
     )
-    iv = only(QuestBase.get_independent_variables(source_harmonic_equation(res)))
-    return QuestBase.declare_variable(name, iv)
 end
+
 source_harmonic_equation(res::Result) =
     HarmonicSteadyState._harmonic_equation(res, "select the average of an operator")
 

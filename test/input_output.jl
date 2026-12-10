@@ -77,6 +77,11 @@ end
 
     # with it, the lab frame is the frame of the equations shifted by the drive frequency
     @variables ωd::Real
+    # the frequency is given once, in terms of the parameters
+    @test_throws ErrorException HarmonicEquation(eqs, [Δ, κ, F]; frequencies=Dict(a => ωd))
+    @test_throws ErrorException HarmonicEquation(
+        eqs, [Δ, κ, F, ωd]; frequencies=Dict(a => ωd, a' => -ωd)
+    )
     harmonic_eq = HarmonicEquation(eqs, [Δ, κ, F, ωd]; frequencies=Dict(a => ωd))
     result = get_steady_states(
         harmonic_eq, TotalDegree(), (F => [0.01]), (Δ => 0.3, κ => 0.1, ωd => 5.0);

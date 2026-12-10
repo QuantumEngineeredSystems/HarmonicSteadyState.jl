@@ -142,8 +142,8 @@ end
     varied = ω => range(0.95, 1.1, 10)
     result = get_steady_states(kylov_eq, varied, fixed)
 
-    @test size(get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)) ==
-        (length(Ω_range), 10)
+    # Krylov-Bogoliubov equations are no projections of the natural equation
+    @test_throws ErrorException get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)
 end
 
 @testset "eigenvalues" begin

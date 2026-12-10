@@ -255,10 +255,20 @@ end
 
 "The harmonic variables of `res`, in the order of its variables."
 function var_harmonics(res::Result)
-    hvs = HarmonicSteadyState._harmonic_equation(res, "compute a linear response").variables
-    any(hv -> hv.kind == LimitCycleFrequency, hvs) &&
+    eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
+    any(hv -> hv.kind == LimitCycleFrequency, eom.variables) &&
         error("The linear response of a limit cycle is not implemented.")
-    return hvs
+    # the probe enters the right-hand side, which holds only for the orientation of the
+    # natural equation, with the derivatives on the left
+    derivatives_on_right = any(eom.equations) do eq
+        return any(Symbolics.is_derivative, Symbolics.get_variables(eq.rhs))
+    end
+    derivatives_on_right && error(
+        "The harmonic equations have their derivatives on the right-hand side, as \
+        Krylov-Bogoliubov equations do. They are not projections of the natural equation, \
+        so their response to a force on it is not implemented.",
+    )
+    return eom.variables
 end
 
 "The natural variable among those of `hvs` that `var` stands for."
