@@ -248,7 +248,9 @@ function HarmonicSteadyState.plot_phase_diagram(
     if D == 1
         plot_phase_diagram_1D(res; _set_Plots_default..., kwargs...)
     elseif D == 2
-        plot_phase_diagram_2D(res; _set_Plots_default..., kwargs...)
+        plot_phase_diagram_2D(
+            res; _set_Plots_default..., legend_position=:topright, kwargs...
+        )
     else
         error("Data dimension ", D, " not supported")
     end
@@ -266,37 +268,46 @@ function plot_phase_diagram_2D(
 
     xlab, ylab = get_labels(res)
 
-    # one colour per solution count, labelled in the legend: GR ignores colorbar ticks
-    # on heatmaps until Plots 2.0 (Plots issue #5161)
+    # one colour per solution count; the colorbar is drawn as a second subplot because GR
+    # ignores colorbar ticks on heatmaps until Plots 2.0 (Plots issue #5161)
     lo, hi = extrema(Z)
     colors = cgrad(:viridis, max(hi - lo + 1, 2); categorical=true)
-    p = heatmap(
+    clims = (lo - 0.5, hi + 0.5)
+    main = heatmap(
         real.(X),
         real.(Y),
         transpose(Z);
         xlabel=xlab,
         ylabel=ylab,
         color=colors,
-        clims=(lo - 0.5, hi + 0.5),
-        colorbar=false,
-        widen=false,
-        legendtitle="#",
+        clims,
         kwargs...,
+        colorbar=false,
     )
-    for n in sort!(unique(Z))
-        plot!(
-            p,
-            [NaN],
-            [NaN];
-            seriestype=:scatter,
-            marker=:square,
-            markersize=8,
-            markerstrokewidth=0,
-            color=colors[n - lo + 1],
-            label=string(n),
-        )
-    end
-    return p
+    get(kwargs, :colorbar, true) == false && return main
+
+    colorbar = heatmap(
+        [0],
+        lo:hi,
+        reshape(lo:hi, :, 1);
+        color=colors,
+        clims,
+        colorbar=false,
+        xticks=false,
+        yticks=lo:hi,
+        ymirror=true,
+        framestyle=:box,
+        title="#",
+        titlefontsize=10,
+        fontfamily=get(kwargs, :fontfamily, "computer modern"),
+    )
+    return plot(
+        main,
+        colorbar;
+        layout=Plots.grid(1, 2; widths=(0.93, 0.07)),
+        size=main[:size],
+        dpi=main[:dpi],
+    )
 end
 
 function plot_phase_diagram_1D(
