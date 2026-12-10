@@ -67,6 +67,7 @@ end
         harmonic_eq, TotalDegree(), (F => [0.01]), (Δ => 0.3, κ => 0.1); show_progress=false
     )
     aᵣ, aᵢ = result.problem.variables
+    unknown_frame = result
     @test only(result.solutions)[1] ≈
         [real(-0.01 / (0.3 - 0.05im)), imag(-0.01 / (0.3 - 0.05im))]
 
@@ -96,6 +97,14 @@ end
     # a linear cavity converts no noise from the mirror frequency
     psd = vec(get_noise_spectrum(result, a, 1, LabFrame(); Ω_range=Ω_range .+ 5))
     @test psd ≈ abs2.(χ)
+
+    # the average in the lab frame rotates at the frame frequency
+    times = range(0, 2, 11)
+    trace = HarmonicSteadyState.to_lab_frame(result, a, times; index=1, branch=1)
+    @test trace ≈ -0.01 / (0.3 - 0.05im) .* cis.(-5 .* times)
+    @test_throws ErrorException HarmonicSteadyState.to_lab_frame(
+        unknown_frame, a, times; index=1, branch=1
+    )
 end
 
 @testset "average without rotation" begin
@@ -122,7 +131,7 @@ end
         get_susceptibility(result, a' * b, 1, HarmonicFrame(); Ω_range)
 end
 
-@testset "input on higher moments" begin
+@testset "probes of the averages" begin
     # the input ξ on ċ also drives ⟨c⁺c⟩ and ⟨cc⟩; the drive F(c + c⁺) is the input ξ = -iF
     h = FockSpace(:cavity)
     @qnumbers c::Destroy(h)
@@ -132,6 +141,17 @@ end
     harmonic_eq = HarmonicEquation(eqs, [K, κ, Δ, F])
     drive = Symbolics.derivative.([eq.rhs for eq in harmonic_eq.equations], F)
     @test isequal(Symbolics.expand.(drive .+ harmonic_eq.forcing[:, 2]), zeros(Num, 5))
-    # beyond the averages of modes, an average is forced on its own equation
-    @test isequal(harmonic_eq.forcing[:, 3:5], Num[0 0 0; 0 0 0; 1 0 0; 0 1 0; 0 0 1])
+    # ⟨c⁺c⟩ is probed by its conjugate perturbation -f c⁺c, a shift of the detuning
+    detuning = Symbolics.derivative.([eq.rhs for eq in harmonic_eq.equations], Δ)
+    @test isequal(Symbolics.expand.(detuning .- harmonic_eq.forcing[:, 3]), zeros(Num, 5))
+
+    # the transition σ of a two-level atom is probed by a coherent drive of it, Ω(σ + σ⁺)
+    atom = NLevelSpace(:atom, (:g, :e))
+    σ(i, j) = Transition(atom, :σ, i, j)
+    @variables Ω::Real Γ::Real δ::Real
+    H = -δ * σ(:e, :e) + Ω * (σ(:g, :e) + σ(:e, :g))
+    eqs = complete(meanfield([σ(:g, :e), σ(:e, :e)], H, [σ(:g, :e)]; rates=[Γ], order=1))
+    harmonic_eq = HarmonicEquation(eqs, [δ, Ω, Γ])
+    drive = Symbolics.derivative.([eq.rhs for eq in harmonic_eq.equations], Ω)
+    @test isequal(Symbolics.expand.(drive .+ harmonic_eq.forcing[:, 2]), zeros(Num, 3))
 end

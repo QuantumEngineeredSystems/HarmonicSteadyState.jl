@@ -1,7 +1,7 @@
 module QuantumCumulantsExt
 
 using QuantumCumulants: QuantumCumulants, average, meanfield, MeanfieldEquations
-using QuantumCumulants.SecondQuantizedAlgebra: QField, QAdd, is_create, is_destroy
+using QuantumCumulants.SecondQuantizedAlgebra: QField, QAdd
 using Symbolics: Symbolics, parse_expr_to_symbolic, Num, expand
 using HarmonicSteadyState: HarmonicSteadyState, Result, ResponseFrame
 using QuestBase: QuestBase
@@ -129,8 +129,9 @@ average rotates at the sum of the frequencies of its operators, with a minus sig
 adjoints, which may vanish, as for `⟨a⁺b⟩` of two modes in the same frame. A complex average
 whose frequencies are not all given has an unknown frame, so its response has no lab frame.
 
-A mode `c` is forced by the coherent input `ξ` of input-output theory, `ċ = … + ξ`, which
-also drives the higher moments of `c`. The equation of any other average is forced on its own.
+Each average `⟨O⟩` is probed by the perturbation of the Hamiltonian that couples to it,
+`i(ξ O⁺ - ξ* O)` if it is complex and `-f O` if it is real. For a mode `c`, this is the input
+of input-output theory, `ċ = … + ξ`, which also drives the higher moments of `c`.
 """
 function QuestBase.HarmonicEquation(
     MFeqs::MeanfieldEquations, parameters; frequencies=Dict()
@@ -172,9 +173,8 @@ function QuestBase.HarmonicEquation(
         return dvar ~ equations_lhs[idx] # derivatives on the left, as in HarmonicBalance
     end
 
-    forcing = Num.(
-        first(add_iv(input_forcing(MFeqs, averages, ops, eqs_real), raw_vars, MFeqs.iv))
-    )
+    forcing = input_forcing(MFeqs, averages, ops, eqs_real, raw_vars, Num.(parameters))
+    forcing = Num.(first(add_iv(forcing, raw_vars, MFeqs.iv)))
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
     return QuestBase.HarmonicEquation(
@@ -183,32 +183,30 @@ function QuestBase.HarmonicEquation(
 end
 
 """
-The forcing of the real mean-field equations `eqs_real` of `MFeqs`, with `averages` and `ops`
-as returned by [`compute_real_equations`](@ref). The average of a mode `c`, or of `c⁺`, is
-forced by the coherent input `ξ` of input-output theory, `ċ = … + ξ`, entered as the
-Hamiltonian `i(ξ c⁺ - ξ* c)`. It thereby drives the higher moments of `c` too, as
-`d⟨c c⟩/dt = … + 2ξ⟨c⟩`. Any other average is forced on its own equation.
+The forcing of the real mean-field equations `eqs_real` of `MFeqs` in the variables `vars`,
+with `averages` and `ops` as returned by [`compute_real_equations`](@ref). Each average `⟨O⟩`
+is probed by the perturbation of the Hamiltonian that couples to it: `i(ξ O⁺ - ξ* O)` for a
+complex average, which drives it as `d⟨O⟩/dt = … + ξ⟨[O, O⁺]⟩`, and `-f O` for a real one.
+For a mode `c` the former is the input of input-output theory, `ċ = … + ξ`. The perturbation
+drives the other averages too, such as the higher moments `d⟨c c⟩/dt = … + 2ξ⟨c⟩`.
 """
-function input_forcing(MFeqs, averages, ops, eqs_real)
-    n = length(eqs_real)
-    forcing = Num[i == j for i in 1:n, j in 1:n]
+function input_forcing(MFeqs, averages, ops, eqs_real, vars, parameters)
     H = MFeqs.hamiltonian
-    inputs = Tuple{Int,Num,Num,Int}[] # real part of the average, its input, and the sign of ξᵢ
-    first_part = 1
+    # the probes of the averages, in the order of their variables
+    probes = Num[]
     for (op_index, name, is_real) in averages
-        part = first_part
-        first_part += is_real ? 1 : 2
-        mode = factors(ops[op_index])
-        (is_real || length(mode) != 1) && continue
-        is_destroy(only(mode)) || is_create(only(mode)) || continue
-        c = is_destroy(only(mode)) ? only(mode) : only(mode)'
-        ξᵣ, ξᵢ = Symbolics.variable(Symbol(:ξ_in_, name, :_r)),
-        Symbolics.variable(Symbol(:ξ_in_, name, :_i))
-        H += im * ((ξᵣ + im * ξᵢ) * c' - (ξᵣ - im * ξᵢ) * c)
-        # the input on ⟨c⁺⟩ is the conjugate of that on ⟨c⟩
-        push!(inputs, (part, ξᵣ, ξᵢ, is_destroy(only(mode)) ? 1 : -1))
+        O = ops[op_index]
+        if is_real
+            f = Symbolics.variable(Symbol(:f_probe_, name))
+            H += -f * O
+            push!(probes, f)
+        else
+            ξᵣ = Symbolics.variable(Symbol(:ξ_probe_, name, :_r))
+            ξᵢ = Symbolics.variable(Symbol(:ξ_probe_, name, :_i))
+            H += im * ((ξᵣ + im * ξᵢ) * O' - (ξᵣ - im * ξᵢ) * O)
+            push!(probes, ξᵣ, ξᵢ)
+        end
     end
-    isempty(inputs) && return forcing
 
     probed = meanfield(
         MFeqs.operators,
@@ -220,19 +218,23 @@ function input_forcing(MFeqs, averages, ops, eqs_real)
         iv=MFeqs.iv,
     )
     probed_real = first(compute_real_equations(probed))
-    unprobed = Dict(ξ => 0 for (_, ξᵣ, ξᵢ, _) in inputs for ξ in (ξᵣ, ξᵢ))
+    unprobed = Dict(p => 0 for p in probes)
     reproduced = map(probed_real, eqs_real) do probed_eq, eq
         return iszero(expand(QuestBase.substitute_all(probed_eq, unprobed) - eq))
     end
     all(reproduced) || error(
-        "The mean-field equations, derived again with an input on each mode, differ from \
-        the given ones, so the input cannot be added to them. Please report an issue with \
-        a minimal working example.",
+        "The mean-field equations, derived again with a probe on each average, differ \
+        from the given ones, so the probe cannot be added to them. Please report an issue \
+        with a minimal working example.",
     )
-    for (part, ξᵣ, ξᵢ, sign) in inputs
-        forcing[:, part] = Symbolics.derivative.(probed_real, ξᵣ)
-        forcing[:, part + 1] = sign .* Symbolics.derivative.(probed_real, ξᵢ)
+    forcing = Num[Symbolics.derivative(eq, p) for eq in probed_real, p in probes]
+    outside = filter(Symbolics.get_variables(forcing)) do v
+        return !any(x -> isequal(x, v), [vars; parameters])
     end
+    isempty(outside) || error(
+        "The probe of an average drives averages outside the mean-field equations: \
+        $(join(outside, ", ")). Complete the equations with them.",
+    )
     return forcing
 end
 
@@ -319,6 +321,36 @@ end
 
 function source_harmonic_equation(res::Result)
     return HarmonicSteadyState._harmonic_equation(res, "select the average of an operator")
+end
+
+"""
+    to_lab_frame(res::Result, op, times; index::Int, branch::Int)
+
+The average of the operator `op` at `times` in the lab frame, `⟨op⟩(t) = (aᵣ + i aᵢ) e^{-iωt}`,
+for the steady state at `index` on `branch` of `res`, with `ω` the frequency of its frame. A
+real average, such as `⟨a⁺a⟩`, is constant. Requires the frame frequencies, given as
+`HarmonicEquation(eqs, parameters; frequencies)`.
+"""
+function HarmonicSteadyState.to_lab_frame(
+    res::Result, op::QField, times; index::Int, branch::Int
+)
+    natural = natural_variable(res, op)
+    eom = source_harmonic_equation(res)
+    parts = filter(hv -> isequal(hv.natural_variable, natural), eom.variables)
+    ω = first(parts).ω
+    known = all(Symbolics.get_variables(ω)) do v
+        return any(p -> isequal(p, v), eom.parameters)
+    end
+    known || error(
+        "The frame frequency of $op is unknown, so its average has no lab frame. Give it to \
+        the harmonic equations, as `HarmonicEquation(eqs, parameters; frequencies)`.",
+    )
+    solution = res[index][branch]
+    value(x) = ComplexF64(Symbolics.value(QuestBase.substitute_all(x, solution)))
+    amplitude = sum(zip(parts, (1, im))) do (hv, unit)
+        return unit * value(QuestBase.remove_brackets(hv.symbol))
+    end
+    return amplitude .* cis.(-real(value(ω)) .* times)
 end
 
 for f in (:get_susceptibility, :get_noise_spectrum)
