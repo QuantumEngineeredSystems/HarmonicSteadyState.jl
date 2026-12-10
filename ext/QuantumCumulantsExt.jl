@@ -31,7 +31,7 @@ function get_filtered_equations(eqs::MeanfieldEquations)
 end
 
 function replace_to_reals(eqs::Vector{String}, ops_av::Vector{String}, conjugate_pairs)
-    f(i) = iseven(i) ? "+" : "-"
+    f(i) = isodd(i) ? "+" : "-" # ⟨a⟩ = aᵣ + i aᵢ
     replacements = Pair{String,String}[]
     variables = String[]
     # prefactor = "√(2/(ħ))" # should contain frequency when we have multiple kinds of bosons
@@ -89,7 +89,7 @@ function compute_real_equations(eqs::MeanfieldEquations)
     eqs_real = Num[]
     foreach(eqs_complex) do eq
         eq_re = real(eq) # the factor of √(2) is needed to have Q to C limit.
-        eq_im = - imag(eq)
+        eq_im = imag(eq)
         iszero(eq_re) || push!(eqs_real, eq_re)
         return iszero(eq_im) || push!(eqs_real, eq_im)
     end
@@ -108,12 +108,9 @@ end
 function HarmonicSteadyState.HomotopyContinuationProblem(
     MFeqs::MeanfieldEquations, parameters, swept, fixed
 )
-    equations, vars = compute_real_equations(MFeqs)
-    @assert length(equations) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
+    # through the harmonic equations, so the problem retains the quadratures of the averages
     return HarmonicSteadyState.HomotopyContinuationProblem(
-        Num.(equations),
-        Num.(vars),
-        Num.(parameters),
+        QuestBase.HarmonicEquation(MFeqs, parameters),
         OrderedDict(swept),
         OrderedDict(fixed),
     )
@@ -121,16 +118,26 @@ end
 
 function QuestBase.HarmonicEquation(MFeqs::MeanfieldEquations, parameters)
     equations_lhs, vars = compute_real_equations(MFeqs)
+    @assert length(equations_lhs) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
     # equations_lhs, vars = reparse_with_iv(equations_lhs, vars, MFeqs.iv)
     equations_lhs, vars = add_iv(equations_lhs, vars, MFeqs.iv)
 
     eqs_jac, vars_jac = QuestBase.remove_brackets(equations_lhs, vars)
     jac = HarmonicSteadyState.get_Jacobian(eqs_jac, vars_jac)
 
-    hvars = map(vars) do var
-        return QuestBase.HarmonicVariable(
-            Num(var), "", QuestBase.Unassigned, Num(1), Num(0)
-        )
+    # ⟨a⟩ = aᵣ + i aᵢ is a quadrature pair in the frame of the equations; a real average,
+    # such as ⟨a⁺a⟩, is a zero harmonic
+    names = string.(QuestBase.var_name.(vars))
+    hvars = map(vars, names) do var, name
+        real_part = last(name) == 'ᵣ'
+        partner = findfirst(==(chop(name) * (real_part ? "ᵢ" : "ᵣ")), names)
+        kind = if isnothing(partner)
+            QuestBase.ZeroHarmonic
+        else
+            real_part ? QuestBase.CosineQuadrature : QuestBase.SineQuadrature
+        end
+        natural = real_part || isnothing(partner) ? var : vars[partner]
+        return QuestBase.HarmonicVariable(Num(var), "", kind, Num(0), Num(natural))
     end
 
     equations_lhs = map(enumerate(vars)) do (idx, var)

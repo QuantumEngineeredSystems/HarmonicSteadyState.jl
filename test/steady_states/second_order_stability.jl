@@ -168,18 +168,17 @@ end
     @test length(λs) == 2
     @test size(only(eigenvectors(res, 1))) == (2, 2)
 
-    # the Lorentzians peak where the exact response does, which the slow flow misses
+    # the noise peaks at the exponents in the lab frame, which the slow flow misses
     Ω_range = range(0.85, 1.15, 301)
-    exact = get_linear_response(res, x, Ω_range, 1; show_progress=false)
-    lorentzian = get_jacobian_response(res, x, Ω_range, 1; show_progress=false)
-    @test argmax(vec(lorentzian)) == argmax(vec(exact))
+    exact = vec(get_noise_spectrum(res, x, 1; Ω_range))
+    @test minimum(λ -> abs(0.9 + imag(λ) - Ω_range[argmax(exact)]), λs) ≤ step(Ω_range)
     slow = get_steady_states(duffing(ω; degree=2), ω => [0.9], single; show_progress=false)
-    slow_flow = get_jacobian_response(slow, x, Ω_range, 1; show_progress=false)
-    @test argmax(vec(slow_flow)) != argmax(vec(exact))
+    slow_flow = vec(get_noise_spectrum(slow, x, 1; Ω_range))
+    @test argmax(slow_flow) != argmax(exact)
 
     # the susceptibility has its poles at the exponents
     Ωs = range(-0.3, 0.3, 6001)
-    χ = vec(get_susceptibility(res, 1, Ωs, 1))
+    χ = vec(get_susceptibility(res, x, 1, HarmonicFrame(); Ω_range=Ωs))
     peak = Ωs[argmax(abs.(χ))]
     @test minimum(λ -> abs(abs(imag(λ)) - abs(peak)), λs) < 2step(Ωs)
 end

@@ -1,153 +1,37 @@
-
 """
 $(TYPEDSIGNATURES)
 
-Plot the linear response to white noise of the variable `nat_var` for [`Result`](@ref HarmonicSteadyState.Result) `res`
-on `branch` identifier.
+Plot the [`get_noise_spectrum`](@ref) of the variable `var` on `branch` of the one dimensional
+[`Result`](@ref HarmonicSteadyState.Result) `res` as a heatmap over the swept parameter and
+the probe frequency. Points outside `class` stay blank.
 
 # Keyword arguments
-- `Ω_range`: Range of frequency of the noise probe
-- `order`: With `order=1` (default), the response is the sum of Lorentzians peaked at the
-  eigenvalues of the [`stability_spectrum`](@ref HarmonicSteadyState.stability_spectrum).
-  With `order=2`, it is solved from the response matrix of the natural equations, keeping
-  the second slow-time derivatives of the perturbation.
-- `logscale`: Whether to plot response in log scale (default: false)
-- `show_progress`: Show progress bar during computation (default: true)
-- `kwargs...`: Additional arguments passed to Plots.heatmap
+- `Ω_range`: the probe frequencies.
+- `transform=identity`: a function applied to the spectrum before plotting, e.g. `log10`.
+- `class="stable"`: the class of steady states to evaluate.
+- `kwargs...`: passed on to `Plots.heatmap`.
 
-# Returns
-A Plots.jl heatmap showing the linear response magnitude across parameter and frequency space.
-
+# Example
+```julia
+plot_linear_response(result, x, 1; Ω_range=range(0.9, 1.1, 300), transform=log10)
+```
 """
 function HarmonicSteadyState.plot_linear_response(
     res::Result{D},
-    nat_var::Num,
-    branch::Int;
+    var::Num,
+    branch,
+    frame::ResponseFrame=LabFrame();
     Ω_range,
-    order::Int=1,
-    logscale::Bool=false,
-    show_progress::Bool=true,
+    transform=identity,
+    class::String="stable",
     kwargs...,
 ) where {D}
     D != 1 && error("The results are two dimensional. Consider using the `cut` keyword.")
-    stable = HarmonicSteadyState.get_class(res, branch, "stable") # boolean array
-
-    X = swept_parameters(res)[stable]
-
-    C = if order == 1
-        get_jacobian_response(res, nat_var, Ω_range, branch; show_progress)
-    else
-        get_linear_response(res, nat_var, Ω_range, branch; show_progress)
-    end
-    C = logscale ? log.(C) : C
-
-    xlabel = get_labels(res)
-    ylabel = latexify("Ω")
+    C = get_noise_spectrum(res, var, branch, frame; Ω_range, class)
     return heatmap(
-        X,
+        swept_parameters(res),
         Ω_range,
-        C;
-        color=:viridis,
-        xlabel=xlabel,
-        ylabel=ylabel,
-        _set_Plots_default...,
-        kwargs...,
-    )
-end
-
-"""
-$(TYPEDSIGNATURES)
-
-Plot the linear response to white noise of the variable `nat_var` for [`Result`](@ref HarmonicSteadyState.Result) `res`
-on the `followed_branches` identifiers with the size of `Ω_range`.
-
-# Keyword arguments
-- `Ω_range`: Range of frequency of the noise probe
-- `logscale`: Whether to plot response in log scale (default: false)
-- `show_progress`: Show progress bar during computation (default: true)
-- `kwargs...`: Additional arguments passed to Plots.heatmap
-
-# Returns
-A Plots.jl heatmap showing the linear response magnitude across parameter and frequency space.
-
-"""
-function HarmonicSteadyState.plot_linear_response(
-    res::Result,
-    nat_var::Num,
-    followed_branches::Vector{Int};
-    Ω_range,
-    logscale::Bool=false,
-    show_progress::Bool=true,
-    switch_axis::Bool=false,
-    force::Bool=true,
-    kwargs...,
-)
-    length(size(res.solutions)) != 1 &&
-        error("The results are two dimensional. Consider using the `cut` keyword.")
-
-    X = swept_parameters(res)
-
-    C = get_jacobian_response(res, nat_var, Ω_range, followed_branches; force=force)
-    C = logscale ? log.(C) : C
-
-    xlabel = get_labels(res)
-    ylabel = latexify("Ω")
-    if switch_axis
-        heatmap(
-            Ω_range, X, C'; color=:viridis, ylabel, xlabel, _set_Plots_default..., kwargs...
-        )
-    else
-        heatmap(
-            X, Ω_range, C; color=:viridis, xlabel, ylabel, _set_Plots_default..., kwargs...
-        )
-    end
-end
-
-"""
-$(TYPEDSIGNATURES)
-
-Plot the linear response to white noise in the rotating frame defined the harmonic ansatz
-for [`Result`](@ref HarmonicSteadyState.Result) `res` on `branch` identifier.
-
-# Keyword arguments
-- `Ω_range`: Range of frequencies to analyze
-- `logscale`: Whether to plot response in log scale (default: true)
-- `damping_mod`: Multiplier for the real part of Jacobian eigenvalues (default: 1.0)
-- `show_progress`: Show progress bar during computation (default: true)
-- `kwargs...`: Additional arguments passed to Plots.heatmap
-
-# Returns
-A Plots.jl heatmap showing the response magnitude in the rotating frame.
-
-# Notes
-- Setting `damping_mod` < 1 can help distinguish between peaks with similar frequencies
-- Solutions not belonging to the `physical` class are ignored
-"""
-function HarmonicSteadyState.plot_rotframe_jacobian_response(
-    res::Result{D,S,P},
-    branch::Int;
-    Ω_range,
-    logscale=true,
-    damping_mod=one(P),
-    show_progress=true,
-    kwargs...,
-) where {D,S,P}
-    D != 1 && error("The results are two dimensional. Consider using the `cut` keyword.")
-    stable = get_class(res, branch, "stable") # boolean array
-
-    Ω_range = vcat(Ω_range)
-    !isempty(findall(x -> x ≈ 0, Ω_range)) &&
-        @warn("Probing with Ω=0 may lead to unexpected results")
-
-    X = Vector{P}(collect(values(res.swept_parameters))[1][stable])
-
-    C = get_rotframe_jacobian_response(res, Ω_range, branch; show_progress, damping_mod)
-    C = logscale ? log.(C) : C
-
-    return heatmap(
-        X,
-        Ω_range,
-        C;
+        transform.(C);
         color=:viridis,
         xlabel=get_labels(res),
         ylabel=latexify("Ω"),

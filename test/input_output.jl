@@ -31,23 +31,20 @@ using HarmonicSteadyState, QuantumCumulants, Test
     Ω_range = range(-0.2, 0.2, 500)
 
     @testset "S21" begin
-        m = result.problem.variables[1]
-        χ = get_susceptibility(result, 1, Ω_range, 3)
+        mᵣ = result.problem.variables[1]
+        χ = get_susceptibility(result, mᵣ, 3; Ω_range)
+        stable = get_class(result, 3, "stable")
+        @test all(isnan, χ[:, .!stable])
+        χ = χ[:, stable]
 
         κ_ext = 0.05
         S21 = 1 .- χ * κ_ext / 2
 
-        S21_test = get_forward_transmission_response(
-            result, 1, Ω_range, 3, κ_ext; class="stable"
-        )
-
         @test minimum(abs.(S21)) > 0
         @test maximum(abs.(S21)) < 1
 
-        @test all(iszero, real(S21[1:250, :] - reverse(S21[251:end, :]; dims=1)))
-        @test all(iszero, imag(S21[1:250, :] + reverse(S21[251:end, :]; dims=1)))
-
-        @test all(iszero, S21_test - S21)
+        # S21(-Ω) = conj(S21(Ω))
+        @test S21[1:250, :] ≈ conj(reverse(S21[251:end, :]; dims=1)) atol = 1e-12
 
         @testset "peaks" begin
             using Peaks
@@ -55,21 +52,5 @@ using HarmonicSteadyState, QuantumCumulants, Test
             idxs, _ = findmaxima(absline)
             @test length(idxs) == 2
         end
-    end
-
-    @testset "make_S transformation" begin
-        using HarmonicSteadyState.LinearResponse: make_S
-        using LinearAlgebra: I
-        # Test S matrix properties
-        N = 4  # Even number
-        S, Sinv = make_S(N)
-
-        @test size(S) == (N, N)
-        @test size(Sinv) == (N, N)
-        @test S * Sinv ≈ I(N) rtol = 1e-12  # Should be inverse
-        @test Sinv * S ≈ I(N) rtol = 1e-12
-
-        # Test assertion for odd N
-        @test_throws AssertionError make_S(3)
     end
 end

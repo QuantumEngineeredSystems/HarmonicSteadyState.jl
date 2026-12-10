@@ -3,32 +3,6 @@ using HarmonicSteadyState, Symbolics, HarmonicBalance
 using Latexify: Latexify
 using Test
 using Plots: Plots
-HB = HarmonicSteadyState
-
-@testset "Lorentzian" begin
-    using HarmonicSteadyState.LinearResponse: Lorentzian
-    Γ = Lorentzian(1.0, 0.005, 1.0)
-    @test typeof(Γ).parameters[1] == Float64
-    Γr′ = 2.0 * Γ
-    Γl′ = Γ * 2.0
-    @test Γr′.A == 2.0 && Γl′.A == 2.0
-end
-
-@testset "JacobianSpectrum" begin
-    using HarmonicSteadyState.LinearResponse: JacobianSpectrum, add_peak, evaluate
-    s = JacobianSpectrum{Float64}()
-    p = Lorentzian(1.0, 0.005, 1.0)
-    s = add_peak(s, p)
-    @test length(s.peaks) == 1
-    s = add_peak(s, p)
-    @test length(s.peaks) == 2
-    @test (2.0 * s).peaks[1].A == 2.0
-    s2 = JacobianSpectrum{Float64}()
-    s2 = add_peak(s2, p)
-    s = add_peak(s, s2)
-    @test length(s.peaks) == 3
-    @test evaluate(s, 1.0) == 600.0
-end
 
 @variables α, ω, ω0, F, γ, t, x(t);
 
@@ -43,34 +17,62 @@ varied = ω => range(0.9, 1.1, 10)
 
 result = get_steady_states(harmonic_eq, varied, fixed; show_progress=false)
 
-@testset "first order" begin
-    plot_linear_response(result, x, 1; Ω_range=range(0.9, 1.1, 10), order=1, logscale=true)
-    plot_rotframe_jacobian_response(result, 1; Ω_range=range(0.01, 1.1, 10), logscale=true)
+Ω_range = range(0.9, 1.1, 201)
+
+@testset "susceptibility" begin
+    χ = get_susceptibility(result, x, 1; Ω_range)
+    @test size(χ) == (length(Ω_range), size(result)...)
+    stable = get_class(result, 1, "stable")
+    @test all(isfinite, χ[:, stable]) && all(isnan, χ[:, .!stable])
+
+    # in the lab frame, a single harmonic ω is its rotating frame shifted by ω
+    ω6 = result.swept_parameters[ω][6]
+    χ_rot = get_susceptibility(result, x, 1, HarmonicFrame(); Ω_range=Ω_range .- ω6)
+    @test χ_rot[:, 6] ≈ χ[:, 6]
+
+    # a harmonic variable selects its own harmonic, here the only one
+    u1 = first(result.problem.variables)
+    @test get_susceptibility(result, u1, 1; Ω_range) ≈ χ nans = true
+
+    @test_throws ErrorException get_susceptibility(result, α, 1; Ω_range)
 end
 
-@testset "second order" begin
-    response_matrix = HB.LinearResponse.ResponseMatrix(result)
-    M = response_matrix.matrix
-    @test M[1](ones(4)) isa Complex
+@testset "noise spectrum" begin
+    psd = get_noise_spectrum(result, x, 1; Ω_range)
+    stable = get_class(result, 1, "stable")
+    @test all(≥(0), psd[:, stable])
+    # the peak sits at the exponents of the steady state, shifted by the harmonic
+    for i in findall(stable)
+        λs = eigenvalues(result, 1)[i]
+        ωi = result.swept_parameters[ω][i]
+        peak = Ω_range[argmax(psd[:, i])]
+        @test minimum(λ -> abs(ωi + imag(λ) - peak), λs) ≤ step(Ω_range)
+    end
 
-    plot_linear_response(result, x, 1; Ω_range=range(0.9, 1.1, 10), logscale=true)
+    # a branch followed through the sweep picks a branch at each point
+    followed = fill(1, size(result))
+    @test get_noise_spectrum(result, x, followed; Ω_range) ≈ psd nans = true
 end
 
-@testset "second order response for a partially stable branch" begin
-    fixed = (α => 1.0, ω0 => 1.0, γ => 0.005, F => 0.002)
-    varied = ω => range(0.95, 1.05, 40)
-    partial = get_steady_states(harmonic_eq, varied, fixed; show_progress=false)
-    stable = get_class(partial, 2, "stable")
-    @test 0 < count(stable) < length(stable)
-    @test last(findall(stable)) > count(stable)
+@testset "several harmonics" begin
+    @variables α, ω, ω0, F, γ, t, x(t)
+    diff_eq = DifferentialEquation(
+        d(x, t, 2) + ω0 * x + α * x^3 + γ * d(x, t) ~ F * cos(ω * t), x
+    )
+    add_harmonic!(diff_eq, x, [ω, 3ω])
+    harmonic_eq = get_harmonic_equations(diff_eq)
+    fixed = (α => 1, ω0 => 1.0, γ => 1e-2, F => 1e-3)
+    result = get_steady_states(
+        harmonic_eq, ω => range(0.9, 1.1, 5), fixed; show_progress=false
+    )
+    @test all(isfinite, filter(!isnan, get_noise_spectrum(result, x, 1; Ω_range)))
+    @test_throws ErrorException get_susceptibility(result, x, 1, HarmonicFrame(); Ω_range)
+end
 
-    frequencies = range(0.9, 1.1, 5)
-    response = get_linear_response(partial, x, frequencies, 2; show_progress=false)
-    @test size(response) == (length(frequencies), count(stable))
-    @test all(isfinite, response)
-    @test plot_linear_response(
-        partial, x, 2; Ω_range=frequencies, order=2, show_progress=false
-    ) isa Plots.Plot
+@testset "plot" begin
+    @test plot_linear_response(result, x, 1; Ω_range, transform=log10) isa Plots.Plot
+    @test plot_linear_response(result, x, 1, HarmonicFrame(); Ω_range=Ω_range .- 1) isa
+        Plots.Plot
 end
 
 @testset "second order krylov" begin
@@ -83,8 +85,7 @@ end
     varied = ω => range(0.95, 1.1, 10)
     result = get_steady_states(kylov_eq, varied, fixed)
 
-    Ω_range = range(0.95, 1.1, 10)
-    HarmonicSteadyState.get_linear_response(result, x, Ω_range, 1)
+    @test size(get_noise_spectrum(result, x, 1; Ω_range)) == (length(Ω_range), 10)
 end
 
 @testset "eigenvalues" begin

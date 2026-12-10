@@ -22,10 +22,6 @@ using Latexify: Latexify
         all_concrete(HarmonicSteadyState.HomotopyContinuationProblem)
         all_concrete(HarmonicSteadyState.HarmonicEquation)
         all_concrete(HarmonicSteadyState.AdiabaticSweep)
-
-        all_concrete(HarmonicSteadyState.LinearResponse.Lorentzian)
-        all_concrete(HarmonicSteadyState.LinearResponse.ResponseMatrix)
-        all_concrete(HarmonicSteadyState.LinearResponse.JacobianSpectrum)
     end
 end
 
@@ -43,7 +39,6 @@ end
     TimeEvolution = Base.get_extension(HarmonicSteadyState, :TimeEvolution)
     SteadyStateDiffEqExt = Base.get_extension(HarmonicSteadyState, :SteadyStateDiffEqExt)
     PlotsExt = Base.get_extension(HarmonicSteadyState, :PlotsExt)
-    HarmonicBalanceExt = Base.get_extension(HarmonicSteadyState, :HarmonicBalanceExt)
 
     Aqua.test_ambiguities([HarmonicSteadyState])
     Aqua.test_all(
@@ -51,9 +46,9 @@ end
         piracies=(treat_as_own=[ModelKit.Variable, ModelKit.System],),
         ambiguities=false,
         persistent_tasks=false,
-        stale_deps=(; ignore=[:SciMLBase, :HarmonicBalance]),
+        stale_deps=(; ignore=[:SciMLBase]),
     )
-    for mod in [TimeEvolution, SteadyStateDiffEqExt, PlotsExt, HarmonicBalanceExt]
+    for mod in [TimeEvolution, SteadyStateDiffEqExt, PlotsExt]
         @test check_no_stale_explicit_imports(mod) == nothing
         @test check_all_explicit_imports_via_owners(mod) == nothing
         # Aqua.test_ambiguities(mod)
