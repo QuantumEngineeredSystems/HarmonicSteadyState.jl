@@ -28,3 +28,18 @@ end
     classify_solutions!(result, "sqrt(u1^2 + v1^2) >0.0", "not_zero")
     @test sum(any.(get_class(result, "not_zero"))) == 2
 end
+
+@testset "default classification keeps all solutions" begin
+    @variables F
+    duffing = d(d(x, t), t) + ω₀^2 * x + α * x^3 + γ * d(x, t) - F * cos(ω * t)
+    eq = DifferentialEquation(duffing, x)
+    add_harmonic!(eq, x, ω)
+    heq = get_harmonic_equations(eq)
+    fixed = (α => 1.0, ω₀ => 1.0, F => 0.01, γ => 0.01)
+    for ωs in ([1.1], [1.1, 1.1001], [1.1, 1.1001, 1.1002], [0.9])
+        result = get_steady_states(
+            heq, TotalDegree(), (ω => ωs,), fixed; show_progress=false
+        )
+        @test all(==(3) ∘ length, result.solutions)
+    end
+end
