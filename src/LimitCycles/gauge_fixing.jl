@@ -84,8 +84,7 @@ function limit_cycle_problem(
     eom::HarmonicEquation, swept::OrderedDict, fixed::OrderedDict, ω_lc
 )
     # the stability of a limit cycle comes from the first-order Jacobian of the slow flow
-    for var in get_variables(eom)
-        order = QuestBase.derivative_order(eom, var)
+    for (var, order) in QuestBase.derivative_orders(eom)
         order > 1 && throw(
             ArgumentError(
                 "The harmonic equations keep the derivative of order $order of $var, but \

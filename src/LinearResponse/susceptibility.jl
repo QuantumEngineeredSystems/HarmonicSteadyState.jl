@@ -275,10 +275,15 @@ function amplitudes(resp::Response, res::Result, branch, i, Ω_range)
     # the response of the harmonic variables, and the force that enters the ansatz directly
     feedthrough = view(readout, :, (n + 1):(2n)) * weights
     A = zeros(ComplexF64, length(Ω_range), size(probe, 2))
+    M = zeros(ComplexF64, n, n)
     for j in eachindex(δs)
         δ = δs[j]
         # a perturbation `e^{-iδT}` turns the `k`-th slow-time derivative into `(-iδ)ᵏ`
-        response = sum(k -> (-im * δ)^(k - 1) * blocks[k], eachindex(blocks)) \ probe
+        M .= blocks[1]
+        for k in 2:length(blocks)
+            M .+= (-im * δ)^(k - 1) .* blocks[k]
+        end
+        response = lu!(M) \ probe
         A[j, :] =
             transpose(response) * view(readout, ks[j], 1:n) + view(feedthrough, ks[j], :)
     end

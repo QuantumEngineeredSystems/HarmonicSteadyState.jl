@@ -330,11 +330,17 @@ function principal_exponents(
     n = size(A, 1) ÷ s.degree
     cutoff = LinearAlgebra.norm(A) / (sqrt(eps()) * LinearAlgebra.norm(B))
     finite = filter(j -> abs(λs[j]) < cutoff, eachindex(λs))
-    # the exponents of the variables that are not rotated, which have no copies
-    weight(j) =
-        sum(i -> abs2(F.vectors[i, j]), s.unrotated; init=0.0) /
-        sum(i -> abs2(F.vectors[i, j]), 1:n)
-    unrotated = first(sort(finite; by=j -> -weight(j)), s.unrotated_exponents)
+    # the exponents of the variables that are not rotated, which have no copies, are those
+    # whose eigenvectors lie most on them
+    unrotated = if isempty(s.unrotated)
+        Int[]
+    else
+        weights = map(finite) do j
+            δu = view(F.vectors, 1:n, j)
+            return sum(i -> abs2(δu[i]), s.unrotated) / sum(abs2, δu)
+        end
+        finite[first(sortperm(weights; rev=true), s.unrotated_exponents)]
+    end
     # the rotated ones in order of |Im λ|, upper members of conjugate pairs first
     rotated = setdiff(finite, unrotated)
     order = sort(rotated; by=j -> (abs(imag(λs[j])), -imag(λs[j])))

@@ -45,7 +45,7 @@ function OrdinaryDiffEqTsit5.ODEProblem(
     end
     time = only(get_independent_variables(eom))
     # the derivatives below the order of each variable are states of their own
-    orders = [max(QuestBase.derivative_order(eom, u), 1) for u in vars]
+    orders = [max(n, 1) for n in values(QuestBase.derivative_orders(eom))]
     lower = [
         (u, k, Symbolics.variable(Symbol(var_name(u), "ˍT", k))) for
         (u, p) in zip(vars, orders) for k in 1:(p - 1)

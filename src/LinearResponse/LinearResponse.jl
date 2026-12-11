@@ -3,6 +3,7 @@ module LinearResponse
 using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF, TYPEDFIELDS
 
 using Symbolics: Symbolics, Num
+using LinearAlgebra: lu!
 
 using HarmonicSteadyState:
     HarmonicSteadyState,
