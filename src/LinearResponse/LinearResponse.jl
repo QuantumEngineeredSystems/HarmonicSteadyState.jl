@@ -3,7 +3,7 @@ module LinearResponse
 using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF, TYPEDFIELDS
 
 using Symbolics: Symbolics, Num
-using LinearAlgebra: Eigen, lu!
+using LinearAlgebra: Eigen, ldiv!, lu!
 
 using HarmonicSteadyState:
     HarmonicSteadyState,

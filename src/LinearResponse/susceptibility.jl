@@ -282,6 +282,7 @@ function amplitudes(resp::Response, res::Result, branch, i, Ω_range)
     feedthrough = view(readout, :, (n + 1):(2n)) * weights
     A = zeros(ComplexF64, length(Ω_range), size(probe, 2))
     M = zeros(ComplexF64, n, n)
+    response = zeros(ComplexF64, size(probe))
     for j in eachindex(δs)
         δ = δs[j]
         # a perturbation `e^{-iδT}` turns the `k`-th slow-time derivative into `(-iδ)ᵏ`
@@ -289,7 +290,7 @@ function amplitudes(resp::Response, res::Result, branch, i, Ω_range)
         for k in 2:length(blocks)
             M .+= (-im * δ)^(k - 1) .* blocks[k]
         end
-        response = lu!(M) \ probe
+        ldiv!(response, lu!(M), probe)
         A[j, :] =
             transpose(response) * view(readout, ks[j], 1:n) + view(feedthrough, ks[j], :)
     end

@@ -107,7 +107,7 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
     end
     # without copies to drop, the eigenvalues of the Jacobian are the exponents
     copies(slow) = any(x -> exponents(x, slow(x)) < length(own(x)) * slow(x), families)
-    first_order = all(≤(1), values(QuestBase.derivative_orders(eom))) && !copies(x -> 1)
+    first_order = slow_order(eom) <= 1 && !copies(x -> 1)
     first_order && return FirstOrderSpectrum(res.jacobian)
     rules = res.fixed_parameters
     # at the fixed parameters, a variable may lose its highest derivatives, e.g. a zero mass

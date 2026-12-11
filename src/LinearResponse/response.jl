@@ -15,8 +15,8 @@ perturbation of the harmonic variables. Points outside `class` are `NaN`.
 See also [`eigenvalues`](@ref).
 """
 function HarmonicSteadyState.eigenmodes(
-    res::Result{D,S,P}, branch; class=["physical"]
-) where {D,S,P}
+    res::Result{D}, branch; class=["physical"]
+) where {D}
     D != 1 && error("For the moment only 1 dimension sweep are supported.")
     filter = _get_mask(res, class)
     filter_branch = map(x -> getindex(x, branch), replace.(filter, 0 => NaN))
