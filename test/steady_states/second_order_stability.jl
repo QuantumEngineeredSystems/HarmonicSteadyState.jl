@@ -166,7 +166,9 @@ end
     res = get_steady_states(duffing(ω; degree=3), ω => [0.9], single; show_progress=false)
     λs = only(eigenvalues(res, 1))
     @test length(λs) == 2
-    @test size(only(eigenvectors(res, 1))) == (2, 2)
+    modes = only(eigenmodes(res, 1))
+    @test isequal(modes.values, λs)
+    @test size(modes.vectors) == (2, 2)
 
     # the noise peaks at the exponents in the lab frame, which the slow flow misses
     Ω_range = range(0.85, 1.15, 301)

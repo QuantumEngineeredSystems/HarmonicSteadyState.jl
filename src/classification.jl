@@ -156,10 +156,7 @@ end
 
 "The order of the natural equation of `x`, a variable or a complex variable of `diff_eq`."
 function natural_order(diff_eq::DifferentialEquation, x::Num)
-    complex = haskey(diff_eq.complex_variables, x)
-    return QuestBase.derivative_order(
-        diff_eq, complex ? first(diff_eq.complex_variables[x]) : x
-    )
+    return QuestBase.derivative_order(diff_eq, first(QuestBase.parts(diff_eq, x)))
 end
 
 "The order of the highest slow-time derivative of a harmonic variable in `eom`."

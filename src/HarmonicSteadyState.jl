@@ -95,7 +95,7 @@ export phase_diagram
 export get_cycle_variables, get_limit_cycles, add_pairs!
 
 # LinearResponse
-export eigenvalues, eigenvectors
+export eigenvalues, eigenmodes
 public stability_spectrum, FirstOrderSpectrum, PolynomialSpectrum
 export HarmonicFrame, LabFrame, Harmonic
 public ResponseFrame

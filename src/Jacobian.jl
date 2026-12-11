@@ -193,7 +193,7 @@ $(TYPEDSIGNATURES)
 The eigenvalues of `spectrum` at `vals` with the perturbations `δu` of the harmonic variables
 that belong to them, as a `LinearAlgebra.Eigen`. Each eigenvector has unit length.
 """
-eigenmodes(s::FirstOrderSpectrum, vals::Vector) = eigen(s.jacobian(vals))
+eigenmodes(s::FirstOrderSpectrum, vals::Vector) = eigen(real.(s.jacobian(vals)))
 
 """
 $(TYPEDEF)

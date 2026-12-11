@@ -1,5 +1,5 @@
 function add_pairs!(eom::DifferentialEquation, ω_lc::Num)
-    for var in get_variables(eom), ω in eom.harmonics[var]
+    for (var, harmonics) in eom.harmonics, ω in collect(harmonics)
         QuestBase.add_harmonic!(eom, var, ω + ω_lc)
         QuestBase.add_harmonic!(eom, var, ω - ω_lc)
     end
