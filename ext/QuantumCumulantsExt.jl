@@ -176,19 +176,19 @@ function QuestBase.HarmonicEquation(
         return dvar ~ eqs_real[idx] # derivatives on the left, as in HarmonicBalance
     end
 
-    forcing = input_forcing(MFeqs, averages, ops, eqs_real, vars, Num.(parameters))
+    probe = input_probe(MFeqs, averages, ops, eqs_real, vars, Num.(parameters))
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
     # the probe of an average enters its equations, not the ansatz
     ansatz = QuestBase.harmonic_ansatz(hvars)
-    ansatz_forcing = QuestBase.unforced_ansatz(ansatz, length(hvars))
+    ansatz_probe = QuestBase.unprobed_ansatz(ansatz, length(hvars))
     return QuestBase.HarmonicEquation(
-        equations_lhs, hvars, Num.(parameters), jac, forcing, ansatz, ansatz_forcing, MFeqs
+        equations_lhs, hvars, Num.(parameters), jac, probe, ansatz, ansatz_probe, MFeqs
     )
 end
 
 """
-The forcing of the real mean-field equations `eqs_real` of `MFeqs` in the variables `vars`,
+The `probe` of the real mean-field equations `eqs_real` of `MFeqs` in the variables `vars`,
 with `averages` and `ops` as returned by [`compute_real_equations`](@ref). Each average
 ``\\langle O \\rangle`` is probed by the perturbation of the Hamiltonian that couples to it:
 ``i(\\xi O^\\dagger - \\xi^* O)`` for a complex average, which drives it as
@@ -197,7 +197,7 @@ for a real one. For a mode ``c`` the former is the input of input-output theory,
 ``\\dot c = \\dots + \\xi``. The perturbation drives the other averages too, such as the
 higher moments ``d\\langle c c \\rangle/dt = \\dots + 2\\xi \\langle c \\rangle``.
 """
-function input_forcing(MFeqs, averages, ops, eqs_real, vars, parameters)
+function input_probe(MFeqs, averages, ops, eqs_real, vars, parameters)
     H = MFeqs.hamiltonian
     # the probes of the averages, in the order of their variables
     probes = Num[]
@@ -234,14 +234,14 @@ function input_forcing(MFeqs, averages, ops, eqs_real, vars, parameters)
         from the given ones, so the probe cannot be added to them. Please report an issue \
         with a minimal working example.",
     )
-    forcing = Num[Symbolics.derivative(eq, p) for eq in probed_real, p in probes]
-    outside = filter(Symbolics.get_variables(forcing)) do v
+    coupling = Num[Symbolics.derivative(eq, p) for eq in probed_real, p in probes]
+    outside = filter(Symbolics.get_variables(coupling)) do v
         return !any(x -> isequal(x, v), [vars; parameters])
     end
     isempty(outside) ||
         error("The probe of an average drives averages outside the mean-field equations: \
         $(join(outside, ", ")). Complete the equations with them.")
-    return forcing
+    return coupling
 end
 
 """

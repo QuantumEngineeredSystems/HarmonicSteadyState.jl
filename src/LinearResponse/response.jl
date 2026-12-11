@@ -1,10 +1,11 @@
 """
     eigenmodes(res::Result, branch; class=["physical"])
 
-The eigenvalues and eigenvectors of the
-[`stability_spectrum`](@ref HarmonicSteadyState.stability_spectrum) at each point of `branch`
-in a one-dimensional sweep, as one `LinearAlgebra.Eigen` per point. Each eigenvector is a
-unit perturbation of the harmonic variables. Points outside `class` are `NaN`.
+The eigenvalues that decide stability, with their eigenvectors, at each point of `branch` in
+a one-dimensional sweep, as one `LinearAlgebra.Eigen` per point. These are the eigenvalues of
+the slow-flow Jacobian, or the Floquet exponents of the polynomial eigenvalue problem if the
+harmonic equations keep higher slow-time derivatives. Each eigenvector is a unit
+perturbation of the harmonic variables. Points outside `class` are `NaN`.
 
 # Example
 ```julia

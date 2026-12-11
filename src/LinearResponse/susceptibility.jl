@@ -52,18 +52,16 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The response ``\\chi(\\Omega)`` of the variable `var` to a weak force at frequency
-``\\Omega`` on its equation, for each steady state in the class `class` on `branch` of
-`res`. The force is added to the right-hand side of the natural equation of `var`, and
-thereby of its harmonic equations, linearised around the steady state as
-``\\sum_k J_k \\, d^k \\delta\\mathbf{u} / dT^k = \\mathbf{f}``, whose derivatives are the
-ones that decide stability. The response is therefore exact for harmonic equations of any
-order, for Krylov-Bogoliubov equations and for mean-field equations alike, through the
-`forcing` the harmonic equations record. For mean-field equations,
-``\\dot a = \\dots + \\xi``, the force is the input ``\\xi`` of input-output theory. The
-response is read out from the harmonics of the natural variable in the `ansatz` of the
-harmonic equations, which for Krylov-Bogoliubov equations beyond first order differ from the
-averaged variables.
+The response ``\\chi(\\Omega)`` of the variable `var` to a probe at frequency ``\\Omega`` on
+its equation, for each steady state in the class `class` on `branch` of `res`. The probe is
+an infinitesimal force ``\\xi`` on the right-hand side of the natural equation of `var`;
+unlike a drive, it leaves the steady state unchanged. The harmonic equations, linearised
+around the steady state, respond to it with the slow-time derivatives that decide stability,
+so the response is exact for harmonic equations of any order, for Krylov-Bogoliubov
+equations and for mean-field equations alike. For mean-field equations,
+``\\dot a = \\dots + \\xi``, the probe is the input ``\\xi`` of input-output theory. The
+response is read out from the harmonics of the natural variable, which for
+Krylov-Bogoliubov equations beyond first order differ from the averaged variables.
 
 Time dependences go as ``e^{-i\\Omega t}``. A quadrature pair ``(u, v)`` of harmonic
 ``\\omega`` describes the complex amplitude ``z = u + i v`` of
@@ -150,7 +148,7 @@ end
 $(TYPEDEF)
 
 The linear response of a variable: the harmonics through which it is read out, and the input
-channels through which a force on its equation enters the harmonic equations.
+channels through which a probe on its equation enters the harmonic equations.
 
 # Fields
 $(TYPEDFIELDS)
@@ -158,13 +156,13 @@ $(TYPEDFIELDS)
 struct Response{R,P,T,J}
     """
     The readout of each output harmonic (rows) from the harmonic variables, and from the
-    force along the ansatz term of each harmonic variable that enters the ansatz directly, as
+    probe along the ansatz term of each harmonic variable that enters the ansatz directly, as
     their real and imaginary parts compiled as functions of the steady state.
     """
     readout::R
     """
-    The forcing of the harmonic equations, compiled as a function of the steady state, and
-    the force of each input channel (columns) along the ansatz terms.
+    The `probe` of the harmonic equations, compiled as a function of the steady state, and
+    the probe of each input channel (columns) along the ansatz terms.
     """
     probe::P
     "The input channel of each output harmonic that is driven at its own frequency."
@@ -181,9 +179,9 @@ end
 function Response(res::Result, var, frame::ResponseFrame)
     hvs = var_harmonics(res)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
-    # the forcing may depend on the steady state, whose variables compile without brackets
+    # the probe may depend on the steady state, whose variables compile without brackets
     brackets = Dict(hv.symbol => remove_brackets(hv.symbol) for hv in eom.variables)
-    forcing = Num[QuestBase.substitute_all(f, brackets) for f in eom.forcing]
+    coupling = Num[QuestBase.substitute_all(f, brackets) for f in eom.probe]
     inputs = harmonics_of(hvs, natural_variable(hvs, var))
     selected = selected_harmonics(eom, inputs, var)
     frame isa HarmonicFrame &&
@@ -199,7 +197,7 @@ function Response(res::Result, var, frame::ResponseFrame)
     # from `A - iB` at `-ω`, linearised in the harmonic variables
     n = length(hvs)
     x = natural_variable(hvs, var)
-    series, feedthrough = eom.ansatz[x], eom.ansatz_forcing[x]
+    series, feedthrough = eom.ansatz[x], eom.ansatz_probe[x]
     symbols = Num[hv.symbol for hv in hvs]
     real_part = zeros(Num, length(outputs), 2n)
     imaginary_part = zeros(Num, length(outputs), 2n)
@@ -220,8 +218,8 @@ function Response(res::Result, var, frame::ResponseFrame)
     readout = map((real_part, imaginary_part)) do M
         return compiled(res, Num[QuestBase.substitute_all(x, brackets) for x in M])
     end
-    # a pair is forced through its amplitude u + iv from `+ω`, and through u - iv from `-ω`:
-    # along its ansatz terms by `1` and `∓i`, which the forcing maps onto the equations
+    # a pair is probed through its amplitude u + iv from `+ω`, and through u - iv from `-ω`:
+    # along its ansatz terms by `1` and `∓i`, which the probe maps onto the equations
     channels = [(h, s) for h in inputs for s in (length(h) == 2 ? (1, -1) : (0,))]
     weights = zeros(ComplexF64, n, length(channels))
     for (c, (h, s)) in enumerate(channels)
@@ -231,7 +229,7 @@ function Response(res::Result, var, frame::ResponseFrame)
             weights[h[1], c], weights[h[2], c] = 1, -s * im
         end
     end
-    probe = compiled(res, forcing), weights
+    probe = compiled(res, coupling), weights
     direct = [findfirst(==(k), channels) for k in outputs]
 
     detunings = frame_detunings(frame, res, eom, outputs, var)
@@ -274,13 +272,13 @@ function amplitudes(resp::Response, res::Result, branch, i, Ω_range)
     b = branch isa Integer ? branch : branch[i]
     vals = get_variable_solutions(res; branch=b, index=i)
     J = resp.derivatives(vals)
-    forcing, weights = resp.probe
-    probe = forcing(vals) * weights
+    coupling, weights = resp.probe
+    probe = coupling(vals) * weights
     δs, ks = resp.detunings(vals, Ω_range)
     readout = first(resp.readout)(vals) + im * last(resp.readout)(vals)
     n = size(probe, 1)
     blocks = [view(J, :, (k * n + 1):((k + 1) * n)) for k in 0:(size(J, 2) ÷ n - 1)]
-    # the response of the harmonic variables, and the force that enters the ansatz directly
+    # the response of the harmonic variables, and the probe that enters the ansatz directly
     feedthrough = view(readout, :, (n + 1):(2n)) * weights
     A = zeros(ComplexF64, length(Ω_range), size(probe, 2))
     M = zeros(ComplexF64, n, n)
@@ -320,11 +318,10 @@ function var_harmonics(res::Result)
     any(hv -> hv.kind == LimitCycleFrequency, eom.variables) &&
         error("The linear response of a limit cycle is not implemented.")
     n = length(eom.variables)
-    size(eom.forcing, 2) == n && all(M -> size(M, 2) == n, values(eom.ansatz_forcing)) ||
-        error(
-            "The harmonic equations do not record how a force on the natural equations enters \
+    size(eom.probe, 2) == n && all(M -> size(M, 2) == n, values(eom.ansatz_probe)) || error(
+        "The harmonic equations do not record how a probe on the natural equations enters \
         them. Derive them with `get_harmonic_equations` or `get_krylov_equations`.",
-        )
+    )
     return eom.variables
 end
 

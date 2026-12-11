@@ -168,7 +168,7 @@ end
 $(TYPEDSIGNATURES)
 
 Returns true if the solution `soln` of the Result `res` is stable.
-Stable solutions are real and have all eigenvalues of their [`stability_spectrum`](@ref)
+Stable solutions are real and have all eigenvalues of their stability spectrum
 Re(λ) <= 0.
 `im_tol` : an absolute threshold to distinguish real/complex numbers.
 `rel_tol`: Re(λ) considered <=0 if real.(λ) < rel_tol*abs(λmax)
@@ -205,7 +205,7 @@ $(TYPEDSIGNATURES)
 
 Returns true if the solution `soln` of the Result `res` is Hopf-unstable.
 Hopf-unstable solutions are real and unstable, with exactly two eigenvalues of their
-[`stability_spectrum`](@ref) in the right half-plane, which are complex conjugates of each other.
+stability spectrum in the right half-plane, which are complex conjugates of each other.
 
 `im_tol` : an absolute threshold to distinguish real/complex numbers.
 """
