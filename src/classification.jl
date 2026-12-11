@@ -91,22 +91,23 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
     hvs = eom.variables
     natural = [hv.natural_variable for hv in hvs]
     families = unique(natural)
-    own(x) = findall(isequal(x), natural)
+    indices = Dict(x => findall(isequal(x), natural) for x in families)
+    own(x) = indices[x]
     rotated(x) = any(i -> !isequal(hvs[i].ω, 0), own(x))
+    orders = Dict(x => natural_order(source(eom), x) for x in filter(rotated, families))
     # A rotated natural variable has as many Floquet exponents as the order of its equation,
     # twice for the real and imaginary parts of a complex variable, if its harmonic equations
     # keep that order (`slow`, at least one), which makes them Hill's method; the slow flow,
     # which keeps less, has as many as eigenvalues. One that is not rotated has no copies.
     function exponents(x, slow::Int)
         rotated(x) || return length(own(x)) * slow
-        order = natural_order(source(eom), x)
+        order = orders[x]
         parts = any(i -> hvs[i].kind == RealPart, own(x)) ? 2 : 1
         return slow >= order ? parts * order : length(own(x)) * slow
     end
     # without copies to drop, the eigenvalues of the Jacobian are the exponents
     copies(slow) = any(x -> exponents(x, slow(x)) < length(own(x)) * slow(x), families)
-    orders = QuestBase.derivative_orders(eom)
-    first_order = all(≤(1), values(orders)) && !copies(x -> 1)
+    first_order = all(≤(1), values(QuestBase.derivative_orders(eom))) && !copies(x -> 1)
     first_order && return FirstOrderSpectrum(res.jacobian)
     rules = res.fixed_parameters
     # at the fixed parameters, a variable may lose its highest derivatives, e.g. a zero mass

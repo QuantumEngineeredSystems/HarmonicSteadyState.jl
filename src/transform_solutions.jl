@@ -277,35 +277,13 @@ harmonics it generates.
 Either extract the solution from `res::Result` by `index` and `branch` or input `soln::OrderedDict` explicitly.
 """
 function to_lab_frame(soln::OrderedDict, res::Result, nat_var::Num, times)
-    k = QuestBase.count_derivatives(nat_var)
     var = if Symbolics.is_derivative(unwrap(nat_var))
         wrap(first(Symbolics.arguments(unwrap(nat_var))))
     else
         nat_var
     end
-    what = "transform a solution to the lab frame"
-    eom = _harmonic_equation(res, what)
-    _natural_equation(eom, what) # the harmonic ansatz is only invertible in the lab frame
-    # the ansatz holds the harmonic variables with brackets, the solution without
-    brackets = Dict(hv.symbol => remove_brackets(hv.symbol) for hv in eom.variables)
-    value(x) = real(
-        SymbolicUtils.unwrap_const(
-            SymbolicUtils.unwrap(
-                substitute_all(substitute_all(SymbolicUtils.unwrap(x), brackets), soln)
-            ),
-        ),
-    )
-    haskey(eom.ansatz, var) || error(
-        "$var is not a natural variable of the system: $(join(keys(eom.ansatz), ", "))."
-    )
-    timetrace = zeros(length(times))
-    for c in eom.ansatz[var]
-        ω, A, B = value(c.frequency), value(c.cosine), value(c.sine)
-        # the `k`-th derivative advances the phase by `kπ/2`
-        θ = ω .* times .+ k * π / 2
-        timetrace .+= ω^k .* (A .* cos.(θ) .+ B .* sin.(θ))
-    end
-    return timetrace
+    # `A cos(ωt) + B sin(ωt)` is the real part of `(A + i B) e^{-iωt}`
+    return real.(ansatz_trace(soln, res, var, QuestBase.count_derivatives(nat_var), times))
 end
 function to_lab_frame(res::Result, nat_var::Num, times; index::Int, branch::Int)
     return to_lab_frame(res[index][branch], res, nat_var, times)
@@ -321,13 +299,24 @@ terms of its ansatz. Pass `d(a, t, k)` for its `k`-th derivative.
 function to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
     k = QuestBase.count_derivatives(a.re)
     part = k > 0 ? first(Symbolics.arguments(unwrap(a.re))) : unwrap(a.re)
-    var = Num(only(Symbolics.arguments(part)))
+    return ansatz_trace(soln, res, Num(only(Symbolics.arguments(part))), k, times)
+end
+function to_lab_frame(res::Result, a::Complex{Num}, times; index::Int, branch::Int)
+    return to_lab_frame(res[index][branch], res, a, times)
+end
+
+"""
+The `k`-th derivative of the ansatz `Σ (A + i B) e^{-iωt}` of the natural variable `var` at
+`times`, with the harmonic variables of `soln`.
+"""
+function ansatz_trace(soln::OrderedDict, res::Result, var::Num, k, times)
     what = "transform a solution to the lab frame"
     eom = _harmonic_equation(res, what)
-    _natural_equation(eom, what)
+    _natural_equation(eom, what) # the harmonic ansatz is only invertible in the lab frame
     haskey(eom.ansatz, var) || error(
         "$var is not a natural variable of the system: $(join(keys(eom.ansatz), ", "))."
     )
+    # the ansatz holds the harmonic variables with brackets, the solution without
     brackets = Dict(hv.symbol => remove_brackets(hv.symbol) for hv in eom.variables)
     value(x) = real(
         SymbolicUtils.unwrap_const(
@@ -339,12 +328,9 @@ function to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
     timetrace = zeros(ComplexF64, length(times))
     for c in eom.ansatz[var]
         ω = value(c.frequency)
-        amplitude = complex(value(c.cosine), value(c.sine))
-        amplitude *= (-im * ω)^k
+        # each derivative multiplies the term by `-iω`
+        amplitude = (-im * ω)^k * complex(value(c.cosine), value(c.sine))
         timetrace .+= amplitude .* cis.(-ω .* times)
     end
     return timetrace
-end
-function to_lab_frame(res::Result, a::Complex{Num}, times; index::Int, branch::Int)
-    return to_lab_frame(res[index][branch], res, a, times)
 end

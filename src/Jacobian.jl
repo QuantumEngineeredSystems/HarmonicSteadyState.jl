@@ -240,7 +240,7 @@ struct PolynomialSpectrum{G,H}
     "The number of Floquet exponents of the natural variables that are not rotated."
     unrotated_exponents::Int
     "The number of Floquet exponents of the rotated natural variables."
-    exponents::Int
+    rotated_exponents::Int
 end
 
 "Largest denominator of a ratio of harmonic frequencies that counts as commensurate."
@@ -351,14 +351,14 @@ function principal_exponents(
         return abs(f) < EDGE_SYMMETRY * Δ
     end
     kept = filter(!edge, order)
-    total = s.unrotated_exponents + s.exponents
+    total = s.unrotated_exponents + s.rotated_exponents
     length(unrotated) + length(kept) < total && @warn(
         "Only $(length(unrotated) + length(kept)) eigenvalues of the polynomial eigenvalue " *
             "problem represent $total Floquet exponents at $vals; Jₚ may be numerically " *
             "singular.",
         maxlog=1
     )
-    return [unrotated; first(kept, s.exponents)]
+    return [unrotated; first(kept, s.rotated_exponents)]
 end
 
 """
