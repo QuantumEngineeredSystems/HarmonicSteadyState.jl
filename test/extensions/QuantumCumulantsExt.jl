@@ -192,7 +192,9 @@ end
     add_harmonic!(diff_eq, a, ω)
     fixed = (ω0 => 1.0, K => 0.001, F => 0.01, κ => 0.002)
     swept = ω => range(0.98, 1.05, 8)
-    result = get_steady_states(get_harmonic_equations(diff_eq), swept, fixed; show_progress=false)
+    result = get_steady_states(
+        get_harmonic_equations(diff_eq), swept, fixed; show_progress=false
+    )
 
     # harmonic balance performs the rotating-wave approximation, a drive F/2 in the frame
     H_rwa = (ω0 - ω) * a' * a + K * (a'^2 * a^2) / 2 + F / 2 * (a' + a)
@@ -211,6 +213,16 @@ end
     Ω_range = range(0.9, 1.1, 5)
     @test filter(!isnan, get_susceptibility(result, a, 1, LabFrame(); Ω_range)) ≈
         filter(!isnan, get_susceptibility(reference, a, 1, LabFrame(); Ω_range))
+
+    # a complex drive becomes the real parameters ηᵣ and ηᵢ
+    @variables η::Complex
+    H_complex = ω0 * a' * a + cos(ω * t) * (η * a' + conj(η) * a)
+    complex_eq = DifferentialEquation(
+        complete(meanfield([a], H_complex, [a]; rates=[κ], order=1))
+    )
+    add_harmonic!(complex_eq, a, ω)
+    @test Set(string.(get_harmonic_equations(complex_eq).parameters)) ==
+        Set(["ω", "ω0", "κ", "ηᵣ", "ηᵢ"])
 
     second_order = complete(meanfield([a, a' * a, a * a], H_lab, [a]; rates=[κ], order=2))
     @test_throws ArgumentError DifferentialEquation(second_order)

@@ -142,7 +142,8 @@ function QuestBase.DifferentialEquation(MFeqs::MeanfieldEquations)
             cannot express, so only order 1 is supported.",
         ),
     )
-    complex = filter(unique(reduce(vcat, Symbolics.get_variables.(MFeqs.equations)))) do v
+    symbols = mapreduce(eq -> Symbolics.get_variables(eq.rhs), union, MFeqs.equations)
+    complex = filter(symbols) do v
         return SymbolicUtils.symtype(v) <: Complex
     end
     _, parts = real_parameters(Symbolics.wrap.(complex))
