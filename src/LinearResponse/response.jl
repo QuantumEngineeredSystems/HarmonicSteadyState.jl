@@ -1,15 +1,17 @@
 """
     eigenmodes(res::Result, branch; class=["physical"])
 
-The eigenvalues of the [`stability_spectrum`](@ref HarmonicSteadyState.stability_spectrum)
-at each point of a `branch` of a one-dimensional sweep in the
-[`Result`](@ref HarmonicSteadyState.Result), with the eigenvectors that belong to them, as a
-`LinearAlgebra.Eigen` per point. These are the eigenvalues of the Jacobian of the slow flow,
-or the Floquet exponents of the polynomial eigenvalue problem if the harmonic equations keep
-higher slow-time derivatives. Each eigenvector holds the perturbation of the harmonic
-variables and has unit length. At points outside `class`, both are `NaN`.
+The eigenvalues and eigenvectors of the
+[`stability_spectrum`](@ref HarmonicSteadyState.stability_spectrum) at each point of `branch`
+in a one-dimensional sweep, as one `LinearAlgebra.Eigen` per point. Each eigenvector is a
+unit perturbation of the harmonic variables. Points outside `class` are `NaN`.
 
-Throws if the branch has `NaN` values, e.g. non-physical solutions within the sweep.
+# Example
+```julia
+λs, vectors = eigenmodes(result, 1)[10]
+```
+
+See also [`eigenvalues`](@ref).
 """
 function HarmonicSteadyState.eigenmodes(
     res::Result{D,S,P}, branch; class=["physical"]
@@ -32,8 +34,8 @@ end
 """
     eigenvalues(res::Result, branch; class=["physical"])
 
-The eigenvalues of [`eigenmodes`](@ref HarmonicSteadyState.eigenmodes) at each point of a
-`branch` of a one-dimensional sweep, `NaN` outside `class`.
+The eigenvalues of [`eigenmodes`](@ref HarmonicSteadyState.eigenmodes) at each point of
+`branch`, `NaN` outside `class`.
 """
 function eigenvalues(res::Result, branch; class=["physical"])
     return [modes.values for modes in eigenmodes(res, branch; class)]

@@ -293,8 +293,8 @@ end
     to_lab_frame(res::Result, a::Complex{Num}, times; index::Int, branch::Int)
     to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
 
-The complex variable `a` at `times` in the lab frame, `a(t) = Σ (u + i v) e^{-iωt}` over the
-terms of its ansatz. Pass `d(a, t, k)` for its `k`-th derivative.
+The complex variable `a` at `times` in the lab frame,
+``a(t) = \\sum (u + i v) e^{-i\\omega t}``. Pass `d(a, t, k)` for its `k`-th derivative.
 """
 function to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
     k = QuestBase.count_derivatives(a.re)
@@ -306,8 +306,7 @@ function to_lab_frame(res::Result, a::Complex{Num}, times; index::Int, branch::I
 end
 
 """
-The `k`-th derivative of the ansatz `Σ (A + i B) e^{-iωt}` of the natural variable `var` at
-`times`, with the harmonic variables of `soln`.
+The `k`-th derivative of the ansatz `Σ (A + i B) e^{-iωt}` of `var` at `times` for `soln`.
 """
 function ansatz_trace(soln::OrderedDict, res::Result, var::Num, k, times)
     what = "transform a solution to the lab frame"

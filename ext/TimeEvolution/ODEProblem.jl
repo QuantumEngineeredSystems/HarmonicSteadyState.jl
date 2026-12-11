@@ -13,16 +13,15 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Creates an ODEProblem object used by OrdinaryDiffEqTsit5.jl from the equations in `eom` to simulate time-evolution within `timespan`.
-`fixed_parameters` must be a dictionary mapping parameters+variables to numbers (possible to use a solution index, e.g. solutions[x][y] for branch y of solution x).
-The right-hand side is compiled once; each evaluation only computes numerical sweep values.
-If `u0` is specified, it is used as an initial condition; otherwise state values are read in
-harmonic-variable order from `fixed_parameters`. Both harmonic symbols and the bracket-free
-symbols returned by `get_single_solution` are accepted.
-
-Harmonic equations that keep higher slow-time derivatives of a variable, such as `ü` of an
-unrotated second-order variable, are lowered to first order: the state holds each variable
-followed by its derivatives below its order, which start at zero unless `u0` gives them.
+Creates an ODEProblem object used by OrdinaryDiffEqTsit5.jl from the equations in `eom` to
+simulate time-evolution within `timespan`. `fixed_parameters` must be a dictionary mapping
+parameters+variables to numbers (possible to use a solution index, e.g. solutions[x][y] for
+branch y of solution x). The right-hand side is compiled once; each evaluation only computes
+numerical sweep values. If `u0` is specified, it is used as an initial condition; otherwise
+state values are read in harmonic-variable order from `fixed_parameters`. Both harmonic
+symbols and the bracket-free symbols returned by `get_single_solution` are accepted. The
+derivatives that the harmonic equations keep below the order of a variable are states after
+the variables, and start at zero unless `u0` gives them.
 """
 function OrdinaryDiffEqTsit5.ODEProblem(
     eom::HarmonicEquation,

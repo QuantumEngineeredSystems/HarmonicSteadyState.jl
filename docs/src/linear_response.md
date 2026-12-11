@@ -17,8 +17,8 @@ Three functions cover it:
 
 A force is added to the right-hand side of the natural equation of a variable, and enters
 its harmonic equations as the force ``\mathbf{f}`` on
-``\sum_k J_k \, d^k \delta\mathbf{u} / dT^k = \mathbf{f}``, with as many slow-time
-derivatives as the harmonic equations keep, the equations linearised around the steady state. How it enters is recorded by the harmonic
+``\sum_k J_k \, d^k \delta\mathbf{u} / dT^k = \mathbf{f}``, the equations linearised
+around the steady state. How it enters is recorded by the harmonic
 equations as their `forcing`. For harmonic balance equations it is the force projected onto
 each harmonic. Krylov-Bogoliubov equations divide it by the mass and rotate it, and
 rearranging the equations mixes it between them. For mean-field equations, an average
@@ -28,11 +28,10 @@ rearranging the equations mixes it between them. For mean-field equations, an av
 drives the higher moments of ``a``, such as ``\langle a^\dagger a \rangle``. Time dependences
 go as ``e^{-i\Omega t}``. A pair of quadratures ``(u, v)`` of a harmonic ``\omega`` describes
 the complex amplitude ``z = u + i v`` of the real variable
-``\mathrm{Re}[z\, e^{-i\omega t}]``. For a complex variable
-`a(t)::Complex` of a `DifferentialEquation`, the pair ``(u, v)`` is the complex amplitude of
-``(u + i v) e^{-i\omega t}``, and for mean-field equations,
+``\mathrm{Re}[z\, e^{-i\omega t}]``, and of the complex variable ``z\, e^{-i\omega t}``,
+passed as itself, `get_susceptibility(result, a, …)`. For mean-field equations,
 ``\langle a \rangle = a_r + i a_i`` is that of ``\langle a \rangle e^{-i\omega t}``, in the
-frame ``\omega`` of ``a``. A complex variable is passed as itself, `get_susceptibility(result, a, …)`.
+frame ``\omega`` of ``a``.
 
 The variable is a natural variable, such as `x`, with all its harmonics, or one harmonic of
 it, [`Harmonic`](@ref)`(x, 3ω)`. For mean-field equations, it is the operator whose average

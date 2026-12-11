@@ -23,11 +23,9 @@ function find_conjugate_pairs(ops)
 end
 
 """
-The mean-field equations `equations` of the averages `ops_av` of the conjugate pairs of
-operators `conjugate_pairs`, as a `DifferentialEquation` in `iv`: a complex average `⟨a⟩` is a
-complex variable `a(t)::Complex`, held by its parts `aᵣ` and `aᵢ`, and a real one, such as
-`⟨a⁺a⟩`, a real variable `a⁺aᵣ`. Also returns the variable, operator index, name and realness
-of each average.
+The mean-field `equations` of the averages `ops_av` as a `DifferentialEquation` in `iv`: a
+complex variable for a complex average such as `⟨a⟩`, a real one for a real average such as
+`⟨a⁺a⟩`. Also returns the variable, operator index, name and realness of each average.
 """
 function mean_field_equation(equations, ops_av, conjugate_pairs, iv)
     variables = Union{Num,Complex{Num}}[]
@@ -116,14 +114,15 @@ end
     HarmonicEquation(eqs::MeanfieldEquations, parameters; frequencies=Dict())
 
 The mean-field equations `eqs` as harmonic equations in the real and imaginary parts of the
-averages, `⟨a⟩ = aᵣ + i aᵢ`, with `d(aᵣ) ~ …` as in the harmonic equations of a
-`DifferentialEquation`. A complex average is a `RealPart` and `ImaginaryPart` pair, and a
-real average, such as `⟨a⁺a⟩`, a zero harmonic. The averages are written in the frame of
-`eqs`, whose frequency is unknown unless given by `frequencies`, a dictionary from operators
-to the frequency of their frame, e.g. `Dict(a => ω_d)` for a mode `a` driven at `ω_d`. Each
-average rotates at the sum of the frequencies of its operators, with a minus sign for
-adjoints, which may vanish, as for `⟨a⁺b⟩` of two modes in the same frame. A complex average
-whose frequencies are not all given has an unknown frame, so its response has no lab frame.
+averages, ``\\langle a \\rangle = a_r + i a_i``, with `d(aᵣ) ~ …` as in the harmonic
+equations of a `DifferentialEquation`. A complex average is a `RealPart` and `ImaginaryPart`
+pair, and a real average, such as ``\\langle a^\\dagger a \\rangle``, a zero harmonic. The
+averages are written in the frame of `eqs`, whose frequency is unknown unless given by
+`frequencies`, a dictionary from operators to the frequency of their frame, e.g.
+`Dict(a => ω_d)` for a mode `a` driven at `ω_d`. Each average rotates at the sum of the
+frequencies of its operators, with a minus sign for adjoints, which may vanish, as for
+`⟨a⁺b⟩` of two modes in the same frame. A complex average whose frequencies are not all
+given has an unknown frame, so its response has no lab frame.
 
 Each average `⟨O⟩` is probed by the perturbation of the Hamiltonian that couples to it,
 `i(ξ O⁺ - ξ* O)` if it is complex and `-f O` if it is real. For a mode `c`, this is the input
@@ -329,10 +328,11 @@ end
 """
     to_lab_frame(res::Result, op, times; index::Int, branch::Int)
 
-The average of the operator `op` at `times` in the lab frame, `⟨op⟩(t) = (aᵣ + i aᵢ) e^{-iωt}`,
-for the steady state at `index` on `branch` of `res`, with `ω` the frequency of its frame. A
-real average, such as `⟨a⁺a⟩`, is constant. Requires the frame frequencies, given as
-`HarmonicEquation(eqs, parameters; frequencies)`.
+The average of the operator `op` at `times` in the lab frame,
+``\\langle \\mathrm{op} \\rangle(t) = (a_r + i a_i) e^{-i\\omega t}``, for the steady state
+at `index` on `branch` of `res`, with ``\\omega`` the frequency of its frame. A real
+average, such as ``\\langle a^\\dagger a \\rangle``, is constant. Requires the frame
+frequencies, given as `HarmonicEquation(eqs, parameters; frequencies)`.
 """
 function HarmonicSteadyState.to_lab_frame(
     res::Result, op::QField, times; index::Int, branch::Int

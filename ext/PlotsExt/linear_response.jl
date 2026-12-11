@@ -47,8 +47,8 @@ $(TYPEDSIGNATURES)
 Visualize the eigenvalues of the
 [`stability_spectrum`](@ref HarmonicSteadyState.stability_spectrum) in the rotating frame for
 `branch` identifier in the [`Result`](@ref HarmonicSteadyState.Result) `res`. These are the
-eigenvalues of the slow-flow Jacobian, or of the quadratic eigenvalue problem if the harmonic
-equations keep the second slow-time derivatives.
+eigenvalues of the slow-flow Jacobian, or of the polynomial eigenvalue problem if the harmonic
+equations keep higher slow-time derivatives.
 
 # Keyword arguments
 - `class`: Array of solution classes to include (default: ["physical"])

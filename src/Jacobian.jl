@@ -190,8 +190,9 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The eigenvalues of `spectrum` at `vals` with the perturbations `δu` of the harmonic variables
-that belong to them, as a `LinearAlgebra.Eigen`. Each eigenvector has unit length.
+The eigenvalues of `spectrum` at `vals` with the perturbations ``\\delta\\mathbf{u}`` of the
+harmonic variables that belong to them, as a `LinearAlgebra.Eigen`. Each eigenvector has
+unit length.
 """
 eigenmodes(s::FirstOrderSpectrum, vals::Vector) = eigen(real.(s.jacobian(vals)))
 
@@ -199,27 +200,29 @@ eigenmodes(s::FirstOrderSpectrum, vals::Vector) = eigen(real.(s.jacobian(vals)))
 $(TYPEDEF)
 
 The stability spectrum of a steady state of harmonic equations that keep slow-time
-derivatives of the harmonic variables up to an order `p > 1`, e.g. `J₂ ü + J₁ u̇ + G(u) = 0`
-for `p = 2`. Linearising around the steady state gives the polynomial eigenvalue problem
+derivatives up to an order ``p > 1``. Linearising around the steady state gives the
+polynomial eigenvalue problem
 
 ```math
-\\left(\\sum_{k=0}^{p} λ^k J_k\\right) δ\\mathbf{u} = 0 \\,,
+\\left(\\sum_{k=0}^{p} \\lambda^k J_k\\right) \\delta\\mathbf{u} = 0 \\,,
 ```
 
 which is Hill's method restricted to the ansatz harmonics. It is solved via the generalised
-eigenproblem of its companion pencil (allowing singular `Jₚ` for systems that mix orders),
-keeping one eigenvalue per Floquet exponent of the natural system. A variable that is not
-rotated has no frequency-shifted copies: its exponents are the eigenvalues whose
-eigenvectors lie most on it. Among the others, the exponents of the rotated variables are
-kept in order of `|Im λ|`, so that truncated copies do not introduce spurious instabilities.
+eigenproblem of its companion pencil (allowing singular ``J_p`` for systems that mix
+orders), keeping one eigenvalue per Floquet exponent of the natural system. Variables
+without harmonics have no frequency-shifted copies and keep the eigenvalues whose
+eigenvectors lie most on them; rotated variables keep theirs in order of
+``|\\mathrm{Im}\\,\\lambda|``, so that truncated copies do not introduce spurious
+instabilities.
 
-Near the strip edge `|Im λ| ≈ Δ/2` (where `Δ` is the frequency spacing of `±ωₖ`), a real
-negative Floquet multiplier appears as a conjugate pair and is distinguished from a complex
-pair by the symmetry of its eigenvector in the lab frame: the lower member is dropped when
-the power-weighted mean lab-frame frequency vanishes within a small tolerance (`1e-2 * Δ`).
+Near the strip edge ``|\\mathrm{Im}\\,\\lambda| \\approx \\Delta/2``, where ``\\Delta`` is
+the frequency spacing of ``\\pm\\omega_k``, a real negative Floquet multiplier appears as a
+conjugate pair and is distinguished from a complex pair by the symmetry of its eigenvector
+in the lab frame: the lower member is dropped when the power-weighted mean lab-frame
+frequency vanishes within a small tolerance, ``10^{-2} \\Delta``.
 """
 struct PolynomialSpectrum{G,H}
-    "The coefficients `[J₀ J₁ … Jₚ]` of the slow-time derivatives of the harmonic variables in the harmonic equations, side by side, called on `[variables..., swept parameters...]`."
+    "The coefficients ``[J_0 \\; J_1 \\; \\cdots \\; J_p]`` of the slow-time derivatives, side by side, called on `[variables..., swept parameters...]`."
     coefficients::G
     "The order `p` of the highest slow-time derivative."
     degree::Int
@@ -231,15 +234,15 @@ struct PolynomialSpectrum{G,H}
     spacing::Rational{Int}
     "The cosine and sine quadratures of each harmonic, as pairs of variable indices."
     quadratures::Vector{Tuple{Int,Int}}
-    "The real and imaginary parts `(u, v)` of the amplitude of each harmonic of a complex variable."
+    "The indices `(u, v)` of the amplitude of each harmonic of a complex variable."
     complex_pairs::Vector{Tuple{Int,Int}}
     "The variables of zero harmonics."
     zero_harmonics::Vector{Int}
-    "The variables of the natural variables that are not rotated."
+    "The indices of the harmonic variables that are not rotated."
     unrotated::Vector{Int}
-    "The number of Floquet exponents of the natural variables that are not rotated."
+    "The number of Floquet exponents of the variables that are not rotated."
     unrotated_exponents::Int
-    "The number of Floquet exponents of the rotated natural variables."
+    "The number of Floquet exponents of the rotated variables."
     rotated_exponents::Int
 end
 

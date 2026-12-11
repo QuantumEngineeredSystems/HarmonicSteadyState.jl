@@ -1,33 +1,35 @@
 """
 $(TYPEDEF)
 
-The frame in which [`get_susceptibility`](@ref) and [`get_noise_spectrum`](@ref) evaluate the
-response to a probe at frequency `Ω`, see [`HarmonicFrame`](@ref) and [`LabFrame`](@ref).
+The frame in which [`get_susceptibility`](@ref) and [`get_noise_spectrum`](@ref) evaluate
+the response to a probe at frequency ``\\Omega``, see [`HarmonicFrame`](@ref) and
+[`LabFrame`](@ref).
 """
 abstract type ResponseFrame end
 
 """
 $(TYPEDEF)
 
-The frame of the harmonic equations: a probe at `Ω` is detuned by `Ω` from the harmonic of
-the probed variable. For mean-field equations, this is the frame the equations are written
-in. Only defined for a single harmonic, see [`Harmonic`](@ref).
+The frame of the harmonic equations: a probe at ``\\Omega`` is detuned by ``\\Omega`` from
+the harmonic of the probed variable. For mean-field equations, this is the frame the
+equations are written in. Only defined for a single harmonic, see [`Harmonic`](@ref).
 """
 struct HarmonicFrame <: ResponseFrame end
 
 """
 $(TYPEDEF)
 
-The frame of the natural equations: a probe at `Ω` is detuned by `Ω - ωₖ` from the harmonic
-`ωₖ` of the probed variable closest to it, which carries the response there. A real variable
-`Re[z e^{-iωt}]` has a harmonic at `-ω` too, carried by `z*`, so that its response obeys
-`χ(-Ω) = χ(Ω)*`. A complex variable, such as `⟨a⟩` of mean-field equations, has only `+ω`.
-The harmonic equations hold close to their harmonics only, so the response is accurate only
-for probes detuned from the closest harmonic by much less than the harmonic itself. The
-equations of each harmonic carry the whole response of a linear system, so the responses of
-different harmonics are not added up. Requires the frequency of every harmonic. Mean-field
-equations have it only when their frame frequencies are given, as
-`HarmonicEquation(eqs, parameters; frequencies)`.
+The frame of the natural equations: a probe at ``\\Omega`` is detuned by
+``\\Omega - \\omega_k`` from the harmonic ``\\omega_k`` of the probed variable closest to
+it, which carries the response there. A real variable ``\\mathrm{Re}[z e^{-i\\omega t}]``
+has a harmonic at ``-\\omega`` too, carried by ``z^*``, so that its response obeys
+``\\chi(-\\Omega) = \\chi(\\Omega)^*``. A complex variable, such as ``\\langle a \\rangle``
+of mean-field equations, has only ``+\\omega``. The harmonic equations hold close to their
+harmonics only, so the response is accurate only for probes detuned from the closest
+harmonic by much less than the harmonic itself. The equations of each harmonic carry the
+whole response of a linear system, so the responses of different harmonics are not added up.
+Requires the frequency of every harmonic. Mean-field equations have it only when their frame
+frequencies are given, as `HarmonicEquation(eqs, parameters; frequencies)`.
 """
 struct LabFrame <: ResponseFrame end
 
@@ -50,21 +52,26 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The response `χ(Ω)` of the variable `var` to a weak force at frequency `Ω` on its equation,
-for each steady state in the class `class` on `branch` of `res`. The force is added to the
-right-hand side of the natural equation of `var`, and thereby of its harmonic equations,
-linearised around the steady state as `Σₖ Jₖ dᵏδu/dTᵏ = f`, whose derivatives are
-the ones that decide stability. The response is therefore exact for harmonic equations of any
+The response ``\\chi(\\Omega)`` of the variable `var` to a weak force at frequency
+``\\Omega`` on its equation, for each steady state in the class `class` on `branch` of
+`res`. The force is added to the right-hand side of the natural equation of `var`, and
+thereby of its harmonic equations, linearised around the steady state as
+``\\sum_k J_k \\, d^k \\delta\\mathbf{u} / dT^k = \\mathbf{f}``, whose derivatives are the
+ones that decide stability. The response is therefore exact for harmonic equations of any
 order, for Krylov-Bogoliubov equations and for mean-field equations alike, through the
-`forcing` the harmonic equations record. For mean-field equations, `ȧ = … + ξ`, the force is
-the input `ξ` of input-output theory. The response is read out from the harmonics of the
-natural variable in the `ansatz` of the harmonic equations, which for Krylov-Bogoliubov
-equations beyond first order differ from the averaged variables.
+`forcing` the harmonic equations record. For mean-field equations,
+``\\dot a = \\dots + \\xi``, the force is the input ``\\xi`` of input-output theory. The
+response is read out from the harmonics of the natural variable in the `ansatz` of the
+harmonic equations, which for Krylov-Bogoliubov equations beyond first order differ from the
+averaged variables.
 
-Time dependences go as `e^{-iΩt}`. A quadrature pair `(u, v)` of harmonic `ω` describes the
-complex amplitude `z = u + i v` of `Re[z e^{-iωt}]`, and of `⟨a⟩ = aᵣ + i aᵢ` for mean-field
-equations. A probe detuned by `δ` drives it as `χ(δ) = z / ξ_z`, and a zero harmonic `u`
-as `χ(δ) = u / ξ_u`. The detuning `δ` is set by `frame`, see [`ResponseFrame`](@ref).
+Time dependences go as ``e^{-i\\Omega t}``. A quadrature pair ``(u, v)`` of harmonic
+``\\omega`` describes the complex amplitude ``z = u + i v`` of
+``\\mathrm{Re}[z e^{-i\\omega t}]``, and of ``\\langle a \\rangle = a_r + i a_i`` for
+mean-field equations. A probe detuned by ``\\delta`` drives it as
+``\\chi(\\delta) = z / \\xi_z``, and a zero harmonic ``u`` as
+``\\chi(\\delta) = u / \\xi_u``. The detuning ``\\delta`` is set by `frame`, see
+[`ResponseFrame`](@ref).
 
 # Arguments
 - `res`: the [`Result`](@ref HarmonicSteadyState.Result) to evaluate.
@@ -109,9 +116,10 @@ end
 $(TYPEDSIGNATURES)
 
 The power spectral density of the variable `var` when white noise acts on its equation, for
-each steady state in the class `class` on `branch` of `res`. The harmonic that carries `Ω`
-receives the noise at `Ω`, and the steady state converts to `Ω` the noise at every frequency
-that drives a harmonic of `var`: `Ω - ωₖ ± ωₗ` through the harmonic `ωₗ` and its mirror
+each steady state in the class `class` on `branch` of `res`. The harmonic that carries
+``\\Omega`` receives the noise at ``\\Omega``, and the steady state converts to ``\\Omega``
+the noise at every frequency that drives a harmonic of `var`:
+``\\Omega - \\omega_k \\pm \\omega_l`` through the harmonic ``\\omega_l`` and its mirror
 frequency. These come from different frequencies, so they add up incoherently. Noise on the
 complex amplitude of mean-field equations is circular, as the input noise of input-output
 theory.
