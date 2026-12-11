@@ -32,7 +32,14 @@ index, name and realness of each average.
 function mean_field_equation(equations, ops_av, conjugate_pairs, iv, parts)
     variables = Union{Num,Complex{Num}}[]
     averages = Tuple{Int,String,Bool}[] # operator, name and realness of each average
-    values = Dict{Any,Union{Num,Complex{Num}}}(Symbolics.unwrap(k) => v for (k, v) in parts)
+    values = Dict{Any,Union{Num,Complex{Num}}}()
+    # a complex parameter `η` becomes `ηᵣ + i ηᵢ`, also within terms such as `real(-η)`
+    for (k, v) in parts
+        x = Symbolics.unwrap(k)
+        SymbolicUtils.operation(x) === real || continue
+        η = only(SymbolicUtils.arguments(x))
+        values[η] = v + im * parts[imag(Symbolics.wrap(η))]
+    end
     for (i, j) in conjugate_pairs
         name = replace(
             string(ops_av[i]),
