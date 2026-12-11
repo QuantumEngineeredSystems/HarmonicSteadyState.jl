@@ -183,12 +183,14 @@ end
         @test χ[near, i] ≈ χ1[near, i]
         @test χ[.!near, i] ≈ χ3[.!near, i]
     end
-    ω3 = result.swept_parameters[ω][3]
+    # branch order varies between runs, so compare at a stable point of branch 1
+    i = findfirst(get_class(result, 1, "stable"))
+    ω3 = result.swept_parameters[ω][i]
     χ3_rot = get_susceptibility(result, Harmonic(x, 3ω), 1, HarmonicFrame(); Ω_range)
     χ3_lab = get_susceptibility(
         result, Harmonic(x, 3ω), 1, LabFrame(); Ω_range=Ω_range .+ 3ω3
     )
-    @test χ3_rot[:, 3] ≈ χ3_lab[:, 3]
+    @test χ3_rot[:, i] ≈ χ3_lab[:, i]
 end
 
 @testset "plot" begin
