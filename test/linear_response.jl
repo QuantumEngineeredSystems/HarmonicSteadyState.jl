@@ -301,5 +301,7 @@ end
     @test calls[] == available
     # where the branch has no solution, the eigenvalues are `NaN` instead of an error
     λs = eigenvalues(result, branch; class="all")
-    @test all(i -> all(isnan, λs[i]) != all(isfinite, result.solutions[i][branch]), eachindex(λs))
+    @test all(
+        i -> all(isnan, λs[i]) != all(isfinite, result.solutions[i][branch]), eachindex(λs)
+    )
 end
