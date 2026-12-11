@@ -123,7 +123,7 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
     )
     rotated_exponents = sum(x -> exponents(x, slow(x)), filter(rotated, families); init=0)
     sym_order = _free_symbols(res)
-    harmonics = Num[hv.kind == ZeroHarmonic ? 0 : hv.ω for hv in hvs]
+    harmonics = Num[hv.ω for hv in hvs]
     reference, spacing = copy_spacing(substitute_all(harmonics, rules))
     quadratures = map(findall(hv -> hv.kind == CosineQuadrature, hvs)) do c
         q = findfirst(hvs) do hv
