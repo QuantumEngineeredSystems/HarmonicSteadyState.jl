@@ -157,6 +157,11 @@ function real_parameter_values(pairs, parts; swept::Bool)
     return values
 end
 
+# a single sweep
+function real_parameter_values(pair::Pair, parts; swept::Bool)
+    return real_parameter_values((pair,), parts; swept)
+end
+
 function HarmonicSteadyState.HomotopyContinuationProblem(
     MFeqs::MeanfieldEquations, parameters, swept, fixed; frequencies=Dict()
 )
