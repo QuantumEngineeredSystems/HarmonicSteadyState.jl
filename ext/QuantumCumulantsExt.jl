@@ -87,7 +87,12 @@ function complex_value(expr, values)
     return SymbolicUtils.operation(x)(arguments...)
 end
 
-function compute_real_equations(eqs::MeanfieldEquations, parts)
+"""
+The mean-field equations `eqs` as a `DifferentialEquation`, with the rules `parts` of
+[`real_parameters`](@ref), and the operators and averages as in
+[`mean_field_equation`](@ref).
+"""
+function differential_equation(eqs::MeanfieldEquations, parts)
     ops = union(eqs.operators, [c' for c in eqs.operators])
     ops_av = average.(ops)
     conjugate_pairs = find_conjugate_pairs(ops)
@@ -101,10 +106,59 @@ function compute_real_equations(eqs::MeanfieldEquations, parts)
     diff_eq, averages = mean_field_equation(
         equations, ops_av, conjugate_pairs, eqs.iv, parts
     )
+    return diff_eq, ops, averages
+end
+
+function compute_real_equations(eqs::MeanfieldEquations, parts)
+    diff_eq, ops, averages = differential_equation(eqs, parts)
     # the real part of each equation, then the imaginary part unless the average is real
     vars = collect(keys(diff_eq.equations))
     eqs_real = Num[expand(diff_eq.equations[x].rhs) for x in vars]
     return eqs_real, vars, ops, averages
+end
+
+"""
+    DifferentialEquation(eqs::MeanfieldEquations)
+
+The mean-field equations `eqs` as a `DifferentialEquation` of first order in the averages:
+a complex variable for a complex average such as ``\\langle a \\rangle``, a real one for a
+real average such as ``\\langle a^\\dagger a \\rangle``. This is the route for a
+Hamiltonian in the lab frame, such as
+``\\omega_0 a^\\dagger a + F \\cos(\\omega t)(a + a^\\dagger)`` with `t` the independent
+variable of `eqs`: `add_harmonic!(diff_eq, a, ω)` and `get_harmonic_equations` then perform
+the rotating-wave approximation, and `get_krylov_equations` the corrections beyond it. A
+Hamiltonian already in the rotating frame goes through
+[`HarmonicEquation`](@ref QuestBase.HarmonicEquation) instead. A complex parameter `η`
+becomes the real parameters `ηᵣ` and `ηᵢ`.
+
+Only for mean-field equations of cumulant order 1: at higher orders, a probe of an average
+also drives its higher moments, which a force on the equations of the averages misses.
+"""
+function QuestBase.DifferentialEquation(MFeqs::MeanfieldEquations)
+    all(==(1), MFeqs.order) || throw(
+        ArgumentError(
+            "The mean-field equations are of cumulant order $(MFeqs.order). Their linear \
+            response probes the higher moments as well, which a `DifferentialEquation` \
+            cannot express, so only order 1 is supported.",
+        ),
+    )
+    complex = filter(unique(reduce(vcat, Symbolics.get_variables.(MFeqs.equations)))) do v
+        return SymbolicUtils.symtype(v) <: Complex
+    end
+    _, parts = real_parameters(Symbolics.wrap.(complex))
+    return first(differential_equation(MFeqs, parts))
+end
+
+"""
+    add_harmonic!(diff_eq::DifferentialEquation, op, ω)
+
+Add the harmonic `ω` to the average of the operator `op` in the `DifferentialEquation` of
+mean-field equations.
+"""
+function QuestBase.add_harmonic!(diff_eq::QuestBase.DifferentialEquation, op::QField, ω)
+    iv = only(QuestBase.get_independent_variables(diff_eq))
+    name = Symbol(natural_variable_name(op))
+    return QuestBase.add_harmonic!(diff_eq, only(@variables $name(iv)::Complex), ω)
 end
 
 # the mean-field equations are of first order
