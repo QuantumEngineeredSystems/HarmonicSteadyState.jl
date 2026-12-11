@@ -421,12 +421,17 @@ $(TYPEDSIGNATURES)
 
 The derivatives ``[J_0 \\; J_1 \\; \\cdots \\; J_p]`` of the harmonic equations of `res` by the
 harmonic variables and their slow-time derivatives up to the highest order ``p`` they keep,
-at least one, side by side and compiled as a function of
+side by side and compiled as a function of
 `[variables..., swept parameters...]`.
 """
 function derivative_matrices(res::Result)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
-    p = max(HarmonicSteadyState.slow_order(eom), 1)
+    p = HarmonicSteadyState.slow_order(eom)
+    p > 0 || throw(
+        ArgumentError(
+            "The harmonic equations keep no slow-time derivative, so they have no linear response.",
+        ),
+    )
     return compiled(
         res, reduce(hcat, [HarmonicSteadyState._get_J_matrix(eom; order) for order in 0:p])
     )

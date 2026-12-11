@@ -32,6 +32,12 @@ function OrdinaryDiffEqTsit5.ODEProblem(
     perturb_initial=0.0,
     kwargs...,
 )
+    algebraic = findfirst(iszero, QuestBase.derivative_orders(eom))
+    isnothing(algebraic) || throw(
+        ArgumentError(
+            "$algebraic has no slow-time derivative, so its equation is algebraic and cannot be integrated as an ODE.",
+        ),
+    )
     if !is_rearranged(eom) # check if time-derivatives of the variable are on the right hand side
         eom = rearrange_standard(eom)
     end
@@ -44,7 +50,7 @@ function OrdinaryDiffEqTsit5.ODEProblem(
     end
     time = only(get_independent_variables(eom))
     # the derivatives below the order of each variable are states of their own
-    orders = [max(n, 1) for n in values(QuestBase.derivative_orders(eom))]
+    orders = collect(values(QuestBase.derivative_orders(eom)))
     lower = [
         (i, k, Symbolics.variable(Symbol(var_name(vars[i]), "ˍT", k))) for
         i in eachindex(vars) for k in 1:(orders[i] - 1)

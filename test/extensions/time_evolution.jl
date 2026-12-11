@@ -92,3 +92,13 @@ transform_solutions(time_soln, "sqrt(u1^2+v1^2)", harmonic_eq)
         @test du ≈ reference
     end
 end
+
+@testset "algebraic variables" begin
+    # the zero harmonic of an undamped oscillator has no slow-time derivative
+    static = DifferentialEquation(d(x, t, 2) + ω0^2 * x + α * x^3 ~ F * cos(ω * t), x)
+    add_harmonic!(static, x, 0)
+    add_harmonic!(static, x, ω)
+    eom = get_harmonic_equations(static)
+    fixed = (α => 1.0, ω0 => 1.0, F => 0.01, ω => 1.1)
+    @test_throws ArgumentError ODEProblem(eom, fixed; u0=zeros(3), timespan=(0.0, 1.0))
+end

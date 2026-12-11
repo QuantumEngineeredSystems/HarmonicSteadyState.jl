@@ -97,7 +97,7 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
     orders = Dict(x => natural_order(source(eom), x) for x in filter(rotated, families))
     # A rotated natural variable has as many Floquet exponents as the order of its equation,
     # twice for the real and imaginary parts of a complex variable, if its harmonic equations
-    # keep that order (`slow`, at least one), which makes them Hill's method; the slow flow,
+    # keep that order (`slow`), which makes them Hill's method; the slow flow,
     # which keeps less, has as many as eigenvalues. One that is not rotated has no copies.
     function exponents(x, slow::Int)
         rotated(x) || return length(own(x)) * slow
@@ -115,7 +115,15 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
     while length(Js) > 2 && all(iszero, last(Js))
         pop!(Js)
     end
-    slow(x) = max(findlast(J -> any(!iszero, J[:, own(x)]), Js) - 1, 1)
+    function slow(x)
+        order = findlast(J -> any(!iszero, J[:, own(x)]), Js) - 1
+        order > 0 || throw(
+            ArgumentError(
+                "$x has no slow-time derivative at the fixed parameters, so its equation is algebraic and has no stability spectrum.",
+            ),
+        )
+        return order
+    end
     length(Js) > 2 || copies(slow) || return FirstOrderSpectrum(res.jacobian)
     unrotated = findall(i -> !rotated(natural[i]), eachindex(hvs))
     unrotated_exponents = sum(
