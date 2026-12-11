@@ -110,7 +110,8 @@ end
     )
     spectrum = HarmonicSteadyState.stability_spectrum(result)
     @test spectrum isa HarmonicSteadyState.PolynomialSpectrum
-    exponents = sort(spectrum([0.0]); by=imag)
+    # the spectrum takes the solution and the swept parameter `c`
+    exponents = sort(spectrum([0.0, 1.0]); by=imag)
     @test exponents ≈ [(-1 - im * sqrt(3)) / 2, -1, (-1 + im * sqrt(3)) / 2]
     origin = findfirst(s -> abs(s[1]) < 1e-10, result.solutions[1])
     @test result.classes["stable"][1][origin]
