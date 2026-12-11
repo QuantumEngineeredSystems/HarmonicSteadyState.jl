@@ -299,7 +299,7 @@ end
 "Add `padding_value` to `solutions` in case their number changes in parameter space."
 function pad_solutions(solutions::Solutions(T); padding_value=NaN) where {T}
     Ls = length.(solutions)
-    nvars = length(solutions[1][1]) # number of variables
+    nvars = length(first(Iterators.flatten(solutions))) # the first point may have none
     max_N = maximum(Ls) # length to be fixed
     padded_solutions = deepcopy(solutions)
     for (i, s) in enumerate(solutions)
