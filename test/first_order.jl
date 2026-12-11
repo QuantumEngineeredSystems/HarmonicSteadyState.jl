@@ -105,10 +105,10 @@ end
     # the phase mode and the decay of the amplitude, whose rate the period average of
     # μ(1 - x²) gives along the cycle of the full equation
     for (i, (μ_value, decay)) in enumerate(((0.3, -0.30178), (0.5, -0.50704)))
-        branch = findfirst(get_class(result, "unique_cycle")[i])
+        branch = findfirst(cycle -> cycle[i], get_class(result, "unique_cycle"))
         exponents = sort(real.(spectrum([real.(result.solutions[i][branch]); μ_value])))
         @test exponents ≈ [decay, 0.0] atol = 1e-3
-        @test get_class(result, "stable")[i][branch]
+        @test get_class(result, "stable")[branch][i]
     end
 end
 
