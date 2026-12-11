@@ -381,8 +381,9 @@ function partner_of(a::HarmonicVariable, b::HarmonicVariable)
 end
 
 """
-The signs of the frequencies at which the harmonic `h` is read out in `frame`: `+ω`, and
-`-ω` for a harmonic of a real variable in the lab frame, or `0` for a zero harmonic.
+The signs of the frequencies at which the harmonic `h` is read out in `frame`: ``+\\omega``,
+and ``-\\omega`` for a harmonic of a real variable in the lab frame, or `0` for a zero
+harmonic.
 """
 function output_signs(::HarmonicFrame, hvs, h)
     return length(h) == 1 ? (0,) : (1,)
@@ -420,9 +421,10 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The derivatives `[J₀ J₁ … Jₚ]` of the harmonic equations of `res` by the harmonic variables
-and their slow-time derivatives up to the highest order `p` they keep, at least one, side by
-side and compiled as a function of `[variables..., swept parameters...]`.
+The derivatives ``[J_0 \\; J_1 \\; \\cdots \\; J_p]`` of the harmonic equations of `res` by the
+harmonic variables and their slow-time derivatives up to the highest order ``p`` they keep,
+at least one, side by side and compiled as a function of
+`[variables..., swept parameters...]`.
 """
 function derivative_matrices(res::Result)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")

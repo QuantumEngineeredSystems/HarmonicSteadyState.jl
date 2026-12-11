@@ -24,8 +24,9 @@ end
 
 """
 The mean-field `equations` of the averages `ops_av` as a `DifferentialEquation` in `iv`: a
-complex variable for a complex average such as `⟨a⟩`, a real one for a real average such as
-`⟨a⁺a⟩`. Also returns the variable, operator index, name and realness of each average.
+complex variable for a complex average such as ``\\langle a \\rangle``, a real one for a
+real average such as ``\\langle a^\\dagger a \\rangle``. Also returns the variable, operator
+index, name and realness of each average.
 """
 function mean_field_equation(equations, ops_av, conjugate_pairs, iv)
     variables = Union{Num,Complex{Num}}[]
@@ -121,12 +122,13 @@ averages are written in the frame of `eqs`, whose frequency is unknown unless gi
 `frequencies`, a dictionary from operators to the frequency of their frame, e.g.
 `Dict(a => ω_d)` for a mode `a` driven at `ω_d`. Each average rotates at the sum of the
 frequencies of its operators, with a minus sign for adjoints, which may vanish, as for
-`⟨a⁺b⟩` of two modes in the same frame. A complex average whose frequencies are not all
-given has an unknown frame, so its response has no lab frame.
+``\\langle a^\\dagger b \\rangle`` of two modes in the same frame. A complex average whose
+frequencies are not all given has an unknown frame, so its response has no lab frame.
 
-Each average `⟨O⟩` is probed by the perturbation of the Hamiltonian that couples to it,
-`i(ξ O⁺ - ξ* O)` if it is complex and `-f O` if it is real. For a mode `c`, this is the input
-of input-output theory, `ċ = … + ξ`, which also drives the higher moments of `c`.
+Each average ``\\langle O \\rangle`` is probed by the perturbation of the Hamiltonian that
+couples to it, ``i(\\xi O^\\dagger - \\xi^* O)`` if it is complex and ``-f O`` if it is
+real. For a mode ``c``, this is the input of input-output theory,
+``\\dot c = \\dots + \\xi``, which also drives the higher moments of ``c``.
 """
 function QuestBase.HarmonicEquation(
     MFeqs::MeanfieldEquations, parameters; frequencies=Dict()
@@ -187,11 +189,13 @@ end
 
 """
 The forcing of the real mean-field equations `eqs_real` of `MFeqs` in the variables `vars`,
-with `averages` and `ops` as returned by [`compute_real_equations`](@ref). Each average `⟨O⟩`
-is probed by the perturbation of the Hamiltonian that couples to it: `i(ξ O⁺ - ξ* O)` for a
-complex average, which drives it as `d⟨O⟩/dt = … + ξ⟨[O, O⁺]⟩`, and `-f O` for a real one.
-For a mode `c` the former is the input of input-output theory, `ċ = … + ξ`. The perturbation
-drives the other averages too, such as the higher moments `d⟨c c⟩/dt = … + 2ξ⟨c⟩`.
+with `averages` and `ops` as returned by [`compute_real_equations`](@ref). Each average
+``\\langle O \\rangle`` is probed by the perturbation of the Hamiltonian that couples to it:
+``i(\\xi O^\\dagger - \\xi^* O)`` for a complex average, which drives it as
+``d\\langle O \\rangle/dt = \\dots + \\xi \\langle [O, O^\\dagger] \\rangle``, and ``-f O``
+for a real one. For a mode ``c`` the former is the input of input-output theory,
+``\\dot c = \\dots + \\xi``. The perturbation drives the other averages too, such as the
+higher moments ``d\\langle c c \\rangle/dt = \\dots + 2\\xi \\langle c \\rangle``.
 """
 function input_forcing(MFeqs, averages, ops, eqs_real, vars, parameters)
     H = MFeqs.hamiltonian

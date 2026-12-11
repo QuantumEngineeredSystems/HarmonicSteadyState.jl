@@ -254,8 +254,8 @@ $(TYPEDSIGNATURES)
 
 The reference variable and the spacing of the copies of a Floquet exponent, in units of its
 harmonic, for the symbolic harmonic frequencies `harmonics` (`0` for a zero harmonic): the
-greatest common divisor of the differences between the frequencies `±ωₖ`. The spacing is
-infinite for zero harmonics alone and for frequencies without a rational ratio.
+greatest common divisor of the differences between the frequencies ``\\pm\\omega_k``. The
+spacing is infinite for zero harmonics alone and for frequencies without a rational ratio.
 """
 function copy_spacing(harmonics::Vector{Num})
     reference = findfirst(!iszero, harmonics)
@@ -276,7 +276,8 @@ end
 $(TYPEDSIGNATURES)
 
 The companion pencil `(A, B)` of `spectrum` at `vals`, whose generalised eigenvectors
-`[δu; λ δu; …; λᵖ⁻¹ δu]` linearise the polynomial eigenvalue problem.
+``[\\delta\\mathbf{u}; \\lambda \\delta\\mathbf{u}; \\dots; \\lambda^{p-1} \\delta\\mathbf{u}]``
+linearise the polynomial eigenvalue problem.
 """
 function companion_pencil(s::PolynomialSpectrum, vals::Vector)
     J = real.(s.coefficients(vals))
@@ -294,10 +295,13 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The mean frequency in the lab frame of the perturbation `δu` with eigenvalue `λ`, weighted by
-its power, for the harmonic frequencies `ωs` of the variables. A quadrature pair `(δuₖ, δvₖ)`
-oscillates at `Im λ ± ωₖ` with amplitudes `|δuₖ ∓ i δvₖ| / 2`, and the amplitude
-`(δuₖ + i δvₖ) e^{-iωₖt}` of a complex variable at `Im λ - ωₖ`.
+The mean frequency in the lab frame of the perturbation ``\\delta\\mathbf{u}`` = `δu` with
+eigenvalue ``\\lambda``, weighted by its power, for the harmonic frequencies `ωs` of the
+variables. A quadrature pair ``(\\delta u_k, \\delta v_k)`` oscillates at
+``\\mathrm{Im}\\,\\lambda \\pm \\omega_k`` with amplitudes
+``|\\delta u_k \\mp i \\delta v_k| / 2``, and the amplitude
+``(\\delta u_k + i \\delta v_k) e^{-i\\omega_k t}`` of a complex variable at
+``\\mathrm{Im}\\,\\lambda - \\omega_k``.
 """
 function lab_frequency(s::PolynomialSpectrum, λ::Number, δu::AbstractVector, ωs::Vector)
     power = sum(i -> abs2(δu[i]), s.zero_harmonics; init=0.0)
@@ -320,8 +324,8 @@ $(TYPEDSIGNATURES)
 
 The indices of the eigenvalues `F.values` of the companion pencil `(A, B)` of `spectrum` at
 `vals` that represent its Floquet exponents, one for each, see [`PolynomialSpectrum`](@ref).
-Eigenvalues beyond `‖A‖ / (√ε ‖B‖)` stem from a numerically singular `Jₚ` and count as
-infinite.
+Eigenvalues beyond ``\\|A\\| / (\\sqrt{\\epsilon} \\|B\\|)`` stem from a numerically
+singular ``J_p`` and count as infinite.
 """
 function principal_exponents(
     s::PolynomialSpectrum, F::LinearAlgebra.GeneralizedEigen, A, B, vals::Vector
@@ -365,9 +369,9 @@ function principal_exponents(
 end
 
 """
-Bound on the mean lab-frame frequency, in units of `Δ`, of a conjugate pair that is a single
-Floquet exponent. Truncation leaves the real Floquet solutions of odd ansätze below `1e-3`,
-while complex pairs sit at their frequency of oscillation.
+Bound on the mean lab-frame frequency, in units of ``\\Delta``, of a conjugate pair that is
+a single Floquet exponent. Truncation leaves the real Floquet solutions of odd ansätze below
+`1e-3`, while complex pairs sit at their frequency of oscillation.
 """
 const EDGE_SYMMETRY = 1e-2
 

@@ -306,7 +306,8 @@ function to_lab_frame(res::Result, a::Complex{Num}, times; index::Int, branch::I
 end
 
 """
-The `k`-th derivative of the ansatz `Σ (A + i B) e^{-iωt}` of `var` at `times` for `soln`.
+The `k`-th derivative of the ansatz ``\\sum (A + i B) e^{-i\\omega t}`` of `var` at `times`
+for `soln`.
 """
 function ansatz_trace(soln::OrderedDict, res::Result, var::Num, k, times)
     what = "transform a solution to the lab frame"
