@@ -114,6 +114,36 @@ end
     end
 end
 
+@testset "complex drive" begin
+    h = FockSpace(:cavity)
+    @qnumbers a::Destroy(h)
+    @variables Δ::Real U::Real κ::Real η::Complex ηᵣ ηᵢ
+    H = -Δ * a' * a + U * (a'^2 * a^2) / 2 + η * a' + conj(η) * a
+    eqs = complete(meanfield([a], H, [a]; rates=[κ], order=1))
+    swept = (Δ => range(-0.03, 0.03, 5),)
+    problem = HarmonicSteadyState.HomotopyContinuationProblem(
+        eqs, [Δ, U, κ, η], swept, (U => 0.001, κ => 0.002, η => 0.01 + 0.005im)
+    )
+    @test string.(problem.parameters) == ["Δ", "U", "κ", "ηᵣ", "ηᵢ"]
+
+    # the same as the drive written with real parameters
+    H_real = -Δ * a' * a + U * (a'^2 * a^2) / 2 + (ηᵣ + im * ηᵢ) * a' + (ηᵣ - im * ηᵢ) * a
+    reference = HarmonicSteadyState.HomotopyContinuationProblem(
+        complete(meanfield([a], H_real, [a]; rates=[κ], order=1)),
+        [Δ, U, κ, ηᵣ, ηᵢ],
+        swept,
+        (U => 0.001, κ => 0.002, ηᵣ => 0.01, ηᵢ => 0.005),
+    )
+    states(p) = map(get_steady_states(p, WarmUp(); show_progress=false).solutions) do s
+        return sort(filter(x -> all(isfinite, x), s); by=x -> real(x[1]))
+    end
+    @test states(problem) ≈ states(reference)
+
+    @test_throws ArgumentError HarmonicSteadyState.HomotopyContinuationProblem(
+        eqs, [Δ, U, κ, η], (η => [0.01, 0.02],), (U => 0.001, κ => 0.002, Δ => 0.0)
+    )
+end
+
 @testset "Multiple modes" begin
     # Hilbertspace
     hc = FockSpace(:cavity)
