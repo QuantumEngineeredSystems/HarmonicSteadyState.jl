@@ -80,6 +80,12 @@ function OrdinaryDiffEqTsit5.ODEProblem(
             zeros(length(lower)),
         )
     else
+        length(u0) == length(states) || throw(
+            ArgumentError(
+                "`u0` has $(length(u0)) values, but the state $(join(states, ", ")) has \
+                $(length(states)).",
+            ),
+        )
         u0
     end
 

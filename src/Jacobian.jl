@@ -208,9 +208,10 @@ for `p = 2`. Linearising around the steady state gives the polynomial eigenvalue
 
 which is Hill's method restricted to the ansatz harmonics. It is solved via the generalised
 eigenproblem of its companion pencil (allowing singular `Jₚ` for systems that mix orders),
-keeping one eigenvalue per Floquet exponent of the natural system in
-order of `|Im λ|` so that truncated frequency-shifted copies do not introduce spurious
-instabilities.
+keeping one eigenvalue per Floquet exponent of the natural system. A variable that is not
+rotated has no frequency-shifted copies: its exponents are the eigenvalues whose
+eigenvectors lie most on it. Among the others, the exponents of the rotated variables are
+kept in order of `|Im λ|`, so that truncated copies do not introduce spurious instabilities.
 
 Near the strip edge `|Im λ| ≈ Δ/2` (where `Δ` is the frequency spacing of `±ωₖ`), a real
 negative Floquet multiplier appears as a conjugate pair and is distinguished from a complex
@@ -234,7 +235,11 @@ struct PolynomialSpectrum{G,H}
     complex_pairs::Vector{Tuple{Int,Int}}
     "The variables of zero harmonics."
     zero_harmonics::Vector{Int}
-    "The number of Floquet exponents, the orders of the natural equations summed."
+    "The variables of the natural variables that are not rotated."
+    unrotated::Vector{Int}
+    "The number of Floquet exponents of the natural variables that are not rotated."
+    unrotated_exponents::Int
+    "The number of Floquet exponents of the rotated natural variables."
     exponents::Int
 end
 
@@ -325,8 +330,14 @@ function principal_exponents(
     n = size(A, 1) ÷ s.degree
     cutoff = LinearAlgebra.norm(A) / (sqrt(eps()) * LinearAlgebra.norm(B))
     finite = filter(j -> abs(λs[j]) < cutoff, eachindex(λs))
-    # in order of |Im λ|, upper members of conjugate pairs first
-    order = sort(finite; by=j -> (abs(imag(λs[j])), -imag(λs[j])))
+    # the exponents of the variables that are not rotated, which have no copies
+    weight(j) =
+        sum(i -> abs2(F.vectors[i, j]), s.unrotated; init=0.0) /
+        sum(i -> abs2(F.vectors[i, j]), 1:n)
+    unrotated = first(sort(finite; by=j -> -weight(j)), s.unrotated_exponents)
+    # the rotated ones in order of |Im λ|, upper members of conjugate pairs first
+    rotated = setdiff(finite, unrotated)
+    order = sort(rotated; by=j -> (abs(imag(λs[j])), -imag(λs[j])))
     # the lower member of a conjugate pair near the edge with a real Floquet solution
     function edge(j)
         imag(λs[j]) < -Δ / 4 || return false
@@ -334,12 +345,14 @@ function principal_exponents(
         return abs(f) < EDGE_SYMMETRY * Δ
     end
     kept = filter(!edge, order)
-    length(kept) < s.exponents && @warn(
-        "Only $(length(kept)) eigenvalues of the polynomial eigenvalue problem represent " *
-            "$(s.exponents) Floquet exponents at $vals; Jₚ may be numerically singular.",
+    total = s.unrotated_exponents + s.exponents
+    length(unrotated) + length(kept) < total && @warn(
+        "Only $(length(unrotated) + length(kept)) eigenvalues of the polynomial eigenvalue " *
+            "problem represent $total Floquet exponents at $vals; Jₚ may be numerically " *
+            "singular.",
         maxlog=1
     )
-    return first(kept, s.exponents)
+    return [unrotated; first(kept, s.exponents)]
 end
 
 """

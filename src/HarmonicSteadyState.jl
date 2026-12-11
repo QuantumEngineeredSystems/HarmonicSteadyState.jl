@@ -2,6 +2,7 @@ module HarmonicSteadyState
 
 using QuestBase:
     QuestBase,
+    DifferentialEquation,
     HarmonicEquation,
     var_name,
     declare_variables,

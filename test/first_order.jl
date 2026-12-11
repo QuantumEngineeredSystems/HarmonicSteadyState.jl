@@ -147,4 +147,47 @@ end
     @test length(problem.u0) == 4
     final = solve(problem, Tsit5()).u[end]
     @test final[1:3] ≈ real.(collect(values(steady))[1:3]) rtol = 1e-3
+    # the state needs the velocity too
+    @test_throws ArgumentError ODEProblem(
+        eom, merge(fixed, Dict(ω => 0.95)); u0=[0.1, 0.0, 0.0], timespan=(0.0, 1.0)
+    )
+end
+
+@testset "exponents of rotated and unrotated variables" begin
+    @variables y(t) Γ
+    # a driven oscillator x next to an uncoupled mode y that is not rotated
+    pair = [
+        d(x, t, 2) + γ * d(x, t) + x ~ F * cos(ω * t),
+        d(y, t, 2) + Γ * d(y, t) + Ωm^2 * y ~ 0,
+    ]
+    diff_eq = DifferentialEquation(pair, [x, y])
+    add_harmonic!(diff_eq, x, ω)
+    for degree in (2, 3), Γ_value in (-0.3, 0.3), Ωm_value in (0.3, 3.0)
+        fixed = (γ => 0.1, F => 1.0, Γ => Γ_value, Ωm => Ωm_value)
+        result = get_steady_states(
+            get_harmonic_equations(diff_eq; degree), ω => [1.1], fixed; show_progress=false
+        )
+        # the exponents of y, -Γ/2 ± i Ωm, decide stability, even above the copies of x
+        @test only(only(result.classes["stable"])) == (Γ_value > 0)
+        exponents = HarmonicSteadyState.stability_spectrum(result)(
+            real.(vcat(only(only(result.solutions)), 1.1))
+        )
+        @test length(exponents) == 4
+        @test count(λ -> real(λ) ≈ -Γ_value / 2, exponents) == 2
+    end
+end
+
+@testset "first-order variable with several harmonics" begin
+    diff_eq = DifferentialEquation(d(x, t) + γ * x + K * x^3 ~ F * cos(ω * t), x)
+    add_harmonic!(diff_eq, x, ω)
+    add_harmonic!(diff_eq, x, 3ω)
+    result = get_steady_states(
+        get_harmonic_equations(diff_eq),
+        F => [0.01],
+        (γ => 0.1, ω => 1.0, K => 1.0);
+        show_progress=false,
+    )
+    spectrum = HarmonicSteadyState.stability_spectrum(result)
+    # one Floquet exponent, not one per quadrature
+    @test length(spectrum(real.(vcat(first(only(result.solutions)), 0.01)))) == 1
 end

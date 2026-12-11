@@ -94,18 +94,30 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
     while length(Js) > 2 && all(iszero, last(Js))
         pop!(Js)
     end
-    length(Js) > 2 || return FirstOrderSpectrum(res.jacobian)
-    sym_order = _free_symbols(res)
-    # each natural variable has as many Floquet exponents as the order of its equation
-    natural = [hv.natural_variable for hv in eom.variables]
     hvs = eom.variables
-    # a complex variable has a Floquet exponent for its real part and one for its imaginary part
-    exponents = sum(unique(natural)) do x
-        own = findall(isequal(x), natural)
-        parts = any(i -> hvs[i].kind == RealPart, own) ? 2 : 1
-        order = findlast(J -> any(!iszero, J[:, own]), Js) - 1
-        return parts * max(order, 1)
+    natural = [hv.natural_variable for hv in hvs]
+    families = unique(natural)
+    own(x) = findall(isequal(x), natural)
+    rotated(x) = any(i -> !isequal(hvs[i].ω, 0), own(x))
+    # the highest slow-time derivative of the variables of `x`, at least the first
+    slow(x) = max(findlast(J -> any(!iszero, J[:, own(x)]), Js) - 1, 1)
+    # A rotated natural variable has as many Floquet exponents as the order of its equation,
+    # twice for the real and imaginary parts of a complex variable, if its harmonic equations
+    # keep that order, which makes them Hill's method; the slow flow, which keeps less, has
+    # as many as eigenvalues. A natural variable that is not rotated has no copies either.
+    function exponents(x)
+        rotated(x) || return length(own(x)) * slow(x)
+        order = natural_order(source(eom), x)
+        parts = any(i -> hvs[i].kind == RealPart, own(x)) ? 2 : 1
+        return slow(x) >= order ? parts * order : length(own(x)) * slow(x)
     end
+    unrotated = findall(i -> !rotated(natural[i]), eachindex(hvs))
+    unrotated_exponents = sum(exponents, filter(!rotated, families); init=0)
+    rotated_exponents = sum(exponents, filter(rotated, families); init=0)
+    # without copies to drop, the eigenvalues of the Jacobian are the exponents
+    copies = any(x -> exponents(x) < length(own(x)) * slow(x), families)
+    length(Js) > 2 || copies || return FirstOrderSpectrum(res.jacobian)
+    sym_order = _free_symbols(res)
     harmonics = Num[hv.kind == ZeroHarmonic ? 0 : hv.ω for hv in hvs]
     reference, spacing = copy_spacing(substitute_all(harmonics, rules))
     quadratures = map(findall(hv -> hv.kind == CosineQuadrature, hvs)) do c
@@ -131,7 +143,17 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
         quadratures,
         complex_pairs,
         findall(hv -> hv.kind == ZeroHarmonic, hvs),
-        exponents,
+        unrotated,
+        unrotated_exponents,
+        rotated_exponents,
+    )
+end
+
+"The order of the natural equation of `x`, a variable or a complex variable of `diff_eq`."
+function natural_order(diff_eq::DifferentialEquation, x::Num)
+    complex = haskey(diff_eq.complex_variables, x)
+    return QuestBase.derivative_order(
+        diff_eq, complex ? first(diff_eq.complex_variables[x]) : x
     )
 end
 

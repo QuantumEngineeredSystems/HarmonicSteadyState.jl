@@ -98,6 +98,9 @@ function compute_real_equations(eqs::MeanfieldEquations)
     return eqs_real, vars, ops, averages
 end
 
+# the mean-field equations are of first order
+HarmonicSteadyState.natural_order(::MeanfieldEquations, x::Num) = 1
+
 function HarmonicSteadyState.HomotopyContinuationProblem(
     MFeqs::MeanfieldEquations, parameters, swept, fixed; frequencies=Dict()
 )
@@ -131,6 +134,14 @@ function QuestBase.HarmonicEquation(
 )
     eqs_real, vars, ops, averages = compute_real_equations(MFeqs)
     check_frequencies(frequencies, ops, parameters)
+    for p in parameters
+        p isa Complex{Num} && throw(
+            ArgumentError(
+                "The parameter $p is complex, but harmonic equations take real parameters: \
+                write it with real ones, such as `ηᵣ + im * ηᵢ`.",
+            ),
+        )
+    end
     @assert length(eqs_real) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
 
     eqs_jac, vars_jac = QuestBase.remove_brackets(eqs_real, vars)
