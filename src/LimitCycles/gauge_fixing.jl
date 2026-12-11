@@ -76,7 +76,7 @@ function _choose_fixed(eom, ω_lc)
     vars = get_cycle_variables(eom, ω_lc)
     # any variable fixes the phase; fixing a cosine quadrature or real part to zero leaves the
     # ansatz `v sin(ωt)` or `i v e^{-iωt}`
-    i = findfirst(hv -> hv.kind in (CosineQuadrature, RealPart), vars)
+    i = findfirst(hv -> is_in_phase(hv.kind), vars)
     return isnothing(i) ? first(vars) : vars[i]
 end
 
