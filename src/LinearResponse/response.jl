@@ -21,13 +21,18 @@ function HarmonicSteadyState.eigenmodes(
     filter = _get_mask(res, class)
     filter_branch = map(x -> getindex(x, branch), replace.(filter, 0 => NaN))
     spectrum = stability_spectrum(res)
-    return map(eachindex(swept_parameters(res))) do i
-        state = get_variable_solutions(res; branch=branch, index=i)
-        any(isnan, state) && error(
-            "The branch contains NaN values. Likely, the branch has non-physical solutions \
-            in the parameter sweep.",
-        )
-        modes = eigenmodes(spectrum, state)
+    states = [
+        get_variable_solutions(res; branch=branch, index=i) for
+        i in eachindex(swept_parameters(res))
+    ]
+    # where the branch has no solution, the modes are `NaN` in the shape of a solved point
+    solved = findfirst(state -> !any(isnan, state), states)
+    isnothing(solved) && error("Branch $branch has no solution in the sweep.")
+    template = eigenmodes(spectrum, states[solved])
+    absent = Eigen(template.values .* NaN, template.vectors .* NaN)
+    return map(eachindex(states)) do i
+        any(isnan, states[i]) && return absent
+        modes = eigenmodes(spectrum, states[i])
         return Eigen(modes.values .* filter_branch[i], modes.vectors .* filter_branch[i])
     end
 end
