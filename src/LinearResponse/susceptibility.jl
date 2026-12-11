@@ -412,8 +412,7 @@ end
 
 "The frequency of the harmonic `h`."
 function frame_frequency(hvs::Vector{HarmonicVariable}, h::Vector{Int})
-    hv = hvs[first(h)]
-    return hv.kind == ZeroHarmonic ? Num(0) : hv.ω
+    return hvs[first(h)].ω
 end
 
 """
