@@ -180,3 +180,38 @@ end
         eqs_completed_RWA, param, varied, fixed
     )
 end
+
+@testset "lab frame through harmonic balance" begin
+    using HarmonicBalance: get_harmonic_equations, add_harmonic!, DifferentialEquation
+    h = FockSpace(:cavity)
+    @qnumbers a::Destroy(h)
+    @variables ω0::Real K::Real F::Real ω::Real κ::Real
+    t = only(@variables t)
+    H_lab = ω0 * a' * a + K * (a'^2 * a^2) / 2 + F * cos(ω * t) * (a' + a)
+    diff_eq = DifferentialEquation(complete(meanfield([a], H_lab, [a]; rates=[κ], order=1)))
+    add_harmonic!(diff_eq, a, ω)
+    fixed = (ω0 => 1.0, K => 0.001, F => 0.01, κ => 0.002)
+    swept = ω => range(0.98, 1.05, 8)
+    result = get_steady_states(get_harmonic_equations(diff_eq), swept, fixed; show_progress=false)
+
+    # harmonic balance performs the rotating-wave approximation, a drive F/2 in the frame
+    H_rwa = (ω0 - ω) * a' * a + K * (a'^2 * a^2) / 2 + F / 2 * (a' + a)
+    rwa = HarmonicSteadyState.HomotopyContinuationProblem(
+        complete(meanfield([a], H_rwa, [a]; rates=[κ], order=1)),
+        [ω0, K, F, κ, ω],
+        (swept,),
+        fixed;
+        frequencies=Dict(a => ω),
+    )
+    reference = get_steady_states(rwa, WarmUp(); show_progress=false)
+    occupation(r) = map(r.solutions) do s
+        return sort([abs2(x[1]) + abs2(x[2]) for x in s if all(isfinite, x)])
+    end
+    @test occupation(result) ≈ occupation(reference)
+    Ω_range = range(0.9, 1.1, 5)
+    @test filter(!isnan, get_susceptibility(result, a, 1, LabFrame(); Ω_range)) ≈
+        filter(!isnan, get_susceptibility(reference, a, 1, LabFrame(); Ω_range))
+
+    second_order = complete(meanfield([a, a' * a, a * a], H_lab, [a]; rates=[κ], order=2))
+    @test_throws ArgumentError DifferentialEquation(second_order)
+end
