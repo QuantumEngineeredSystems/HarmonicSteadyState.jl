@@ -93,6 +93,12 @@ end
     trace = to_lab_frame(result, a, [0.0, 1.0]; index=2, branch=1)
     @test abs.(trace) ≈ [1.0, 1.0]
     @test trace[2] ≈ trace[1] * cis(-1.3)
+    # the stability of limit cycles takes first-order harmonic equations
+    vdp = DifferentialEquation(d(x, t, 2) - μ * (1 - x^2) * d(x, t) + x ~ 0, x)
+    add_harmonic!(vdp, x, ω_lc)
+    @test_throws ArgumentError get_limit_cycles(
+        get_harmonic_equations(vdp; degree=3), μ => [0.5], (), ω_lc; show_progress=false
+    )
 end
 
 @testset "third-order equation" begin

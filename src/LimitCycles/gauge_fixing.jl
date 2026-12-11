@@ -83,6 +83,17 @@ end
 function limit_cycle_problem(
     eom::HarmonicEquation, swept::OrderedDict, fixed::OrderedDict, ω_lc
 )
+    # the stability of a limit cycle comes from the first-order Jacobian of the slow flow
+    for var in get_variables(eom)
+        order = QuestBase.derivative_order(eom, var)
+        order > 1 && throw(
+            ArgumentError(
+                "The harmonic equations keep the derivative of order $order of $var, but \
+                the stability of limit cycles is only implemented for first-order harmonic \
+                equations: give every variable a harmonic, and use the default `degree`.",
+            ),
+        )
+    end
     swept, fixed = promote_types(swept, fixed)
     gauge_fixed_eom, prob = _cycle_Problem(eom, swept, fixed, ω_lc) # the eom in this problem is gauge-fixed
     jacobian = _gaugefixed_Jacobian(
