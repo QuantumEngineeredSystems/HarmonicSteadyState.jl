@@ -1,33 +1,35 @@
 """
 $(TYPEDEF)
 
-The frame in which [`get_susceptibility`](@ref) and [`get_noise_spectrum`](@ref) evaluate the
-response to a probe at frequency `Ω`, see [`HarmonicFrame`](@ref) and [`LabFrame`](@ref).
+The frame in which [`get_susceptibility`](@ref) and [`get_noise_spectrum`](@ref) evaluate
+the response to a probe at frequency ``\\Omega``, see [`HarmonicFrame`](@ref) and
+[`LabFrame`](@ref).
 """
 abstract type ResponseFrame end
 
 """
 $(TYPEDEF)
 
-The frame of the harmonic equations: a probe at `Ω` is detuned by `Ω` from the harmonic of
-the probed variable. For mean-field equations, this is the frame the equations are written
-in. Only defined for a single harmonic, see [`Harmonic`](@ref).
+The frame of the harmonic equations: a probe at ``\\Omega`` is detuned by ``\\Omega`` from
+the harmonic of the probed variable. For mean-field equations, this is the frame the
+equations are written in. Only defined for a single harmonic, see [`Harmonic`](@ref).
 """
 struct HarmonicFrame <: ResponseFrame end
 
 """
 $(TYPEDEF)
 
-The frame of the natural equations: a probe at `Ω` is detuned by `Ω - ωₖ` from the harmonic
-`ωₖ` of the probed variable closest to it, which carries the response there. A real variable
-`Re[z e^{-iωt}]` has a harmonic at `-ω` too, carried by `z*`, so that its response obeys
-`χ(-Ω) = χ(Ω)*`. A complex variable, such as `⟨a⟩` of mean-field equations, has only `+ω`.
-The harmonic equations hold close to their harmonics only, so the response is accurate only
-for probes detuned from the closest harmonic by much less than the harmonic itself. The
-equations of each harmonic carry the whole response of a linear system, so the responses of
-different harmonics are not added up. Requires the frequency of every harmonic. Mean-field
-equations have it only when their frame frequencies are given, as
-`HarmonicEquation(eqs, parameters; frequencies)`.
+The frame of the natural equations: a probe at ``\\Omega`` is detuned by
+``\\Omega - \\omega_k`` from the harmonic ``\\omega_k`` of the probed variable closest to
+it, which carries the response there. A real variable ``\\mathrm{Re}[z e^{-i\\omega t}]``
+has a harmonic at ``-\\omega`` too, carried by ``z^*``, so that its response obeys
+``\\chi(-\\Omega) = \\chi(\\Omega)^*``. A complex variable, such as ``\\langle a \\rangle``
+of mean-field equations, has only ``+\\omega``. The harmonic equations hold close to their
+harmonics only, so the response is accurate only for probes detuned from the closest
+harmonic by much less than the harmonic itself. The equations of each harmonic carry the
+whole response of a linear system, so the responses of different harmonics are not added up.
+Requires the frequency of every harmonic. Mean-field equations have it only when their frame
+frequencies are given, as `HarmonicEquation(eqs, parameters; frequencies)`.
 """
 struct LabFrame <: ResponseFrame end
 
@@ -50,21 +52,24 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The response `χ(Ω)` of the variable `var` to a weak force at frequency `Ω` on its equation,
-for each steady state in the class `class` on `branch` of `res`. The force is added to the
-right-hand side of the natural equation of `var`, and thereby of its harmonic equations,
-linearised around the steady state as `J₂ δü + J₁ δu̇ + J₀ δu = f`, whose derivatives are
-the ones that decide stability. The response is therefore exact for harmonic equations of any
-order, for Krylov-Bogoliubov equations and for mean-field equations alike, through the
-`forcing` the harmonic equations record. For mean-field equations, `ȧ = … + ξ`, the force is
-the input `ξ` of input-output theory. The response is read out from the harmonics of the
-natural variable in the `ansatz` of the harmonic equations, which for Krylov-Bogoliubov
-equations beyond first order differ from the averaged variables.
+The response ``\\chi(\\Omega)`` of the variable `var` to a probe at frequency ``\\Omega`` on
+its equation, for each steady state in the class `class` on `branch` of `res`. The probe is
+an infinitesimal force ``\\xi`` on the right-hand side of the natural equation of `var`;
+unlike a drive, it leaves the steady state unchanged. The harmonic equations, linearised
+around the steady state, respond to it with the slow-time derivatives that decide stability,
+so the response is exact for harmonic equations of any order, for Krylov-Bogoliubov
+equations and for mean-field equations alike. For mean-field equations,
+``\\dot a = \\dots + \\xi``, the probe is the input ``\\xi`` of input-output theory. The
+response is read out from the harmonics of the natural variable, which for
+Krylov-Bogoliubov equations beyond first order differ from the averaged variables.
 
-Time dependences go as `e^{-iΩt}`. A quadrature pair `(u, v)` of harmonic `ω` describes the
-complex amplitude `z = u + i v` of `Re[z e^{-iωt}]`, and of `⟨a⟩ = aᵣ + i aᵢ` for mean-field
-equations. A probe detuned by `δ` drives it as `χ(δ) = z / ξ_z`, and a zero harmonic `u`
-as `χ(δ) = u / ξ_u`. The detuning `δ` is set by `frame`, see [`ResponseFrame`](@ref).
+Time dependences go as ``e^{-i\\Omega t}``. A quadrature pair ``(u, v)`` of harmonic
+``\\omega`` describes the complex amplitude ``z = u + i v`` of
+``\\mathrm{Re}[z e^{-i\\omega t}]``, and of ``\\langle a \\rangle = a_r + i a_i`` for
+mean-field equations. A probe detuned by ``\\delta`` drives it as
+``\\chi(\\delta) = z / \\xi_z``, and a zero harmonic ``u`` as
+``\\chi(\\delta) = u / \\xi_u``. The detuning ``\\delta`` is set by `frame`, see
+[`ResponseFrame`](@ref).
 
 # Arguments
 - `res`: the [`Result`](@ref HarmonicSteadyState.Result) to evaluate.
@@ -109,9 +114,10 @@ end
 $(TYPEDSIGNATURES)
 
 The power spectral density of the variable `var` when white noise acts on its equation, for
-each steady state in the class `class` on `branch` of `res`. The harmonic that carries `Ω`
-receives the noise at `Ω`, and the steady state converts to `Ω` the noise at every frequency
-that drives a harmonic of `var`: `Ω - ωₖ ± ωₗ` through the harmonic `ωₗ` and its mirror
+each steady state in the class `class` on `branch` of `res`. The harmonic that carries
+``\\Omega`` receives the noise at ``\\Omega``, and the steady state converts to ``\\Omega``
+the noise at every frequency that drives a harmonic of `var`:
+``\\Omega - \\omega_k \\pm \\omega_l`` through the harmonic ``\\omega_l`` and its mirror
 frequency. These come from different frequencies, so they add up incoherently. Noise on the
 complex amplitude of mean-field equations is circular, as the input noise of input-output
 theory.
@@ -142,7 +148,7 @@ end
 $(TYPEDEF)
 
 The linear response of a variable: the harmonics through which it is read out, and the input
-channels through which a force on its equation enters the harmonic equations.
+channels through which a probe on its equation enters the harmonic equations.
 
 # Fields
 $(TYPEDFIELDS)
@@ -150,13 +156,13 @@ $(TYPEDFIELDS)
 struct Response{R,P,T,J}
     """
     The readout of each output harmonic (rows) from the harmonic variables, and from the
-    force along the ansatz term of each harmonic variable that enters the ansatz directly, as
+    probe along the ansatz term of each harmonic variable that enters the ansatz directly, as
     their real and imaginary parts compiled as functions of the steady state.
     """
     readout::R
     """
-    The forcing of the harmonic equations, compiled as a function of the steady state, and
-    the force of each input channel (columns) along the ansatz terms.
+    The `probe` of the harmonic equations, compiled as a function of the steady state, and
+    the probe of each input channel (columns) along the ansatz terms.
     """
     probe::P
     "The input channel of each output harmonic that is driven at its own frequency."
@@ -166,16 +172,16 @@ struct Response{R,P,T,J}
     function of the steady state and the probe frequencies.
     """
     detunings::T
-    "The derivatives `J₀`, `J₁` and `J₂`, compiled as functions of the steady state."
+    "The derivatives `[J₀ J₁ … Jₚ]` side by side, compiled as a function of the steady state."
     derivatives::J
 end
 
 function Response(res::Result, var, frame::ResponseFrame)
     hvs = var_harmonics(res)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
-    # the forcing may depend on the steady state, whose variables compile without brackets
+    # the probe may depend on the steady state, whose variables compile without brackets
     brackets = Dict(hv.symbol => remove_brackets(hv.symbol) for hv in eom.variables)
-    forcing = Num[QuestBase.substitute_all(f, brackets) for f in eom.forcing]
+    coupling = Num[QuestBase.substitute_all(f, brackets) for f in eom.probe]
     inputs = harmonics_of(hvs, natural_variable(hvs, var))
     selected = selected_harmonics(eom, inputs, var)
     frame isa HarmonicFrame &&
@@ -191,7 +197,7 @@ function Response(res::Result, var, frame::ResponseFrame)
     # from `A - iB` at `-ω`, linearised in the harmonic variables
     n = length(hvs)
     x = natural_variable(hvs, var)
-    series, feedthrough = eom.ansatz[x], eom.ansatz_forcing[x]
+    series, feedthrough = eom.ansatz[x], eom.ansatz_probe[x]
     symbols = Num[hv.symbol for hv in hvs]
     real_part = zeros(Num, length(outputs), 2n)
     imaginary_part = zeros(Num, length(outputs), 2n)
@@ -212,8 +218,8 @@ function Response(res::Result, var, frame::ResponseFrame)
     readout = map((real_part, imaginary_part)) do M
         return compiled(res, Num[QuestBase.substitute_all(x, brackets) for x in M])
     end
-    # a pair is forced through its amplitude u + iv from `+ω`, and through u - iv from `-ω`:
-    # along its ansatz terms by `1` and `∓i`, which the forcing maps onto the equations
+    # a pair is probed through its amplitude u + iv from `+ω`, and through u - iv from `-ω`:
+    # along its ansatz terms by `1` and `∓i`, which the probe maps onto the equations
     channels = [(h, s) for h in inputs for s in (length(h) == 2 ? (1, -1) : (0,))]
     weights = zeros(ComplexF64, n, length(channels))
     for (c, (h, s)) in enumerate(channels)
@@ -223,7 +229,7 @@ function Response(res::Result, var, frame::ResponseFrame)
             weights[h[1], c], weights[h[2], c] = 1, -s * im
         end
     end
-    probe = compiled(res, forcing), weights
+    probe = compiled(res, coupling), weights
     direct = [findfirst(==(k), channels) for k in outputs]
 
     detunings = frame_detunings(frame, res, eom, outputs, var)
@@ -265,18 +271,26 @@ index `i` on `branch` of `res`.
 function amplitudes(resp::Response, res::Result, branch, i, Ω_range)
     b = branch isa Integer ? branch : branch[i]
     vals = get_variable_solutions(res; branch=b, index=i)
-    J0, J1, J2 = map(J -> J(vals), resp.derivatives)
-    forcing, weights = resp.probe
-    probe = forcing(vals) * weights
+    J = resp.derivatives(vals)
+    coupling, weights = resp.probe
+    probe = coupling(vals) * weights
     δs, ks = resp.detunings(vals, Ω_range)
     readout = first(resp.readout)(vals) + im * last(resp.readout)(vals)
     n = size(probe, 1)
-    # the response of the harmonic variables, and the force that enters the ansatz directly
+    blocks = [view(J, :, (k * n + 1):((k + 1) * n)) for k in 0:(size(J, 2) ÷ n - 1)]
+    # the response of the harmonic variables, and the probe that enters the ansatz directly
     feedthrough = view(readout, :, (n + 1):(2n)) * weights
     A = zeros(ComplexF64, length(Ω_range), size(probe, 2))
+    M = zeros(ComplexF64, n, n)
+    response = zeros(ComplexF64, size(probe))
     for j in eachindex(δs)
         δ = δs[j]
-        response = (-δ^2 * J2 - im * δ * J1 + J0) \ probe
+        # a perturbation `e^{-iδT}` turns the `k`-th slow-time derivative into `(-iδ)ᵏ`
+        M .= blocks[1]
+        for k in 2:length(blocks)
+            M .+= (-im * δ)^(k - 1) .* blocks[k]
+        end
+        ldiv!(response, lu!(M), probe)
         A[j, :] =
             transpose(response) * view(readout, ks[j], 1:n) + view(feedthrough, ks[j], :)
     end
@@ -305,11 +319,10 @@ function var_harmonics(res::Result)
     any(hv -> hv.kind == LimitCycleFrequency, eom.variables) &&
         error("The linear response of a limit cycle is not implemented.")
     n = length(eom.variables)
-    size(eom.forcing, 2) == n && all(M -> size(M, 2) == n, values(eom.ansatz_forcing)) ||
-        error(
-            "The harmonic equations do not record how a force on the natural equations enters \
+    size(eom.probe, 2) == n && all(M -> size(M, 2) == n, values(eom.ansatz_probe)) || error(
+        "The harmonic equations do not record how a probe on the natural equations enters \
         them. Derive them with `get_harmonic_equations` or `get_krylov_equations`.",
-        )
+    )
     return eom.variables
 end
 
@@ -366,8 +379,9 @@ function partner_of(a::HarmonicVariable, b::HarmonicVariable)
 end
 
 """
-The signs of the frequencies at which the harmonic `h` is read out in `frame`: `+ω`, and
-`-ω` for a harmonic of a real variable in the lab frame, or `0` for a zero harmonic.
+The signs of the frequencies at which the harmonic `h` is read out in `frame`: ``+\\omega``,
+and ``-\\omega`` for a harmonic of a real variable in the lab frame, or `0` for a zero
+harmonic.
 """
 function output_signs(::HarmonicFrame, hvs, h)
     return length(h) == 1 ? (0,) : (1,)
@@ -405,15 +419,16 @@ end
 """
 $(TYPEDSIGNATURES)
 
-The derivatives `J₀`, `J₁` and `J₂` of the harmonic equations of `res` by the harmonic
-variables and their first and second slow-time derivatives, compiled as functions of
-`[variables..., swept parameters...]`. `J₂` vanishes unless the equations keep the second
-slow-time derivatives.
+The derivatives ``[J_0 \\; J_1 \\; \\cdots \\; J_p]`` of the harmonic equations of `res` by the
+harmonic variables and their slow-time derivatives up to the highest order ``p`` they keep,
+at least one, side by side and compiled as a function of
+`[variables..., swept parameters...]`.
 """
 function derivative_matrices(res::Result)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
-    return ntuple(
-        order -> compiled(res, HarmonicSteadyState._get_J_matrix(eom; order=order - 1)), 3
+    p = max(HarmonicSteadyState.slow_order(eom), 1)
+    return compiled(
+        res, reduce(hcat, [HarmonicSteadyState._get_J_matrix(eom; order) for order in 0:p])
     )
 end
 
@@ -422,4 +437,11 @@ function compiled(res::Result, M::Matrix{Num})
     return HarmonicSteadyState.compile_matrix(
         M, HarmonicSteadyState._free_symbols(res); rules=res.fixed_parameters
     )
+end
+
+# a complex variable `a(t)::Complex` responds as its natural variable `a(t)`
+for f in (:get_susceptibility, :get_noise_spectrum)
+    @eval function $f(res::Result, a::Complex{Num}, branch, frame::ResponseFrame; kwargs...)
+        return $f(res, QuestBase.natural_variable(a), branch, frame; kwargs...)
+    end
 end

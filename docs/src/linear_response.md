@@ -9,18 +9,17 @@ QuantumCumulants.jl mean-field equations.
 
 Three functions cover it:
 
-- [`get_susceptibility`](@ref) gives the complex response ``\chi(\Omega)`` of a variable to a force on its own equation.
+- [`get_susceptibility`](@ref) gives the complex response ``\chi(\Omega)`` of a variable to a probe on its own equation.
 - [`get_noise_spectrum`](@ref) gives the power spectral density of a variable driven by white noise.
 - [`plot_linear_response`](@ref) plots the noise spectrum over a one dimensional sweep.
 
 ## Conventions
 
-A force is added to the right-hand side of the natural equation of a variable, and enters
-its harmonic equations as the force ``\mathbf{f}`` on
-``J_2 \delta\ddot{\mathbf{u}} + J_1 \delta\dot{\mathbf{u}} + J_0 \delta\mathbf{u} = \mathbf{f}``,
-the equations linearised around the steady state. How it enters is recorded by the harmonic
-equations as their `forcing`. For harmonic balance equations it is the force projected onto
-each harmonic. Krylov-Bogoliubov equations divide it by the mass and rotate it, and
+A probe is an infinitesimal force ``\xi`` added to the right-hand side of the natural
+equation of a variable. Unlike a drive, it leaves the steady state unchanged. It enters the
+harmonic equations linearised around the steady state,
+``\sum_k J_k \, d^k \delta\mathbf{u} / dT^k``. For harmonic balance equations it is the probe
+projected onto each harmonic. Krylov-Bogoliubov equations divide it by the mass and rotate it, and
 rearranging the equations mixes it between them. For mean-field equations, an average
 ``\langle O \rangle`` is probed by the perturbation of the Hamiltonian that couples to it,
 ``i(\xi O^\dagger - \xi^* O)`` if it is complex and ``-f O`` if it is real. For a mode
@@ -28,9 +27,10 @@ rearranging the equations mixes it between them. For mean-field equations, an av
 drives the higher moments of ``a``, such as ``\langle a^\dagger a \rangle``. Time dependences
 go as ``e^{-i\Omega t}``. A pair of quadratures ``(u, v)`` of a harmonic ``\omega`` describes
 the complex amplitude ``z = u + i v`` of the real variable
-``\mathrm{Re}[z\, e^{-i\omega t}]``. For mean-field equations,
-``\langle a \rangle = a_r + i a_i`` is the complex amplitude of the complex variable
-``\langle a \rangle e^{-i\omega t}``, in the frame ``\omega`` of ``a``.
+``\mathrm{Re}[z\, e^{-i\omega t}]``, and of the complex variable ``z\, e^{-i\omega t}``,
+passed as itself, `get_susceptibility(result, a, …)`. For mean-field equations,
+``\langle a \rangle = a_r + i a_i`` is that of ``\langle a \rangle e^{-i\omega t}``, in the
+frame ``\omega`` of ``a``.
 
 The variable is a natural variable, such as `x`, with all its harmonics, or one harmonic of
 it, [`Harmonic`](@ref)`(x, 3ω)`. For mean-field equations, it is the operator whose average
@@ -159,13 +159,13 @@ natural ones. The noise spectrum includes every frequency the steady state conve
 ``3\omega`` also holds the noise close to ``\omega``, converted by ``2\omega``. These
 frequencies differ, so their contributions add up incoherently.
 
-The response is read out from the harmonics of the natural variable, as the harmonic
-equations record them in their `ansatz`. Krylov-Bogoliubov equations beyond first order are
+The response is read out from the harmonics of the natural variable. Krylov-Bogoliubov
+equations beyond first order are
 in averaged variables, from which the natural variable follows by the near-identity
 transformation of the averaging, as in `to_lab_frame`.
 
 A problem built from explicitly entered equations does not retain the harmonic variables, so
-its response is undefined, as is that of harmonic equations that do not record their `forcing`. The linear response of a limit cycle is not implemented.
+its response is undefined. The linear response of a limit cycle is not implemented.
 
 ## API
 

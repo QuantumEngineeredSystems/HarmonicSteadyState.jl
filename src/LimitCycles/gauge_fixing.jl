@@ -1,5 +1,5 @@
 function add_pairs!(eom::DifferentialEquation, ω_lc::Num)
-    for var in get_variables(eom), ω in eom.harmonics[var]
+    for (var, harmonics) in eom.harmonics, ω in collect(harmonics)
         QuestBase.add_harmonic!(eom, var, ω + ω_lc)
         QuestBase.add_harmonic!(eom, var, ω - ω_lc)
     end
@@ -74,12 +74,25 @@ end
 
 function _choose_fixed(eom, ω_lc)
     vars = get_cycle_variables(eom, ω_lc)
-    return first(vars) # This is arbitrary; better would be to substitute with values
+    # any variable fixes the phase; fixing a cosine quadrature or real part to zero leaves the
+    # ansatz `v sin(ωt)` or `i v e^{-iωt}`
+    i = findfirst(hv -> hv.kind in (CosineQuadrature, RealPart), vars)
+    return isnothing(i) ? first(vars) : vars[i]
 end
 
 function limit_cycle_problem(
     eom::HarmonicEquation, swept::OrderedDict, fixed::OrderedDict, ω_lc
 )
+    # the stability of a limit cycle comes from the first-order Jacobian of the slow flow
+    for (var, order) in QuestBase.derivative_orders(eom)
+        order > 1 && throw(
+            ArgumentError(
+                "The harmonic equations keep the derivative of order $order of $var, but \
+                the stability of limit cycles is only implemented for first-order harmonic \
+                equations: give every variable a harmonic, and use the default `degree`.",
+            ),
+        )
+    end
     swept, fixed = promote_types(swept, fixed)
     gauge_fixed_eom, prob = _cycle_Problem(eom, swept, fixed, ω_lc) # the eom in this problem is gauge-fixed
     jacobian = _gaugefixed_Jacobian(
@@ -156,6 +169,11 @@ function _fix_gauge!(eom::HarmonicEquation, ω_lc::Num, fixed_var::HarmonicVaria
     new_symbol = declare_variable(string(ω_lc), first(get_independent_variables(eom)))
     rules = Dict(ω_lc => new_symbol, fixed_var.symbol => Num(0))
     eom.equations = expand_derivatives.(substitute_all(eom.equations, rules))
+    # the ansatz rotates at the limit cycle frequency the solution gives
+    eom.ansatz = Dict(
+        x => FourierComponent[substitute_all(c, rules) for c in series] for
+        (x, series) in eom.ansatz
+    )
     eom.parameters = setdiff(eom.parameters, [ω_lc]) # ω_lc is now NOT a parameter anymore
 
     fixed_var.kind = LimitCycleFrequency

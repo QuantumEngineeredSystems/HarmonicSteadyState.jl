@@ -44,11 +44,11 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Visualize the eigenvalues of the
-[`stability_spectrum`](@ref HarmonicSteadyState.stability_spectrum) in the rotating frame for
-`branch` identifier in the [`Result`](@ref HarmonicSteadyState.Result) `res`. These are the
-eigenvalues of the slow-flow Jacobian, or of the quadratic eigenvalue problem if the harmonic
-equations keep the second slow-time derivatives.
+Visualize the eigenvalues of [`eigenmodes`](@ref HarmonicSteadyState.eigenmodes) in the
+rotating frame for `branch` identifier in the [`Result`](@ref HarmonicSteadyState.Result)
+`res`. These are the
+eigenvalues of the slow-flow Jacobian, or of the polynomial eigenvalue problem if the harmonic
+equations keep higher slow-time derivatives.
 
 # Keyword arguments
 - `class`: Array of solution classes to include (default: ["physical"])
@@ -97,7 +97,7 @@ function HarmonicSteadyState.plot_eigenvalues(
         push!(points, (index, decomposition.values, weight))
     end
 
-    # a second-order spectrum holds up to two eigenvalues per natural variable
+    # a polynomial spectrum holds one eigenvalue per Floquet exponent, more than variables
     count = maximum(p -> length(p[2]), points; init=length(get_variables(res)))
     eigenvalues = fill(ComplexF64(NaN), count, length(varied))
     weights = fill(NaN, count, length(varied))

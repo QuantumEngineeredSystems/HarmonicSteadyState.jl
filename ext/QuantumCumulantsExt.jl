@@ -2,7 +2,8 @@ module QuantumCumulantsExt
 
 using QuantumCumulants: QuantumCumulants, average, meanfield, MeanfieldEquations
 using QuantumCumulants.SecondQuantizedAlgebra: QField, QAdd
-using Symbolics: Symbolics, parse_expr_to_symbolic, Num, expand
+using Symbolics: Symbolics, Num, expand, @variables
+using SymbolicUtils: SymbolicUtils
 using HarmonicSteadyState: HarmonicSteadyState, Result, ResponseFrame
 using QuestBase: QuestBase
 using OrderedCollections: OrderedDict
@@ -21,53 +22,61 @@ function find_conjugate_pairs(ops)
     return pairs
 end
 
-function replace_to_reals(eqs::Vector{String}, ops_av::Vector{String}, conjugate_pairs)
-    f(i) = isodd(i) ? "+" : "-" # ⟨a⟩ = aᵣ + i aᵢ
-    replacements = Pair{String,String}[]
-    variables = String[]
+"""
+The mean-field `equations` of the averages `ops_av` as a `DifferentialEquation` in `iv`: a
+complex variable for a complex average such as ``\\langle a \\rangle``, a real one for a
+real average such as ``\\langle a^\\dagger a \\rangle``. Also returns the variable, operator
+index, name and realness of each average.
+"""
+function mean_field_equation(equations, ops_av, conjugate_pairs, iv)
+    variables = Union{Num,Complex{Num}}[]
     averages = Tuple{Int,String,Bool}[] # operator, name and realness of each average
-    # prefactor = "√(2/(ħ))" # should contain frequency when we have multiple kinds of bosons
-
-    foreach(conjugate_pairs) do pair
-        is_real = isequal(pair...)
-        op_pair = ops_av[pair[1]]
-        op_name = replace(
-            op_pair, "⟨" => "", "⟩" => "", "*" => "", "′" => "⁺", "'" => "⁺", " " => ""
+    values = Dict{Any,Union{Num,Complex{Num}}}()
+    for (i, j) in conjugate_pairs
+        name = replace(
+            string(ops_av[i]),
+            "⟨" => "",
+            "⟩" => "",
+            "*" => "",
+            "′" => "⁺",
+            "'" => "⁺",
+            " " => "",
         )
-        op_r = op_name * "ᵣ"
-        op_i = op_name * "ᵢ"
-
-        push!(variables, op_r)
-        is_real || push!(variables, op_i)
-        push!(averages, (pair[1], op_name, is_real))
-        conj_replace = map(eachindex(pair)) do i
-            op = ops_av[pair[i]] # ∨ f(i) contains "+" or "-"
-            return op => if is_real
-                "(" * op_r * ")"
-            else
-                "(" * op_r * " $(f(i)) im*" * op_i * ")"
-            end
-        end
-        if isequal(pair...)
-            push!(replacements, conj_replace[1])
+        push!(averages, (i, name, i == j))
+        if i == j
+            x = QuestBase.declare_variable(name * "ᵣ", Num(iv))
+            values[Symbolics.unwrap(ops_av[i])] = x
+            push!(variables, x)
         else
-            push!(replacements, conj_replace...)
+            z = only(@variables $(Symbol(name))(iv)::Complex)
+            values[Symbolics.unwrap(ops_av[i])] = z
+            values[Symbolics.unwrap(ops_av[j])] = conj(z)
+            push!(variables, z)
         end
     end
-
-    return variables, averages, replace.(eqs, replacements...)
+    eqs = [
+        QuestBase.d(x, Num(iv)) ~ complex_value(eq, values) for
+        (x, eq) in zip(variables, equations)
+    ]
+    return QuestBase.DifferentialEquation(eqs, variables), averages
 end
 
-function convert_to_symbolics(equations, ops_av, conjugate_pairs)
-    eqs_str = string.(equations)
-    ops_str = string.(ops_av)
-
-    vars, averages, eqs_re = replace_to_reals(eqs_str, ops_str, conjugate_pairs)
-    eqs_expr = Meta.parse.(eqs_re)
-    vars_expr = Meta.parse.(vars)
-    eqs_symbolic = [parse_expr_to_symbolic(eq, @__MODULE__) for eq in eqs_expr]
-    vars_symbolic = [parse_expr_to_symbolic(v, @__MODULE__) for v in vars_expr]
-    return vars_symbolic, averages, eqs_symbolic
+"""
+The expression `expr`, which may hold `im` within a real expression tree, evaluated with
+complex `values` for its averages, as a `Num` or `Complex{Num}` whose real and imaginary
+parts are real expressions.
+"""
+function complex_value(expr, values)
+    x = Symbolics.unwrap(expr)
+    haskey(values, x) && return values[x]
+    # numbers stay numbers, such as the integer exponent of a power
+    constant = SymbolicUtils.unwrap_const(x)
+    constant isa Number && return constant
+    # the mean-field equations write the imaginary unit as a symbol `im`
+    SymbolicUtils.issym(x) && nameof(x) == :im && return im
+    SymbolicUtils.iscall(x) || return Num(x)
+    arguments = [complex_value(a, values) for a in SymbolicUtils.arguments(x)]
+    return SymbolicUtils.operation(x)(arguments...)
 end
 
 function compute_real_equations(eqs::MeanfieldEquations)
@@ -81,29 +90,15 @@ function compute_real_equations(eqs::MeanfieldEquations)
         isnothing(k) && error("The mean-field equations have no equation for $(ops[i]).")
         return eqs.equations[k].rhs
     end
-    vars, averages, eqs_complex = convert_to_symbolics(equations, ops_av, conjugate_pairs)
-
+    diff_eq, averages = mean_field_equation(equations, ops_av, conjugate_pairs, eqs.iv)
     # the real part of each equation, then the imaginary part unless the average is real
-    eqs_real = Num[]
-    for ((_, name, is_real), eq) in zip(averages, expand.(eqs_complex))
-        push!(eqs_real, real(eq))
-        if is_real
-            iszero(imag(eq)) || error("The equation of the real average $name is complex.")
-        else
-            push!(eqs_real, imag(eq))
-        end
-    end
-    return eqs_real, Num.(vars), ops, averages
+    vars = collect(keys(diff_eq.equations))
+    eqs_real = Num[expand(diff_eq.equations[x].rhs) for x in vars]
+    return eqs_real, vars, ops, averages
 end
 
-function add_iv(eqs, vars, iv)
-    var_new = map(vars) do var
-        return QuestBase.declare_variable(string(var), iv)
-    end
-    subs = Dict(zip(vars, var_new))
-    eqs_new = QuestBase.substitute_all(eqs, subs)
-    return eqs_new, var_new
-end
+# the mean-field equations are of first order
+HarmonicSteadyState.natural_order(::MeanfieldEquations, x::Num) = 1
 
 function HarmonicSteadyState.HomotopyContinuationProblem(
     MFeqs::MeanfieldEquations, parameters, swept, fixed; frequencies=Dict()
@@ -120,29 +115,37 @@ end
     HarmonicEquation(eqs::MeanfieldEquations, parameters; frequencies=Dict())
 
 The mean-field equations `eqs` as harmonic equations in the real and imaginary parts of the
-averages, `⟨a⟩ = aᵣ + i aᵢ`, with `d(aᵣ) ~ …` as in the harmonic equations of a
-`DifferentialEquation`. A complex average is a `RealPart` and `ImaginaryPart` pair, and a
-real average, such as `⟨a⁺a⟩`, a zero harmonic. The averages are written in the frame of
-`eqs`, whose frequency is unknown unless given by `frequencies`, a dictionary from operators
-to the frequency of their frame, e.g. `Dict(a => ω_d)` for a mode `a` driven at `ω_d`. Each
-average rotates at the sum of the frequencies of its operators, with a minus sign for
-adjoints, which may vanish, as for `⟨a⁺b⟩` of two modes in the same frame. A complex average
-whose frequencies are not all given has an unknown frame, so its response has no lab frame.
+averages, ``\\langle a \\rangle = a_r + i a_i``, with `d(aᵣ) ~ …` as in the harmonic
+equations of a `DifferentialEquation`. A complex average is a `RealPart` and `ImaginaryPart`
+pair, and a real average, such as ``\\langle a^\\dagger a \\rangle``, a zero harmonic. The
+averages are written in the frame of `eqs`, whose frequency is unknown unless given by
+`frequencies`, a dictionary from operators to the frequency of their frame, e.g.
+`Dict(a => ω_d)` for a mode `a` driven at `ω_d`. Each average rotates at the sum of the
+frequencies of its operators, with a minus sign for adjoints, which may vanish, as for
+``\\langle a^\\dagger b \\rangle`` of two modes in the same frame. A complex average whose
+frequencies are not all given has an unknown frame, so its response has no lab frame.
 
-Each average `⟨O⟩` is probed by the perturbation of the Hamiltonian that couples to it,
-`i(ξ O⁺ - ξ* O)` if it is complex and `-f O` if it is real. For a mode `c`, this is the input
-of input-output theory, `ċ = … + ξ`, which also drives the higher moments of `c`.
+Each average ``\\langle O \\rangle`` is probed by the perturbation of the Hamiltonian that
+couples to it, ``i(\\xi O^\\dagger - \\xi^* O)`` if it is complex and ``-f O`` if it is
+real. For a mode ``c``, this is the input of input-output theory,
+``\\dot c = \\dots + \\xi``, which also drives the higher moments of ``c``.
 """
 function QuestBase.HarmonicEquation(
     MFeqs::MeanfieldEquations, parameters; frequencies=Dict()
 )
-    eqs_real, raw_vars, ops, averages = compute_real_equations(MFeqs)
-    equations_lhs, vars = eqs_real, raw_vars
+    eqs_real, vars, ops, averages = compute_real_equations(MFeqs)
     check_frequencies(frequencies, ops, parameters)
-    @assert length(equations_lhs) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
-    equations_lhs, vars = add_iv(equations_lhs, vars, MFeqs.iv)
+    for p in parameters
+        p isa Complex{Num} && throw(
+            ArgumentError(
+                "The parameter $p is complex, but harmonic equations take real parameters: \
+                write it with real ones, such as `ηᵣ + im * ηᵢ`.",
+            ),
+        )
+    end
+    @assert length(eqs_real) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
 
-    eqs_jac, vars_jac = QuestBase.remove_brackets(equations_lhs, vars)
+    eqs_jac, vars_jac = QuestBase.remove_brackets(eqs_real, vars)
     jac = HarmonicSteadyState.get_Jacobian(eqs_jac, vars_jac)
 
     # the variables come in the order of the averages, the real part before the imaginary
@@ -170,30 +173,31 @@ function QuestBase.HarmonicEquation(
 
     equations_lhs = map(enumerate(vars)) do (idx, var)
         dvar = QuestBase.d(var, MFeqs.iv)
-        return dvar ~ equations_lhs[idx] # derivatives on the left, as in HarmonicBalance
+        return dvar ~ eqs_real[idx] # derivatives on the left, as in HarmonicBalance
     end
 
-    forcing = input_forcing(MFeqs, averages, ops, eqs_real, raw_vars, Num.(parameters))
-    forcing = Num.(first(add_iv(forcing, raw_vars, MFeqs.iv)))
+    probe = input_probe(MFeqs, averages, ops, eqs_real, vars, Num.(parameters))
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
     # the probe of an average enters its equations, not the ansatz
     ansatz = QuestBase.harmonic_ansatz(hvars)
-    ansatz_forcing = QuestBase.unforced_ansatz(ansatz, length(hvars))
+    ansatz_probe = QuestBase.unprobed_ansatz(ansatz, length(hvars))
     return QuestBase.HarmonicEquation(
-        equations_lhs, hvars, Num.(parameters), jac, forcing, ansatz, ansatz_forcing, MFeqs
+        equations_lhs, hvars, Num.(parameters), jac, probe, ansatz, ansatz_probe, MFeqs
     )
 end
 
 """
-The forcing of the real mean-field equations `eqs_real` of `MFeqs` in the variables `vars`,
-with `averages` and `ops` as returned by [`compute_real_equations`](@ref). Each average `⟨O⟩`
-is probed by the perturbation of the Hamiltonian that couples to it: `i(ξ O⁺ - ξ* O)` for a
-complex average, which drives it as `d⟨O⟩/dt = … + ξ⟨[O, O⁺]⟩`, and `-f O` for a real one.
-For a mode `c` the former is the input of input-output theory, `ċ = … + ξ`. The perturbation
-drives the other averages too, such as the higher moments `d⟨c c⟩/dt = … + 2ξ⟨c⟩`.
+The `probe` of the real mean-field equations `eqs_real` of `MFeqs` in the variables `vars`,
+with `averages` and `ops` as returned by [`compute_real_equations`](@ref). Each average
+``\\langle O \\rangle`` is probed by the perturbation of the Hamiltonian that couples to it:
+``i(\\xi O^\\dagger - \\xi^* O)`` for a complex average, which drives it as
+``d\\langle O \\rangle/dt = \\dots + \\xi \\langle [O, O^\\dagger] \\rangle``, and ``-f O``
+for a real one. For a mode ``c`` the former is the input of input-output theory,
+``\\dot c = \\dots + \\xi``. The perturbation drives the other averages too, such as the
+higher moments ``d\\langle c c \\rangle/dt = \\dots + 2\\xi \\langle c \\rangle``.
 """
-function input_forcing(MFeqs, averages, ops, eqs_real, vars, parameters)
+function input_probe(MFeqs, averages, ops, eqs_real, vars, parameters)
     H = MFeqs.hamiltonian
     # the probes of the averages, in the order of their variables
     probes = Num[]
@@ -230,14 +234,14 @@ function input_forcing(MFeqs, averages, ops, eqs_real, vars, parameters)
         from the given ones, so the probe cannot be added to them. Please report an issue \
         with a minimal working example.",
     )
-    forcing = Num[Symbolics.derivative(eq, p) for eq in probed_real, p in probes]
-    outside = filter(Symbolics.get_variables(forcing)) do v
+    coupling = Num[Symbolics.derivative(eq, p) for eq in probed_real, p in probes]
+    outside = filter(Symbolics.get_variables(coupling)) do v
         return !any(x -> isequal(x, v), [vars; parameters])
     end
     isempty(outside) ||
         error("The probe of an average drives averages outside the mean-field equations: \
         $(join(outside, ", ")). Complete the equations with them.")
-    return forcing
+    return coupling
 end
 
 """
@@ -328,10 +332,11 @@ end
 """
     to_lab_frame(res::Result, op, times; index::Int, branch::Int)
 
-The average of the operator `op` at `times` in the lab frame, `⟨op⟩(t) = (aᵣ + i aᵢ) e^{-iωt}`,
-for the steady state at `index` on `branch` of `res`, with `ω` the frequency of its frame. A
-real average, such as `⟨a⁺a⟩`, is constant. Requires the frame frequencies, given as
-`HarmonicEquation(eqs, parameters; frequencies)`.
+The average of the operator `op` at `times` in the lab frame,
+``\\langle \\mathrm{op} \\rangle(t) = (a_r + i a_i) e^{-i\\omega t}``, for the steady state
+at `index` on `branch` of `res`, with ``\\omega`` the frequency of its frame. A real
+average, such as ``\\langle a^\\dagger a \\rangle``, is constant. Requires the frame
+frequencies, given as `HarmonicEquation(eqs, parameters; frequencies)`.
 """
 function HarmonicSteadyState.to_lab_frame(
     res::Result, op::QField, times; index::Int, branch::Int

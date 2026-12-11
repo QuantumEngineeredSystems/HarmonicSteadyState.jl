@@ -2,6 +2,7 @@ module HarmonicSteadyState
 
 using QuestBase:
     QuestBase,
+    DifferentialEquation,
     HarmonicEquation,
     var_name,
     declare_variables,
@@ -13,6 +14,8 @@ using QuestBase:
     CosineQuadrature,
     SineQuadrature,
     ZeroHarmonic,
+    RealPart,
+    imaginary_partner,
     LimitCycleFrequency,
     source,
     source_type
@@ -92,8 +95,8 @@ export phase_diagram
 export get_cycle_variables, get_limit_cycles, add_pairs!
 
 # LinearResponse
-export eigenvalues, eigenvectors
-public stability_spectrum, FirstOrderSpectrum, SecondOrderSpectrum
+export eigenvalues, eigenmodes
+public stability_spectrum, FirstOrderSpectrum, PolynomialSpectrum
 export HarmonicFrame, LabFrame, Harmonic
 public ResponseFrame
 export get_susceptibility, get_noise_spectrum

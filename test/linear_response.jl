@@ -61,11 +61,11 @@ end
         show_progress=false,
     )
     @test_throws ErrorException get_susceptibility(explicit, u, 1, frame; Ω_range)
-    # nor do harmonic equations that do not record their forcing
-    unforced = copy(harmonic_eq)
-    unforced.forcing = zeros(Num, length(unforced.equations), 0)
-    unforced_result = get_steady_states(unforced, varied, fixed; show_progress=false)
-    @test_throws ErrorException get_susceptibility(unforced_result, x, 1, frame; Ω_range)
+    # nor do harmonic equations that do not record their probe
+    unprobed = copy(harmonic_eq)
+    unprobed.probe = zeros(Num, length(unprobed.equations), 0)
+    unprobed_result = get_steady_states(unprobed, varied, fixed; show_progress=false)
+    @test_throws ErrorException get_susceptibility(unprobed_result, x, 1, frame; Ω_range)
 end
 
 @testset "exact response of a linear oscillator" begin
@@ -183,12 +183,14 @@ end
         @test χ[near, i] ≈ χ1[near, i]
         @test χ[.!near, i] ≈ χ3[.!near, i]
     end
-    ω3 = result.swept_parameters[ω][3]
+    # branch order varies between runs, so compare at a stable point of branch 1
+    i = findfirst(get_class(result, 1, "stable"))
+    ω3 = result.swept_parameters[ω][i]
     χ3_rot = get_susceptibility(result, Harmonic(x, 3ω), 1, HarmonicFrame(); Ω_range)
     χ3_lab = get_susceptibility(
         result, Harmonic(x, 3ω), 1, LabFrame(); Ω_range=Ω_range .+ 3ω3
     )
-    @test χ3_rot[:, 3] ≈ χ3_lab[:, 3]
+    @test χ3_rot[:, i] ≈ χ3_lab[:, i]
 end
 
 @testset "plot" begin
@@ -211,7 +213,7 @@ end
     @test size(get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)) ==
         (length(Ω_range), 10)
 
-    # at second order, the forcing depends on the steady state
+    # at second order, the probe depends on the steady state
     second = get_steady_states(
         get_krylov_equations(diff_eq; order=2), varied, fixed; show_progress=false
     )
@@ -220,9 +222,9 @@ end
     )
 end
 
-@testset "forcing of transformed equations" begin
+@testset "probe of transformed equations" begin
     # Krylov-Bogoliubov and rearranged equations are no projections of the natural equation;
-    # their forcing makes a slow flow exact at the drive for a linear oscillator, with a mass
+    # their probe makes a slow flow exact at the drive for a linear oscillator, with a mass
     @variables ω, ω0, F, γ, m, t, x(t)
     diff_eq = DifferentialEquation(
         m * d(x, t, 2) + ω0^2 * x + γ * d(x, t) ~ F * cos(ω * t), x

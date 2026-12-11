@@ -3,6 +3,7 @@ module LinearResponse
 using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF, TYPEDFIELDS
 
 using Symbolics: Symbolics, Num
+using LinearAlgebra: Eigen, ldiv!, lu!
 
 using HarmonicSteadyState:
     HarmonicSteadyState,
@@ -28,7 +29,7 @@ include("response.jl")
 include("susceptibility.jl")
 
 export eigenvalues,
-    eigenvectors,
+    eigenmodes,
     ResponseFrame,
     HarmonicFrame,
     LabFrame,

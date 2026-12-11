@@ -140,10 +140,10 @@ end
     eqs = complete(meanfield([c, c' * c, c * c], H, [c]; rates=[κ], order=2))
     harmonic_eq = HarmonicEquation(eqs, [K, κ, Δ, F])
     drive = Symbolics.derivative.([eq.rhs for eq in harmonic_eq.equations], F)
-    @test isequal(Symbolics.expand.(drive .+ harmonic_eq.forcing[:, 2]), zeros(Num, 5))
+    @test isequal(Symbolics.expand.(drive .+ harmonic_eq.probe[:, 2]), zeros(Num, 5))
     # ⟨c⁺c⟩ is probed by its conjugate perturbation -f c⁺c, a shift of the detuning
     detuning = Symbolics.derivative.([eq.rhs for eq in harmonic_eq.equations], Δ)
-    @test isequal(Symbolics.expand.(detuning .- harmonic_eq.forcing[:, 3]), zeros(Num, 5))
+    @test isequal(Symbolics.expand.(detuning .- harmonic_eq.probe[:, 3]), zeros(Num, 5))
 
     # the transition σ of a two-level atom is probed by a coherent drive of it, Ω(σ + σ⁺)
     atom = NLevelSpace(:atom, (:g, :e))
@@ -153,5 +153,5 @@ end
     eqs = complete(meanfield([σ(:g, :e), σ(:e, :e)], H, [σ(:g, :e)]; rates=[Γ], order=1))
     harmonic_eq = HarmonicEquation(eqs, [δ, Ω, Γ])
     drive = Symbolics.derivative.([eq.rhs for eq in harmonic_eq.equations], Ω)
-    @test isequal(Symbolics.expand.(drive .+ harmonic_eq.forcing[:, 2]), zeros(Num, 3))
+    @test isequal(Symbolics.expand.(drive .+ harmonic_eq.probe[:, 2]), zeros(Num, 3))
 end

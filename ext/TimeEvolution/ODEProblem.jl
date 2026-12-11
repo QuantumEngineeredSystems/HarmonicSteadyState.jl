@@ -13,12 +13,15 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Creates an ODEProblem object used by OrdinaryDiffEqTsit5.jl from the equations in `eom` to simulate time-evolution within `timespan`.
-`fixed_parameters` must be a dictionary mapping parameters+variables to numbers (possible to use a solution index, e.g. solutions[x][y] for branch y of solution x).
-The right-hand side is compiled once; each evaluation only computes numerical sweep values.
-If `u0` is specified, it is used as an initial condition; otherwise state values are read in
-harmonic-variable order from `fixed_parameters`. Both harmonic symbols and the bracket-free
-symbols returned by `get_single_solution` are accepted.
+Creates an ODEProblem object used by OrdinaryDiffEqTsit5.jl from the equations in `eom` to
+simulate time-evolution within `timespan`. `fixed_parameters` must be a dictionary mapping
+parameters+variables to numbers (possible to use a solution index, e.g. solutions[x][y] for
+branch y of solution x). The right-hand side is compiled once; each evaluation only computes
+numerical sweep values. If `u0` is specified, it is used as an initial condition; otherwise
+state values are read in harmonic-variable order from `fixed_parameters`. Both harmonic
+symbols and the bracket-free symbols returned by `get_single_solution` are accepted. The
+derivatives that the harmonic equations keep below the order of a variable are states after
+the variables, and start at zero unless `u0` gives them.
 """
 function OrdinaryDiffEqTsit5.ODEProblem(
     eom::HarmonicEquation,
@@ -39,12 +42,26 @@ function OrdinaryDiffEqTsit5.ODEProblem(
     for variable in vcat(vars, declare_variables(eom))
         delete!(fixed, variable)
     end
-    rhs = real.(substitute_all(Num.(getfield.(eom.equations, :lhs)), fixed))
+    time = only(get_independent_variables(eom))
+    # the derivatives below the order of each variable are states of their own
+    orders = [max(n, 1) for n in values(QuestBase.derivative_orders(eom))]
+    lower = [
+        (i, k, Symbolics.variable(Symbol(var_name(vars[i]), "ˍT", k))) for
+        i in eachindex(vars) for k in 1:(orders[i] - 1)
+    ]
+    states = vcat(vars, last.(lower))
+    derivatives = Dict{Num,Num}(d(vars[i], time, k) => s for (i, k, s) in lower)
+    highest = substitute_all(Num.(getfield.(eom.equations, :lhs)), derivatives)
+    # the `k`-th derivative of `u` changes at the rate of the next, the highest by its equation
+    rate(i, k) = k + 1 == orders[i] ? highest[i] : derivatives[d(vars[i], time, k + 1)]
+    rates = vcat(
+        Num[rate(i, 0) for i in eachindex(vars)], Num[rate(i, k) for (i, k, _) in lower]
+    )
+    rhs = real.(substitute_all(rates, fixed))
     parameters = collect(keys(sweep))
     functions = Tuple(sweep[parameter] for parameter in parameters)
-    time = only(get_independent_variables(eom))
     _, compiled! = Symbolics.build_function(
-        rhs, vars, parameters, time; expression=Val(false)
+        rhs, states, parameters, time; expression=Val(false)
     )
 
     function f!(du, u, p, T)
@@ -56,8 +73,17 @@ function OrdinaryDiffEqTsit5.ODEProblem(
     end
 
     initial = if isempty(u0)
-        real.(initial_values(eom, fixed_parameters)) * (1 - perturb_initial)
+        vcat(
+            real.(initial_values(eom, fixed_parameters)) * (1 - perturb_initial),
+            zeros(length(lower)),
+        )
     else
+        length(u0) == length(states) || throw(
+            ArgumentError(
+                "`u0` has $(length(u0)) values, but the state $(join(states, ", ")) has \
+                $(length(states)).",
+            ),
+        )
         u0
     end
 

@@ -3,6 +3,9 @@ module LimitCycles
 using QuestBase:
     QuestBase,
     LimitCycleFrequency,
+    CosineQuadrature,
+    RealPart,
+    FourierComponent,
     get_all_terms,
     substitute_all,
     DifferentialEquation,
@@ -14,7 +17,7 @@ using QuestBase:
 
 using DocStringExtensions: TYPEDSIGNATURES
 
-using Symbolics: Symbolics, Num, expand_derivatives, get_variables
+using Symbolics: Symbolics, Num, expand_derivatives
 
 using HarmonicSteadyState
 using HarmonicSteadyState:

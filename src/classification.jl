@@ -78,8 +78,8 @@ _is_physical(res::Result) = classify_solutions(res, _is_physical)
 $(TYPEDSIGNATURES)
 
 The spectrum deciding the stability of the steady states in `res`: a
-[`SecondOrderSpectrum`](@ref) if the harmonic equations keep the second slow-time
-derivatives, a [`FirstOrderSpectrum`](@ref) of `res.jacobian` otherwise. Limit cycles keep
+[`PolynomialSpectrum`](@ref) if the harmonic equations keep slow-time derivatives beyond the
+first, a [`FirstOrderSpectrum`](@ref) of `res.jacobian` otherwise. Limit cycles keep
 the gauge-fixed Jacobian they were solved with, and problems entered as explicit equations
 carry no harmonic equations to take the derivative blocks from.
 """
@@ -88,18 +88,41 @@ stability_spectrum(res::Result, ::Nothing) = FirstOrderSpectrum(res.jacobian)
 function stability_spectrum(res::Result, eom::HarmonicEquation)
     any(hv -> hv.kind == LimitCycleFrequency, eom.variables) &&
         return FirstOrderSpectrum(res.jacobian)
-    _keeps_second_derivatives(eom) || return FirstOrderSpectrum(res.jacobian)
-    rules = res.fixed_parameters
-    # at the fixed parameters, a variable may lose its second derivative, e.g. a zero mass
-    J2 = substitute_all(_get_J_matrix(eom; order=2), rules)
-    all(iszero, J2) && return FirstOrderSpectrum(res.jacobian)
-    sym_order = _free_symbols(res)
-    # each natural variable has as many Floquet exponents as the order of its equation
-    natural = [hv.natural_variable for hv in eom.variables]
-    exponents = sum(unique(natural)) do x
-        return any(!iszero, J2[:, findall(isequal(x), natural)]) ? 2 : 1
-    end
     hvs = eom.variables
+    natural = [hv.natural_variable for hv in hvs]
+    families = unique(natural)
+    indices = Dict(x => findall(isequal(x), natural) for x in families)
+    own(x) = indices[x]
+    rotated(x) = any(i -> !isequal(hvs[i].ω, 0), own(x))
+    orders = Dict(x => natural_order(source(eom), x) for x in filter(rotated, families))
+    # A rotated natural variable has as many Floquet exponents as the order of its equation,
+    # twice for the real and imaginary parts of a complex variable, if its harmonic equations
+    # keep that order (`slow`, at least one), which makes them Hill's method; the slow flow,
+    # which keeps less, has as many as eigenvalues. One that is not rotated has no copies.
+    function exponents(x, slow::Int)
+        rotated(x) || return length(own(x)) * slow
+        order = orders[x]
+        parts = any(i -> hvs[i].kind == RealPart, own(x)) ? 2 : 1
+        return slow >= order ? parts * order : length(own(x)) * slow
+    end
+    # without copies to drop, the eigenvalues of the Jacobian are the exponents
+    copies(slow) = any(x -> exponents(x, slow(x)) < length(own(x)) * slow(x), families)
+    first_order = slow_order(eom) <= 1 && !copies(x -> 1)
+    first_order && return FirstOrderSpectrum(res.jacobian)
+    rules = res.fixed_parameters
+    # at the fixed parameters, a variable may lose its highest derivatives, e.g. a zero mass
+    Js = [substitute_all(_get_J_matrix(eom; order), rules) for order in 0:slow_order(eom)]
+    while length(Js) > 2 && all(iszero, last(Js))
+        pop!(Js)
+    end
+    slow(x) = max(findlast(J -> any(!iszero, J[:, own(x)]), Js) - 1, 1)
+    length(Js) > 2 || copies(slow) || return FirstOrderSpectrum(res.jacobian)
+    unrotated = findall(i -> !rotated(natural[i]), eachindex(hvs))
+    unrotated_exponents = sum(
+        x -> exponents(x, slow(x)), filter(!rotated, families); init=0
+    )
+    rotated_exponents = sum(x -> exponents(x, slow(x)), filter(rotated, families); init=0)
+    sym_order = _free_symbols(res)
     harmonics = Num[hv.kind == ZeroHarmonic ? 0 : hv.ω for hv in hvs]
     reference, spacing = copy_spacing(substitute_all(harmonics, rules))
     quadratures = map(findall(hv -> hv.kind == CosineQuadrature, hvs)) do c
@@ -108,35 +131,44 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
                    isequal(hv.natural_variable, hvs[c].natural_variable) &&
                    isequal(hv.ω, hvs[c].ω)
         end
-        return (c, something(q))
+        isnothing(q) && throw(
+            ArgumentError("The cosine quadrature $(hvs[c].name) has no sine quadrature."),
+        )
+        return (c, q)
     end
-    return SecondOrderSpectrum(
-        compile_matrix(_get_J_matrix(eom; order=0), sym_order; rules),
-        compile_matrix(_get_J_matrix(eom; order=1), sym_order; rules),
-        compile_matrix(J2, sym_order; rules),
+    complex_pairs = [
+        (i, imaginary_partner(hvs, hvs[i])) for i in findall(hv -> hv.kind == RealPart, hvs)
+    ]
+    return PolynomialSpectrum(
+        compile_matrix(reduce(hcat, Js), sym_order; rules),
+        length(Js) - 1,
         compile_matrix(reshape(harmonics, :, 1), sym_order; rules),
         reference,
         spacing,
         quadratures,
+        complex_pairs,
         findall(hv -> hv.kind == ZeroHarmonic, hvs),
-        exponents,
+        unrotated,
+        unrotated_exponents,
+        rotated_exponents,
     )
 end
 
-"Whether the harmonic equations `eom` hold a second slow-time derivative of a harmonic variable."
-function _keeps_second_derivatives(eom::HarmonicEquation)
-    T = get_independent_variables(eom)[1]
-    second = Set(unwrap.(d(get_variables(eom), T, 2)))
-    return any(eom.equations) do eq
-        return Symbolics.hasnode(in(second), unwrap(eq.lhs - eq.rhs))
-    end
+"The order of the natural equation of `x`, a variable or a complex variable of `diff_eq`."
+function natural_order(diff_eq::DifferentialEquation, x::Num)
+    return QuestBase.derivative_order(diff_eq, first(QuestBase.parts(diff_eq, x)))
+end
+
+"The order of the highest slow-time derivative of a harmonic variable in `eom`."
+function slow_order(eom::HarmonicEquation)
+    return maximum(values(QuestBase.derivative_orders(eom)); init=0)
 end
 
 """
 $(TYPEDSIGNATURES)
 
 Returns true if the solution `soln` of the Result `res` is stable.
-Stable solutions are real and have all eigenvalues of their [`stability_spectrum`](@ref)
+Stable solutions are real and have all eigenvalues of their stability spectrum
 Re(λ) <= 0.
 `im_tol` : an absolute threshold to distinguish real/complex numbers.
 `rel_tol`: Re(λ) considered <=0 if real.(λ) < rel_tol*abs(λmax)
@@ -173,7 +205,7 @@ $(TYPEDSIGNATURES)
 
 Returns true if the solution `soln` of the Result `res` is Hopf-unstable.
 Hopf-unstable solutions are real and unstable, with exactly two eigenvalues of their
-[`stability_spectrum`](@ref) in the right half-plane, which are complex conjugates of each other.
+stability spectrum in the right half-plane, which are complex conjugates of each other.
 
 `im_tol` : an absolute threshold to distinguish real/complex numbers.
 """
