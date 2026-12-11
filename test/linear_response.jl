@@ -3,32 +3,8 @@ using HarmonicSteadyState, Symbolics, HarmonicBalance
 using Latexify: Latexify
 using Test
 using Plots: Plots
-HB = HarmonicSteadyState
-
-@testset "Lorentzian" begin
-    using HarmonicSteadyState.LinearResponse: Lorentzian
-    Γ = Lorentzian(1.0, 0.005, 1.0)
-    @test typeof(Γ).parameters[1] == Float64
-    Γr′ = 2.0 * Γ
-    Γl′ = Γ * 2.0
-    @test Γr′.A == 2.0 && Γl′.A == 2.0
-end
-
-@testset "JacobianSpectrum" begin
-    using HarmonicSteadyState.LinearResponse: JacobianSpectrum, add_peak, evaluate
-    s = JacobianSpectrum{Float64}()
-    p = Lorentzian(1.0, 0.005, 1.0)
-    s = add_peak(s, p)
-    @test length(s.peaks) == 1
-    s = add_peak(s, p)
-    @test length(s.peaks) == 2
-    @test (2.0 * s).peaks[1].A == 2.0
-    s2 = JacobianSpectrum{Float64}()
-    s2 = add_peak(s2, p)
-    s = add_peak(s, s2)
-    @test length(s.peaks) == 3
-    @test evaluate(s, 1.0) == 600.0
-end
+using OrderedCollections: OrderedDict
+using OrdinaryDiffEqTsit5: ODEProblem, Tsit5, solve
 
 @variables α, ω, ω0, F, γ, t, x(t);
 
@@ -43,34 +19,183 @@ varied = ω => range(0.9, 1.1, 10)
 
 result = get_steady_states(harmonic_eq, varied, fixed; show_progress=false)
 
-@testset "first order" begin
-    plot_linear_response(result, x, 1; Ω_range=range(0.9, 1.1, 10), order=1, logscale=true)
-    plot_rotframe_jacobian_response(result, 1; Ω_range=range(0.01, 1.1, 10), logscale=true)
+Ω_range = range(0.9, 1.1, 201)
+
+@testset "susceptibility" begin
+    χ = get_susceptibility(result, x, 1, LabFrame(); Ω_range)
+    @test size(χ) == (length(Ω_range), size(result)...)
+    stable = get_class(result, 1, "stable")
+    @test all(isfinite, χ[:, stable]) && all(isnan, χ[:, .!stable])
+
+    # in the lab frame, a single harmonic ω is its rotating frame shifted by ω
+    ω6 = result.swept_parameters[ω][6]
+    χ_rot = get_susceptibility(result, x, 1, HarmonicFrame(); Ω_range=Ω_range .- ω6)
+    @test χ_rot[:, 6] ≈ χ[:, 6]
+
+    # `Harmonic` selects one harmonic, here the only one
+    @test get_susceptibility(result, Harmonic(x, ω), 1, LabFrame(); Ω_range) ≈ χ nans = true
 end
 
-@testset "second order" begin
-    response_matrix = HB.LinearResponse.ResponseMatrix(result)
-    M = response_matrix.matrix
-    @test M[1](ones(4)) isa Complex
-
-    plot_linear_response(result, x, 1; Ω_range=range(0.9, 1.1, 10), logscale=true)
+@testset "errors" begin
+    u1 = first(result.problem.variables)
+    frame = LabFrame()
+    # a harmonic variable, or a parameter, is not a natural variable
+    @test_throws ErrorException get_susceptibility(result, u1, 1, frame; Ω_range)
+    @test_throws ErrorException get_susceptibility(result, α, 1, frame; Ω_range)
+    @test_throws ErrorException get_susceptibility(
+        result, Harmonic(x, 2ω), 1, frame; Ω_range
+    )
+    @test_throws ErrorException get_susceptibility(result, x, 1, frame; Ω_range, class="a")
+    @test_throws ErrorException get_noise_spectrum(result, x, fill(1, 3), frame; Ω_range)
+    # no point of the branch in the class
+    @test_throws ErrorException get_noise_spectrum(
+        result, x, 1, frame; Ω_range, class="unstable"
+    )
+    # a problem of explicit equations does not retain the harmonic equations
+    @variables u p
+    explicit = get_steady_states(
+        HarmonicSteadyState.HomotopyContinuationProblem(
+            [u - p], [u], [p], OrderedDict(p => [1.0]), OrderedDict{Num,Float64}()
+        ),
+        TotalDegree();
+        show_progress=false,
+    )
+    @test_throws ErrorException get_susceptibility(explicit, u, 1, frame; Ω_range)
+    # nor do harmonic equations that do not record their forcing
+    unforced = copy(harmonic_eq)
+    unforced.forcing = zeros(Num, length(unforced.equations), 0)
+    unforced_result = get_steady_states(unforced, varied, fixed; show_progress=false)
+    @test_throws ErrorException get_susceptibility(unforced_result, x, 1, frame; Ω_range)
 end
 
-@testset "second order response for a partially stable branch" begin
-    fixed = (α => 1.0, ω0 => 1.0, γ => 0.005, F => 0.002)
-    varied = ω => range(0.95, 1.05, 40)
-    partial = get_steady_states(harmonic_eq, varied, fixed; show_progress=false)
-    stable = get_class(partial, 2, "stable")
-    @test 0 < count(stable) < length(stable)
-    @test last(findall(stable)) > count(stable)
+@testset "exact response of a linear oscillator" begin
+    @variables ω, ω0, F, γ, t, x(t)
+    diff_eq = DifferentialEquation(d(x, t, 2) + ω0^2 * x + γ * d(x, t) ~ F * cos(ω * t), x)
+    add_harmonic!(diff_eq, x, ω)
+    fixed = (ω0 => 1.0, γ => 0.05, F => 0.1)
+    varied = ω => range(0.2, 1.8, 9)
+    # keeping the second slow-time derivatives, the response is exact at any drive
+    result = get_steady_states(
+        get_harmonic_equations(diff_eq; degree=3), varied, fixed; show_progress=false
+    )
+    Ω_range = range(0.5, 1.5, 51)
+    exact = [1 / (1 - Ω^2 - 0.05im * Ω) for Ω in Ω_range]
+    @test get_susceptibility(result, x, 1, LabFrame(); Ω_range) ≈ repeat(exact, 1, 9)
+end
 
-    frequencies = range(0.9, 1.1, 5)
-    response = get_linear_response(partial, x, frequencies, 2; show_progress=false)
-    @test size(response) == (length(frequencies), count(stable))
-    @test all(isfinite, response)
-    @test plot_linear_response(
-        partial, x, 2; Ω_range=frequencies, order=2, show_progress=false
-    ) isa Plots.Plot
+@testset "noise spectrum" begin
+    psd = get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)
+    stable = get_class(result, 1, "stable")
+    @test all(≥(0), psd[:, stable])
+    # the peak sits at the exponents of the steady state, shifted by the harmonic
+    for i in findall(stable)
+        λs = eigenvalues(result, 1)[i]
+        ωi = result.swept_parameters[ω][i]
+        peak = Ω_range[argmax(psd[:, i])]
+        @test minimum(λ -> abs(ωi + imag(λ) - peak), λs) ≤ step(Ω_range)
+    end
+
+    # a branch followed through the sweep picks a branch at each point
+    followed = fill(1, size(result))
+    @test get_noise_spectrum(result, x, followed, LabFrame(); Ω_range) ≈ psd nans = true
+
+    # a real variable responds at -Ω through the mirror harmonic, as the conjugate
+    χ = get_susceptibility(result, x, 1, LabFrame(); Ω_range)
+    @test get_susceptibility(result, x, 1, LabFrame(); Ω_range=-Ω_range) ≈ conj.(χ) nans =
+        true
+    @test get_noise_spectrum(result, x, 1, LabFrame(); Ω_range=-Ω_range) ≈ psd nans = true
+end
+
+@testset "response in the time domain" begin
+    # a weak probe ε cos(Ωt) on a driven Duffing oscillator moves x by Re[χ ε e^{-iΩt}]
+    @variables α, ω, ω0, F, γ, t, x(t)
+    diff_eq = DifferentialEquation(
+        d(x, t, 2) + ω0^2 * x + α * x^3 + γ * d(x, t) ~ F * cos(ω * t), x
+    )
+    add_harmonic!(diff_eq, x, ω)
+    fixed = (ω0 => 1.0, α => 0.5, γ => 0.1, F => 0.05)
+    result = get_steady_states(
+        get_harmonic_equations(diff_eq; degree=3), ω => [1.0], fixed; show_progress=false
+    )
+    branch = findfirst(
+        b -> only(get_class(result, b, "stable")), 1:length(only(result.solutions))
+    )
+    u, v = real.(only(result.solutions)[branch])
+
+    # the window holds whole periods of the drive, the probe and the idler at 2ω - Ω
+    T, settle, dt, ε = 8π / 0.1, 300.0, 0.01, 1e-4
+    function displacement(Ω, q)
+        f(y, q, s) = [y[2], -y[1] - 0.5y[1]^3 - 0.1y[2] + 0.05cos(s) + q * cos(Ω * s)]
+        problem = ODEProblem(f, [u, v], (0.0, settle + T), q)
+        solution = solve(
+            problem, Tsit5(); abstol=1e-11, reltol=1e-11, saveat=settle:dt:(settle + T)
+        )
+        return first.(solution.u)[1:(end - 1)], solution.t[1:(end - 1)]
+    end
+    # Krylov-Bogoliubov equations read the response out through their full ansatz, which
+    # improves on first order by an order of the detuning from the harmonic
+    krylov = map((1, 2)) do order
+        r = get_steady_states(
+            get_krylov_equations(diff_eq; order), ω => [1.0], fixed; show_progress=false
+        )
+        b = argmin(map(s -> abs(real(s[1]) - u) + abs(real(s[2]) - v), only(r.solutions)))
+        return r, b
+    end
+    for Ω in (0.9, 1.1, 1.3)
+        (probed, ts), (unprobed, _) = displacement(Ω, ε), displacement(Ω, 0.0)
+        measured = 2 / T * sum((probed .- unprobed) .* cis.(Ω .* ts)) * dt / ε
+        χ = only(get_susceptibility(result, x, branch, LabFrame(); Ω_range=[Ω]))
+        @test χ ≈ measured rtol = 1e-2
+        first_order, second_order = map(krylov) do (r, b)
+            return abs(
+                only(get_susceptibility(r, x, b, LabFrame(); Ω_range=[Ω])) - measured
+            )
+        end
+        @test second_order < first_order / 4
+        @test second_order < 4e-2 * abs(measured)
+    end
+end
+
+@testset "several harmonics" begin
+    @variables α, ω, ω0, F, γ, t, x(t)
+    diff_eq = DifferentialEquation(
+        d(x, t, 2) + ω0 * x + α * x^3 + γ * d(x, t) ~ F * cos(ω * t), x
+    )
+    add_harmonic!(diff_eq, x, [ω, 3ω])
+    harmonic_eq = get_harmonic_equations(diff_eq)
+    fixed = (α => 1, ω0 => 1.0, γ => 1e-2, F => 1e-3)
+    result = get_steady_states(
+        harmonic_eq, ω => range(0.9, 1.1, 5), fixed; show_progress=false
+    )
+    @test all(
+        isfinite, filter(!isnan, get_noise_spectrum(result, x, 1, LabFrame(); Ω_range))
+    )
+    @test_throws ErrorException get_susceptibility(result, x, 1, HarmonicFrame(); Ω_range)
+
+    # in the lab frame, the harmonic closest to the probe carries the response
+    Ωs = range(0.5, 3.5, 61)
+    χ = get_susceptibility(result, x, 1, LabFrame(); Ω_range=Ωs)
+    χ1 = get_susceptibility(result, Harmonic(x, ω), 1, LabFrame(); Ω_range=Ωs)
+    χ3 = get_susceptibility(result, Harmonic(x, 3ω), 1, LabFrame(); Ω_range=Ωs)
+    for i in findall(get_class(result, 1, "stable"))
+        ωi = result.swept_parameters[ω][i]
+        near = abs.(Ωs .- ωi) .≤ abs.(Ωs .- 3ωi) # a tie goes to the first
+        @test χ[near, i] ≈ χ1[near, i]
+        @test χ[.!near, i] ≈ χ3[.!near, i]
+    end
+    ω3 = result.swept_parameters[ω][3]
+    χ3_rot = get_susceptibility(result, Harmonic(x, 3ω), 1, HarmonicFrame(); Ω_range)
+    χ3_lab = get_susceptibility(
+        result, Harmonic(x, 3ω), 1, LabFrame(); Ω_range=Ω_range .+ 3ω3
+    )
+    @test χ3_rot[:, 3] ≈ χ3_lab[:, 3]
+end
+
+@testset "plot" begin
+    @test plot_linear_response(result, x, 1, LabFrame(); Ω_range, transform=log10) isa
+        Plots.Plot
+    @test plot_linear_response(result, x, 1, HarmonicFrame(); Ω_range=Ω_range .- 1) isa
+        Plots.Plot
 end
 
 @testset "second order krylov" begin
@@ -83,8 +208,41 @@ end
     varied = ω => range(0.95, 1.1, 10)
     result = get_steady_states(kylov_eq, varied, fixed)
 
-    Ω_range = range(0.95, 1.1, 10)
-    HarmonicSteadyState.get_linear_response(result, x, Ω_range, 1)
+    @test size(get_noise_spectrum(result, x, 1, LabFrame(); Ω_range)) ==
+        (length(Ω_range), 10)
+
+    # at second order, the forcing depends on the steady state
+    second = get_steady_states(
+        get_krylov_equations(diff_eq; order=2), varied, fixed; show_progress=false
+    )
+    @test all(
+        isfinite, filter(!isnan, get_susceptibility(second, x, 1, LabFrame(); Ω_range))
+    )
+end
+
+@testset "forcing of transformed equations" begin
+    # Krylov-Bogoliubov and rearranged equations are no projections of the natural equation;
+    # their forcing makes a slow flow exact at the drive for a linear oscillator, with a mass
+    @variables ω, ω0, F, γ, m, t, x(t)
+    diff_eq = DifferentialEquation(
+        m * d(x, t, 2) + ω0^2 * x + γ * d(x, t) ~ F * cos(ω * t), x
+    )
+    add_harmonic!(diff_eq, x, ω)
+    fixed = (ω0 => 1.0, γ => 0.05, F => 0.1, m => 2.0)
+    drives = range(0.6, 0.8, 5)
+    exact = [1 / (1 - 2ωd^2 - 0.05im * ωd) for ωd in drives]
+    for eom in (
+        get_krylov_equations(diff_eq; order=1),
+        get_krylov_equations(diff_eq; order=2),
+        rearrange_standard(get_harmonic_equations(diff_eq)),
+    )
+        result = get_steady_states(eom, ω => drives, fixed; show_progress=false)
+        χ = [
+            only(get_susceptibility(result, x, 1, LabFrame(); Ω_range=[ωd])[:, i]) for
+            (i, ωd) in enumerate(drives)
+        ]
+        @test χ ≈ exact
+    end
 end
 
 @testset "eigenvalues" begin

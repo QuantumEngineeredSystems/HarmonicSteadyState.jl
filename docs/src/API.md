@@ -73,7 +73,7 @@ plot_spaghetti
 ```@autodocs
 Modules = [HarmonicSteadyState.LinearResponse]
 Private = false
-Order = [:function]
+Order = [:type, :function]
 ```
 
 ### Linear response plotting
@@ -81,7 +81,6 @@ Order = [:function]
 ```@docs
 plot_eigenvalues
 plot_linear_response
-plot_rotframe_jacobian_response
 ```
 
 ## Limit-cycle methods

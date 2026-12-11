@@ -10,18 +10,16 @@ using HarmonicSteadyState:
     branch_count,
     transform_solutions,
     _realify,
-    get_class,
     get_variable_solutions,
     phase_diagram,
     is_variable,
     is_swept_parameter,
     _get_mask
 
-using Symbolics: Num, get_variables
+using Symbolics: get_variables
 using LinearAlgebra: LinearAlgebra
 
-using HarmonicSteadyState.LinearResponse:
-    get_jacobian_response, get_rotframe_jacobian_response
+using HarmonicSteadyState.LinearResponse: ResponseFrame, get_noise_spectrum
 
 using Plots: heatmap, theme_palette, scatter, RGB, cgrad
 using Latexify: Latexify, latexify

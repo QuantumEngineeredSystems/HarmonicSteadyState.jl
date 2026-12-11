@@ -94,16 +94,13 @@ export get_cycle_variables, get_limit_cycles, add_pairs!
 # LinearResponse
 export eigenvalues, eigenvectors
 public stability_spectrum, FirstOrderSpectrum, SecondOrderSpectrum
-export get_jacobian_response
-export get_linear_response
-export get_rotframe_jacobian_response
-export get_susceptibility
-export get_forward_transmission_response
+export HarmonicFrame, LabFrame, Harmonic
+public ResponseFrame
+export get_susceptibility, get_noise_spectrum
 
 # plotting
 export plot_linear_response
 export plot_phase_diagram
-export plot_rotframe_jacobian_response
 export plot_eigenvalues
 export plot_spaghetti
 
@@ -126,21 +123,11 @@ function __init__()
         _error_hinter("SteadyStateDiffEq", :SteadyStateDiffEqExt, steady_state_sweep),
         MethodError,
     )
-    for func in [
-        plot_spaghetti,
-        plot_eigenvalues,
-        plot_rotframe_jacobian_response,
-        plot_phase_diagram,
-        plot_linear_response,
-    ]
+    for func in [plot_spaghetti, plot_eigenvalues, plot_phase_diagram, plot_linear_response]
         Base.Experimental.register_error_hint(
             _error_hinter("Plots", :PlotsExt, func), MethodError
         )
     end
-    Base.Experimental.register_error_hint(
-        _error_hinter("HarmonicBalance", :HarmonicBalanceExt, get_linear_response),
-        MethodError,
-    )
     return nothing
 end
 
