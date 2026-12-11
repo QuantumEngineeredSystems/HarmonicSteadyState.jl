@@ -299,4 +299,9 @@ end
     @test plot_eigenvalues(result, branch; class="all", projection) isa Plots.Plot
     available = count(solutions -> all(isfinite, solutions[branch]), result.solutions)
     @test calls[] == available
+    # where the branch has no solution, the eigenvalues are `NaN` instead of an error
+    λs = eigenvalues(result, branch; class="all")
+    @test all(
+        i -> all(isnan, λs[i]) != all(isfinite, result.solutions[i][branch]), eachindex(λs)
+    )
 end
