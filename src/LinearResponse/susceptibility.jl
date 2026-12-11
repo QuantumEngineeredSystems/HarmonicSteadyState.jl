@@ -421,9 +421,11 @@ $(TYPEDSIGNATURES)
 The derivatives ``[J_0 \\; J_1 \\; \\cdots \\; J_p]`` of the harmonic equations of `res` by the
 harmonic variables and their slow-time derivatives up to the highest order ``p`` they keep,
 side by side and compiled as a function of
-`[variables..., swept parameters...]`.
+`[variables..., swept parameters...]`. A polynomial stability spectrum already holds them.
 """
-function derivative_matrices(res::Result)
+derivative_matrices(res::Result) = derivative_matrices(res, res.spectrum)
+derivative_matrices(res::Result, s::HarmonicSteadyState.PolynomialSpectrum) = s.coefficients
+function derivative_matrices(res::Result, ::HarmonicSteadyState.FirstOrderSpectrum)
     eom = HarmonicSteadyState._harmonic_equation(res, "compute a linear response")
     p = HarmonicSteadyState.slow_order(eom)
     p > 0 || throw(
