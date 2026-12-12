@@ -206,18 +206,12 @@ function random_start_parameters(parameter_values::AbstractArray{<:AbstractVecto
     return randn(complex(eltype(example)), length(example)) .* scale
 end
 
-"Uses HomotopyContinuation to solve `problem` at specified `parameter_values`."
-function _get_raw_solution(
-    problem::HomotopyContinuationProblem, method::WarmUp, parameter_values; show_progress
+function _solve_warmup(
+    problem::HomotopyContinuationProblem,
+    warm_up_method::Union{TotalDegree,Polyhedral},
+    start_parameters;
+    show_progress,
 )
-    warm_up_method = method.warm_up_method
-
-    start_parameters = if isempty(method.start_parameters)
-        random_start_parameters(parameter_values)
-    else
-        method.start_parameters
-    end
-
     warmup_solution = HC.solve(
         problem.system;
         start_system=method_symbol(warm_up_method),
@@ -226,10 +220,214 @@ function _get_raw_solution(
         alg_default_options(warm_up_method)...,
         alg_specific_options(warm_up_method)...,
     )
+    return HC.solutions(warmup_solution)
+end
+
+"""
+Partition `problem.system` into independent connected equation-variable blocks when
+`coupling_parameters` are set to zero. Returns `(decoupled_exprs, blocks, coupling_indices)`
+where each element of `blocks` is `(eq_indices, var_indices)`.
+"""
+function _decoupled_blocks(
+    problem::HomotopyContinuationProblem, coupling_parameters::Vector{Num}
+)
+    coupling_indices = Int[]
+    for cp in coupling_parameters
+        idx = findfirst(p -> isequal(p, cp), problem.parameters)
+        isnothing(idx) && throw(
+            ArgumentError("Coupling parameter $cp is not among the problem parameters: \
+                $(problem.parameters)."),
+        )
+        push!(coupling_indices, idx)
+    end
+
+    hc_params = HC.parameters(problem.system)
+    hc_vars = HC.variables(problem.system)
+    n = length(hc_vars)
+    hc_coupling = hc_params[coupling_indices]
+
+    decoupled_exprs = HC.ModelKit.expand.(
+        HC.ModelKit.subs(
+            problem.system.expressions, hc_coupling => zeros(Int, length(hc_coupling))
+        ),
+    )
+
+    var_to_idx = Dict(v => i for (i, v) in enumerate(hc_vars))
+    eq_vars = [
+        Int[var_to_idx[v] for v in HC.ModelKit.variables(e) if haskey(var_to_idx, v)] for
+        e in decoupled_exprs
+    ]
+    var_eqs = [Int[] for _ in 1:n]
+    for i in 1:n, j in eq_vars[i]
+        push!(var_eqs[j], i)
+    end
+
+    for j in 1:n
+        isempty(var_eqs[j]) && throw(
+            ArgumentError(
+                "Variable $(problem.variables[j]) disappears from all equations when \
+                setting $coupling_parameters to zero."
+            ),
+        )
+    end
+
+    visited_eq = falses(n)
+    visited_var = falses(n)
+    blocks = Tuple{Vector{Int},Vector{Int}}[]
+    for start_eq in 1:n
+        visited_eq[start_eq] && continue
+        eq_comp = Int[]
+        var_comp = Int[]
+        queue_eq = Int[start_eq]
+        visited_eq[start_eq] = true
+        while !isempty(queue_eq)
+            e = popfirst!(queue_eq)
+            push!(eq_comp, e)
+            for v in eq_vars[e]
+                visited_var[v] && continue
+                visited_var[v] = true
+                push!(var_comp, v)
+                for e2 in var_eqs[v]
+                    visited_eq[e2] && continue
+                    visited_eq[e2] = true
+                    push!(queue_eq, e2)
+                end
+            end
+        end
+        sort!(eq_comp)
+        sort!(var_comp)
+        length(eq_comp) == length(var_comp) || throw(
+            ArgumentError(
+                "Decoupled block has $(length(eq_comp)) equations and $(length(var_comp)) \
+                variables; cannot solve a non-square block independently.",
+            ),
+        )
+        push!(blocks, (eq_comp, var_comp))
+    end
+
+    if length(blocks) == 1
+        @warn "Setting coupling parameters $coupling_parameters to zero did not decouple \
+        the system into multiple blocks."
+    end
+
+    return decoupled_exprs, blocks, coupling_indices
+end
+
+function _solve_warmup(
+    problem::HomotopyContinuationProblem,
+    method::DecoupledHomotopy,
+    start_parameters;
+    show_progress,
+)
+    decoupled_exprs, blocks, coupling_indices = _decoupled_blocks(
+        problem, method.coupling_parameters
+    )
+    hc_params = HC.parameters(problem.system)
+    hc_vars = HC.variables(problem.system)
+    n = length(hc_vars)
+    T = eltype(start_parameters)
+
+    # Add a generic block-diagonal affine perturbation `s * (A_b * x_b + c_b)` to each
+    # decoupled block so undriven blocks and isotropic points at infinity retain their full
+    # generic root count when coupling is zero, then deform `(p_decoupled, s=1) ->
+    # (start_parameters, s=0)`.
+    s_var = HC.ModelKit.Variable(:__dh_s)
+    scale = max(one(real(T)), maximum(abs, start_parameters; init=one(real(T))))
+    pert_exprs = Vector{HC.ModelKit.Expression}(undef, n)
+
+    block_sols = Vector{Vector{Vector{ComplexF64}}}(undef, length(blocks))
+    for (b, (eq_idx, var_idx)) in enumerate(blocks)
+        nb = length(var_idx)
+        A_b = randn(T, nb, nb) .* scale
+        c_b = randn(T, nb) .* scale
+        b_vars = hc_vars[var_idx]
+        for (local_i, global_i) in enumerate(eq_idx)
+            pert_exprs[global_i] =
+                sum(A_b[local_i, j] * b_vars[j] for j in 1:nb) + c_b[local_i]
+        end
+        b_exprs = decoupled_exprs[eq_idx] .+ pert_exprs[eq_idx]
+        b_used = Set(v for e in decoupled_exprs[eq_idx] for v in HC.ModelKit.variables(e))
+        b_param_idx = Int[i for (i, p) in enumerate(hc_params) if p in b_used]
+        b_params = hc_params[b_param_idx]
+        b_sys = HC.System(b_exprs; variables=b_vars, parameters=b_params)
+
+        b_res = if isempty(b_param_idx)
+            HC.solve(
+                b_sys;
+                start_system=method_symbol(method.block_method),
+                show_progress=false,
+                alg_default_options(method.block_method)...,
+                alg_specific_options(method.block_method)...,
+            )
+        else
+            HC.solve(
+                b_sys;
+                start_system=method_symbol(method.block_method),
+                target_parameters=start_parameters[b_param_idx],
+                show_progress=false,
+                alg_default_options(method.block_method)...,
+                alg_specific_options(method.block_method)...,
+            )
+        end
+        block_sols[b] = HC.solutions(b_res)
+    end
+
+    any(isempty, block_sols) && return Vector{ComplexF64}[]
+
+    total_sols = prod(length, block_sols)
+    decoupled_sols = Vector{Vector{ComplexF64}}(undef, total_sols)
+    k = 0
+    for combo in Iterators.product(block_sols...)
+        k += 1
+        x = Vector{ComplexF64}(undef, n)
+        for (b, s_b) in enumerate(combo)
+            x[blocks[b][2]] .= s_b
+        end
+        decoupled_sols[k] = x
+    end
+
+    perturbed_sys = HC.System(
+        problem.system.expressions .+ s_var .* pert_exprs;
+        variables=hc_vars,
+        parameters=vcat(hc_params, [s_var]),
+    )
+
+    p_decoupled = copy(start_parameters)
+    p_decoupled[coupling_indices] .= zero(T)
+
+    coupled_res = HC.solve(
+        perturbed_sys,
+        decoupled_sols;
+        start_parameters=vcat(p_decoupled, [one(T)]),
+        target_parameters=vcat(start_parameters, [zero(T)]),
+        show_progress,
+        alg_default_options(method)...,
+    )
+    return HC.solutions(coupled_res)
+end
+
+"Uses HomotopyContinuation to solve `problem` at specified `parameter_values`."
+function _get_raw_solution(
+    problem::HomotopyContinuationProblem,
+    method::Union{WarmUp,DecoupledHomotopy},
+    parameter_values;
+    show_progress,
+)
+    warm_up_method = method isa WarmUp ? method.warm_up_method : method
+
+    start_parameters = if isempty(method.start_parameters)
+        random_start_parameters(parameter_values)
+    else
+        method.start_parameters
+    end
+
+    start_solutions = _solve_warmup(
+        problem, warm_up_method, start_parameters; show_progress
+    )
 
     result_full = HC.solve(
         problem.system,
-        HC.solutions(warmup_solution);
+        start_solutions;
         start_parameters=start_parameters,
         target_parameters=parameter_values,
         show_progress,

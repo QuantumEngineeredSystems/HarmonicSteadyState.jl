@@ -115,6 +115,85 @@ struct Polyhedral{T} <: HomotopyContinuationMethod
 end
 
 """
+    DecoupledHomotopy(coupling_parameters; kwargs...)
+
+Homotopy continuation method for coupled nonlinear oscillators that exploits the decoupled
+block structure when `coupling_parameters` are set to zero.
+
+The solver sets `coupling_parameters` to zero, partitions the resulting polynomial system
+into independent connected blocks, solves each block separately at generic complex
+parameters using `block_method`, forms the Cartesian product of the block solutions, and
+tracks them via parameter homotopy as the coupling is turned on and then across the target
+parameter sweep.
+
+For ``N`` coupled oscillators whose isolated blocks each have ``d`` generic roots (e.g.
+``d = 5`` for a Duffing or Kerr parametric oscillator), this tracks ``d^N`` paths instead
+of the ``9^N`` total-degree Bézout bound.
+
+Note: This method finds all generic solutions whenever turning on `coupling_parameters`
+does not increase the generic root count above the product of the decoupled block root
+counts (which holds for linear and bilinear couplings). If nonlinear coupling increases the
+generic root count, use [`Polyhedral`](@ref) or [`TotalDegree`](@ref) instead.
+
+# Fields
+$(TYPEDFIELDS)
+"""
+struct DecoupledHomotopy{T<:Complex} <: HomotopyContinuationMethod
+    """Coupling parameters set to zero to decouple the system into independent blocks."""
+    coupling_parameters::Vector{Num}
+    """Method used to solve each decoupled block."""
+    block_method::Union{TotalDegree{T},Polyhedral{T}}
+    """Optional start parameters (in the order of `problem.parameters`)."""
+    start_parameters::Vector{T}
+    """Boolean indicating if threading is enabled."""
+    thread::Bool
+    """Check if zero is a root."""
+    check_zero::Bool
+    """Options for the tracker."""
+    tracker_options::HomotopyContinuation.TrackerOptions
+    """Options for the endgame."""
+    endgame_options::HomotopyContinuation.EndgameOptions
+    """Compilation options."""
+    compile::Union{Bool,Symbol}
+    """Seed for random number generation."""
+    seed::UInt32
+
+    function DecoupledHomotopy(
+        coupling_parameters::AbstractVector{<:Num};
+        block_method::Union{TotalDegree,Polyhedral}=Polyhedral(),
+        start_parameters::Vector=Vector{ComplexF64}(),
+        thread::Bool=Threads.nthreads() > 1,
+        check_zero::Bool=true,
+        tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
+        endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
+        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        seed::UInt32=0xd8e5d8df,
+    )
+        isempty(coupling_parameters) && throw(
+            ArgumentError("`coupling_parameters` must contain at least one parameter.")
+        )
+        T = typeof(block_method).parameters[1]
+        start_params =
+            eltype(start_parameters) == T ? start_parameters : Vector{T}(start_parameters)
+        return new{T}(
+            Num[coupling_parameters...],
+            block_method,
+            start_params,
+            thread,
+            check_zero,
+            tracker_options,
+            endgame_options,
+            compile,
+            seed,
+        )
+    end
+end
+
+function DecoupledHomotopy(coupling_parameter::Num; kwargs...)
+    return DecoupledHomotopy(Num[coupling_parameter]; kwargs...)
+end
+
+"""
     WarmUp
 
 The Warm Up method prepares a warmup system with the Total Degree method using the parameter
@@ -133,7 +212,7 @@ $(TYPEDFIELDS)
 """
 struct WarmUp{T} <: HomotopyContinuationMethod
     """Method used for the warmup system."""
-    warm_up_method::Union{TotalDegree{T},Polyhedral{T}}
+    warm_up_method::Union{TotalDegree{T},Polyhedral{T},DecoupledHomotopy{T}}
     """Start parameters."""
     start_parameters::Vector{T}
     """Boolean indicating if threading is enabled."""
@@ -150,7 +229,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
     seed::UInt32
 
     function WarmUp(;
-        warm_up_method::Union{TotalDegree,Polyhedral}=TotalDegree(),
+        warm_up_method::HomotopyContinuationMethod=TotalDegree(),
         start_parameters::Vector=Vector{ComplexF64}(),
         thread::Bool=Threads.nthreads() > 1,
         check_zero::Bool=true,
@@ -178,7 +257,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
         )
     end
     function WarmUp{T}(;
-        warm_up_method::Union{TotalDegree,Polyhedral}=Polyhedral{T}(),
+        warm_up_method::HomotopyContinuationMethod=Polyhedral{T}(),
         start_parameters::Vector=Vector{T}(),
         thread::Bool=Threads.nthreads() > 1,
         check_zero::Bool=true,
@@ -320,4 +399,18 @@ function Base.show(io::IO, m::Polyhedral)
     println(io, "Threading:      ", thread(m))
     println(io, "Compile:        ", compile(m))
     return println(io, "Seed:           ", seed(m))
+end
+
+"""
+    Base.show(io::IO, m::DecoupledHomotopy)
+
+Displays information about the Decoupled Homotopy method.
+"""
+function Base.show(io::IO, m::DecoupledHomotopy)
+    println(io, "$(typeof(m)) method:")
+    println(io, "Coupling parameters: ", join(m.coupling_parameters, ", "))
+    println(io, "Block method:        ", nameof(typeof(m.block_method)))
+    println(io, "Threading:           ", thread(m))
+    println(io, "Compile:             ", compile(m))
+    return println(io, "Seed:                ", seed(m))
 end
