@@ -215,6 +215,132 @@ function _align_from_distances!(
     return order
 end
 
+const _KDTREE_SORT_THRESHOLD = 64
+
+function _pack_real_point!(buf::Vector{Float64}, v::AbstractVector{<:Complex})
+    @inbounds for i in eachindex(v)
+        buf[2i - 1] = Float64(real(v[i]))
+        buf[2i] = Float64(imag(v[i]))
+    end
+    return buf
+end
+
+function _pack_real_point!(buf::Vector{Float64}, v::AbstractVector{<:Real})
+    @inbounds for i in eachindex(v)
+        buf[i] = Float64(v[i])
+    end
+    return buf
+end
+
+function _pack_real_matrix(sols::Vector{SteadyState(T)}, idxs::Vector{Int}) where {T}
+    nvars = length(sols[idxs[1]])
+    dim = T <: Complex ? 2 * nvars : nvars
+    M = Matrix{Float64}(undef, dim, length(idxs))
+    @inbounds for (col, b) in enumerate(idxs)
+        v = sols[b]
+        if T <: Complex
+            for i in 1:nvars
+                M[2i - 1, col] = Float64(real(v[i]))
+                M[2i, col] = Float64(imag(v[i]))
+            end
+        else
+            for i in 1:nvars
+                M[i, col] = Float64(v[i])
+            end
+        end
+    end
+    return M
+end
+
+function _align_kdtree!(
+    order::Vector{Int},
+    refs::Vector{Vector{SteadyState(T)}},
+    to_sort::Vector{SteadyState(T)},
+    best_col::Vector{Int},
+    best_val::Vector{Float64},
+    row_perm::Vector{Int},
+    matched::BitVector,
+    matched_ref::BitVector,
+) where {T}
+    n = length(to_sort)
+    fin_to = Int[k for k in 1:n if all(isfinite, to_sort[k])]
+    if isempty(fin_to)
+        @inbounds for j in 1:n
+            order[j] = j
+        end
+        return order
+    end
+
+    T_mat = _pack_real_matrix(to_sort, fin_to)
+    tree = KDTree(T_mat)
+    q_buf = Vector{Float64}(undef, size(T_mat, 1))
+
+    fill!(best_val, Inf)
+    fill!(best_col, 0)
+    for ref in refs
+        for j in 1:n
+            rj = ref[j]
+            all(isfinite, rj) || continue
+            _pack_real_point!(q_buf, rj)
+            k_loc, d = nn(tree, q_buf)
+            if d < best_val[j]
+                best_val[j] = d
+                best_col[j] = fin_to[k_loc]
+            end
+        end
+    end
+
+    sortperm!(row_perm, best_val)
+    fill!(matched, false)
+    fill!(matched_ref, false)
+    n_matched = 0
+    @inbounds for j in row_perm
+        k = best_col[j]
+        if k > 0 && !matched[k]
+            matched[k] = true
+            matched_ref[j] = true
+            order[j] = k
+            n_matched += 1
+        end
+    end
+
+    # Exact O(m^2) fallback on the small collided/unmatched subset
+    m = n - n_matched
+    if m == 1
+        j0 = findfirst(!, matched_ref)
+        k0 = findfirst(!, matched)
+        order[j0] = k0
+    elseif m > 1
+        u_ref = Int[j for j in 1:n if !matched_ref[j]]
+        u_col = Int[k for k in 1:n if !matched[k]]
+        sub_dist = fill(Inf, m, m)
+        for ref in refs
+            @inbounds for (ck, k) in enumerate(u_col)
+                tk = to_sort[k]
+                for (rj, j) in enumerate(u_ref)
+                    d = _sq_dist(ref[j], tk)
+                    if d < sub_dist[rj, ck]
+                        sub_dist[rj, ck] = d
+                    end
+                end
+            end
+        end
+        sub_ord = Vector{Int}(undef, m)
+        _align_from_distances!(
+            sub_ord,
+            sub_dist,
+            Vector{Int}(undef, m),
+            Vector{Float64}(undef, m),
+            falses(m),
+            falses(m),
+        )
+        @inbounds for (rj, j) in enumerate(u_ref)
+            order[j] = u_col[sub_ord[rj]]
+        end
+    end
+    return order
+end
+
 "Sorts 1D solutions according to the Euclidean norm."
 function sort_1D(solns::Solutions(T); show_progress=true) where {T<:Number}
     sorted_solns = similar(solns) # preallocate
@@ -222,12 +348,15 @@ function sort_1D(solns::Solutions(T); show_progress=true) where {T<:Number}
     sorted_solns[1] = sort(solns[1]; by=x -> abs.(imag(x)))
 
     n = length(solns[1])
-    dist_buf = Matrix{Float64}(undef, n, n)
+    use_kdtree = n >= _KDTREE_SORT_THRESHOLD
+    dist_buf = use_kdtree ? Matrix{Float64}(undef, 0, 0) : Matrix{Float64}(undef, n, n)
     best_col = Vector{Int}(undef, n)
     best_val = Vector{Float64}(undef, n)
+    row_perm = Vector{Int}(undef, n)
     matched = falses(n)
     matched_ref = falses(n)
     order = Vector{Int}(undef, n)
+    refs_buf = Vector{Vector{SteadyState(T)}}(undef, 1)
 
     bar = if show_progress
         Progress(length(solns); dt=1, desc="Ordering solutions into branches ...", barlen=50)
@@ -236,8 +365,24 @@ function sort_1D(solns::Solutions(T); show_progress=true) where {T<:Number}
     end
     for i in 1:(length(solns) - 1)
         isnothing(bar) || ProgressMeter.next!(bar)
-        _fill_sq_distances!(dist_buf, sorted_solns[i], solns[i + 1])
-        _align_from_distances!(order, dist_buf, best_col, best_val, matched, matched_ref)
+        if use_kdtree
+            refs_buf[1] = sorted_solns[i]
+            _align_kdtree!(
+                order,
+                refs_buf,
+                solns[i + 1],
+                best_col,
+                best_val,
+                row_perm,
+                matched,
+                matched_ref,
+            )
+        else
+            _fill_sq_distances!(dist_buf, sorted_solns[i], solns[i + 1])
+            _align_from_distances!(
+                order, dist_buf, best_col, best_val, matched, matched_ref
+            )
+        end
         sorted_solns[i + 1] = solns[i + 1][order]
     end
     return sorted_solns
@@ -316,12 +461,15 @@ function sort_2D(solns::Solutions(T); sorting=:nearest, show_progress=true) wher
     visited[i0, j0] = true
 
     n = length(solns[1, 1])
-    dist_buf = Matrix{Float64}(undef, n, n)
+    use_kdtree = n >= _KDTREE_SORT_THRESHOLD
+    dist_buf = use_kdtree ? Matrix{Float64}(undef, 0, 0) : Matrix{Float64}(undef, n, n)
     best_col = Vector{Int}(undef, n)
     best_val = Vector{Float64}(undef, n)
+    row_perm = Vector{Int}(undef, n)
     matched = falses(n)
     matched_ref = falses(n)
     order = Vector{Int}(undef, n)
+    refs_buf = Vector{SteadyState(T)}[]
 
     bar = if show_progress
         Progress(
@@ -337,13 +485,27 @@ function sort_2D(solns::Solutions(T); sorting=:nearest, show_progress=true) wher
         isnothing(bar) || ProgressMeter.next!(bar)
         x, y = idx_pairs[idx]
         cur = solns[x, y]
-        fill!(dist_buf, Inf)
-        for x2 in max(1, x - 1):min(Nx, x + 1), y2 in max(1, y - 1):min(Ny, y + 1)
-            if (x2 != x || y2 != y) && visited[x2, y2]
-                _min_sq_distances!(dist_buf, sorted_solns[x2, y2], cur)
+        if use_kdtree
+            empty!(refs_buf)
+            for x2 in max(1, x - 1):min(Nx, x + 1), y2 in max(1, y - 1):min(Ny, y + 1)
+                if (x2 != x || y2 != y) && visited[x2, y2]
+                    push!(refs_buf, sorted_solns[x2, y2])
+                end
             end
+            _align_kdtree!(
+                order, refs_buf, cur, best_col, best_val, row_perm, matched, matched_ref
+            )
+        else
+            fill!(dist_buf, Inf)
+            for x2 in max(1, x - 1):min(Nx, x + 1), y2 in max(1, y - 1):min(Ny, y + 1)
+                if (x2 != x || y2 != y) && visited[x2, y2]
+                    _min_sq_distances!(dist_buf, sorted_solns[x2, y2], cur)
+                end
+            end
+            _align_from_distances!(
+                order, dist_buf, best_col, best_val, matched, matched_ref
+            )
         end
-        _align_from_distances!(order, dist_buf, best_col, best_val, matched, matched_ref)
         sorted_solns[x, y] = cur[order]
         visited[x, y] = true
     end
