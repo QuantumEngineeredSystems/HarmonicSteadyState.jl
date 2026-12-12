@@ -88,7 +88,9 @@ function is_physical(soln::StateDict, res::Result)
 end
 
 _is_physical(soln; im_tol=IM_TOL) = all(x -> !isnan(x) && abs(imag(x)) < im_tol, soln)
-_is_physical(res::Result) = classify_solutions(res, _is_physical_predicate(res); physical=false)
+function _is_physical(res::Result)
+    return classify_solutions(res, _is_physical_predicate(res); physical=false)
+end
 
 function _last_order_jacobian(res::Result)
     eom = source(res)
