@@ -58,6 +58,7 @@ include("methods.jl")
 include("solve_homotopy.jl")
 include("sorting.jl")
 include("classification.jl")
+include("follow_states.jl")
 include("transform_solutions.jl")
 
 include("LinearResponse/LinearResponse.jl")
@@ -76,6 +77,8 @@ export Polyhedral
 
 # handle solutions
 export get_steady_states
+export follow_states, FollowResult, BranchFollow, BifurcationEvent
+export morse_index, poincare_hopf_index
 export classify_solutions!
 export get_class
 export filter_result!
