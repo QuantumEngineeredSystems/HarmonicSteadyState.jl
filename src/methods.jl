@@ -115,6 +115,79 @@ struct Polyhedral{T} <: HomotopyContinuationMethod
 end
 
 """
+    Monodromy
+
+The Monodromy homotopy method discovers solutions by tracking known (or auto-seeded)
+solutions along random loops in complex parameter space, optionally exploiting discrete
+symmetries via `group_action`. Best used inside [`WarmUp`](@ref) (`WarmUp(; warm_up_method=Monodromy())`)
+or directly with `get_steady_states`.
+
+See [HomotopyContinuation.jl](https://www.juliahomotopycontinuation.org/guides/monodromy/)
+for more information.
+
+# Fields
+$(TYPEDFIELDS)
+"""
+struct Monodromy{T<:Complex,GA} <: HomotopyContinuationMethod
+    """Optional seed solutions at `start_parameters`. If empty, seeds are found via damped Newton."""
+    start_solutions::Vector{Vector{T}}
+    """Optional start parameters for `start_solutions`."""
+    start_parameters::Vector{T}
+    """Optional symmetry group action (e.g. `x -> -x` or a vector of functions)."""
+    group_action::GA
+    """When `true` and `group_action` is set, track one representative per equivalence class and expand afterwards."""
+    equivalence_classes::Bool
+    """Optional known generic root count to stop monodromy early once reached."""
+    target_solutions_count::Union{Nothing,Int}
+    """Maximum number of monodromy loops without finding a new solution."""
+    max_loops_no_progress::Int
+    """Number of random damped-Newton attempts when auto-seeding (`start_solutions` empty)."""
+    n_seed_attempts::Int
+    """Boolean indicating if threading is enabled."""
+    thread::Bool
+    """Options for the tracker."""
+    tracker_options::HomotopyContinuation.TrackerOptions
+    """Options for the endgame."""
+    endgame_options::HomotopyContinuation.EndgameOptions
+    """Compilation options."""
+    compile::Union{Bool,Symbol}
+    """Seed for random number generation."""
+    seed::UInt32
+
+    function Monodromy(;
+        start_solutions::Vector{<:AbstractVector}=Vector{ComplexF64}[],
+        start_parameters::Vector=ComplexF64[],
+        group_action=nothing,
+        equivalence_classes::Bool=true,
+        target_solutions_count::Union{Nothing,Int}=nothing,
+        max_loops_no_progress::Int=10,
+        n_seed_attempts::Int=30,
+        thread::Bool=Threads.nthreads() > 1,
+        tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
+        endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
+        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        seed::UInt32=0xd8e5d8df,
+    )
+        sols = Vector{ComplexF64}[ComplexF64.(s) for s in start_solutions]
+        pars = ComplexF64[ComplexF64(p) for p in start_parameters]
+        return new{ComplexF64,typeof(group_action)}(
+            sols,
+            pars,
+            group_action,
+            equivalence_classes,
+            target_solutions_count,
+            max_loops_no_progress,
+            n_seed_attempts,
+            thread,
+            tracker_options,
+            endgame_options,
+            compile,
+            seed,
+        )
+    end
+end
+
+"""
     WarmUp
 
 The Warm Up method prepares a warmup system with the Total Degree method using the parameter
@@ -131,9 +204,9 @@ for more information.
 # Fields
 $(TYPEDFIELDS)
 """
-struct WarmUp{T} <: HomotopyContinuationMethod
+struct WarmUp{T,WM<:Union{TotalDegree{T},Polyhedral{T},Monodromy{T}}} <: HomotopyContinuationMethod
     """Method used for the warmup system."""
-    warm_up_method::Union{TotalDegree{T},Polyhedral{T}}
+    warm_up_method::WM
     """Start parameters."""
     start_parameters::Vector{T}
     """Boolean indicating if threading is enabled."""
@@ -150,7 +223,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
     seed::UInt32
 
     function WarmUp(;
-        warm_up_method::Union{TotalDegree,Polyhedral}=TotalDegree(),
+        warm_up_method::Union{TotalDegree,Polyhedral,Monodromy}=TotalDegree(),
         start_parameters::Vector=Vector{ComplexF64}(),
         thread::Bool=Threads.nthreads() > 1,
         check_zero::Bool=true,
@@ -166,7 +239,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
             The start parameters are converted to the method parameters."
             start_parameters = Vector{T2}(start_parameters)
         end
-        return new{T2}(
+        return new{T2,typeof(warm_up_method)}(
             warm_up_method,
             start_parameters,
             thread,
@@ -178,7 +251,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
         )
     end
     function WarmUp{T}(;
-        warm_up_method::Union{TotalDegree,Polyhedral}=Polyhedral{T}(),
+        warm_up_method::Union{TotalDegree{T},Polyhedral{T},Monodromy{T}}=Polyhedral{T}(),
         start_parameters::Vector=Vector{T}(),
         thread::Bool=Threads.nthreads() > 1,
         check_zero::Bool=true,
@@ -187,7 +260,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
         compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
         seed::UInt32=0xd8e5d8df,
     ) where {T<:Complex}
-        return new{T}(
+        return new{T,typeof(warm_up_method)}(
             warm_up_method,
             start_parameters,
             thread,
@@ -320,4 +393,19 @@ function Base.show(io::IO, m::Polyhedral)
     println(io, "Threading:      ", thread(m))
     println(io, "Compile:        ", compile(m))
     return println(io, "Seed:           ", seed(m))
+end
+
+"""
+    Base.show(io::IO, m::Monodromy)
+
+Displays information about the Monodromy method.
+"""
+function Base.show(io::IO, m::Monodromy)
+    println(io, "$(typeof(m)) method:")
+    println(io, "Start solutions:     ", length(m.start_solutions))
+    println(io, "Group action:        ", !isnothing(m.group_action))
+    println(io, "Target count:        ", m.target_solutions_count)
+    println(io, "Threading:           ", thread(m))
+    println(io, "Compile:             ", compile(m))
+    return println(io, "Seed:                ", seed(m))
 end

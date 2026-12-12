@@ -70,6 +70,7 @@ export HarmonicEquation # for Meanfield equations
 export WarmUp
 export TotalDegree
 export Polyhedral
+export Monodromy
 
 # handle solutions
 export get_steady_states
