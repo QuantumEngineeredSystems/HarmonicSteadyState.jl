@@ -143,10 +143,9 @@ function QuestBase.DifferentialEquation(MFeqs::MeanfieldEquations)
         ),
     )
     symbols = mapreduce(eq -> Symbolics.get_variables(eq.rhs), union, MFeqs.equations)
-    complex = filter(symbols) do v
-        return SymbolicUtils.symtype(v) <: Complex
-    end
-    _, parts = real_parameters(Symbolics.wrap.(complex))
+    # the imaginary unit is a symbol of the mean-field equations too
+    parameters = [Symbolics.wrap(v) for v in symbols if nameof(v) != :im]
+    _, parts = real_parameters(filter(is_complex, parameters))
     return first(differential_equation(MFeqs, parts))
 end
 
