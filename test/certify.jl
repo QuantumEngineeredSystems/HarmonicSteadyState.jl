@@ -42,12 +42,16 @@ using Test
         res2 = get_steady_states(
             eom2, TotalDegree(), Dict(ω => [0.369]), Dict(); show_progress=false
         )
-        # Default (refine=true): certifies the 1 genuine periodic orbit, rejects 2 spurious roots
+        # Default "physical" classification automatically rejects the 2 spurious M=2 roots
+        real_idx = findall(HarmonicSteadyState._is_physical, res2.solutions[1])
+        @test length(real_idx) == 3
+        @test count(res2.classes["physical"][1]) == 1
+
+        # certify_solutions! (refine=true) certifies the 1 genuine periodic orbit with L∞ bound
         radii2 = certify_solutions!(res2)
-        p2 = findall(res2.classes["physical"][1])
-        @test length(p2) == 3
-        @test count(res2.classes["verified"][1][p2]) == 1
-        for b in p2
+        @test count(res2.classes["verified"][1][real_idx]) == 1
+        @test res2.classes["verified"][1] == res2.classes["physical"][1]
+        for b in real_idx
             if res2.classes["verified"][1][b]
                 @test 0 < radii2[1][b] < 0.5
             else
@@ -58,7 +62,7 @@ using Test
         # Without refinement (refine=false): raw l1 bound cannot certify low-order M=2 at ω=0.369
         radii2_raw = certify_solutions!(res2; refine=false)
         @test sum(res2.classes["verified"][1]) == 0
-        for b in p2
+        for b in real_idx
             @test isinf(radii2_raw[1][b])
         end
 

@@ -129,7 +129,18 @@ function _extract_monomial_bounds(
             elseif SymbolicUtils.iscall(factor) && SymbolicUtils.operation(factor) === (^)
                 base, expo = SymbolicUtils.arguments(factor)
                 if base in state_set
-                    p = Int(SymbolicUtils.unwrap_const(expo))
+                    c_exp = SymbolicUtils.unwrap_const(expo)
+                    (c_exp isa Integer || (c_exp isa Real && isinteger(c_exp))) || throw(
+                        ArgumentError(
+                            "certify_solutions! requires integer polynomial powers in state variables."
+                        ),
+                    )
+                    p = Int(c_exp)
+                    p >= 1 || throw(
+                        ArgumentError(
+                            "certify_solutions! requires positive polynomial powers in state variables."
+                        ),
+                    )
                     deg += p
                     base in dx_set && (has_dx = true)
                 else
@@ -140,8 +151,19 @@ function _extract_monomial_bounds(
             end
         end
         if deg >= 2
+            any(v -> unwrap(v) in state_set, Symbolics.get_variables(coeff)) && throw(
+                ArgumentError(
+                    "certify_solutions! requires polynomial nonlinearities in the state variables."
+                ),
+            )
             fn = _compile_scalar(coeff, tp_vars; rules=Dict())
             push!(bounds, _MonomialBound(deg, has_dx, fn))
+        elseif any(v -> unwrap(v) in state_set, Symbolics.get_variables(coeff))
+            throw(
+                ArgumentError(
+                    "certify_solutions! requires polynomial nonlinearities in the state variables."
+                ),
+            )
         end
     end
     return bounds
@@ -194,6 +216,15 @@ function _build_ode_verifier(res::Result)
     M_mat = Matrix{Num}(undef, n, n)
     for i in 1:n, j in 1:n
         M_mat[i, j] = Symbolics.expand_derivatives(d(E_syms[i], DDX[j]))
+    end
+    state_set = Set(unwrap.(vcat(X, DX, DDX)))
+    if any(
+        e -> any(
+            v -> unwrap(v) in state_set, Symbolics.get_variables(substitute_all(e, rules))
+        ),
+        M_mat,
+    )
+        throw(ArgumentError("certify_solutions! requires a state-independent mass matrix."))
     end
     M_fn = _compile_real_matrix(M_mat, swept_syms; rules)
 
@@ -853,6 +884,77 @@ Keywords:
 - `max_harmonic=nothing`: finite Fourier cutoff used for refinement and Hill-matrix
   inversion (defaults to `min(25, max(3 * M_0, ceil(Int, 8 / ω), 11))`).
 """
+function _try_build_ode_verifier(res::Result)
+    (isempty(res.solutions) || branch_count(res) == 0) && return nothing
+    eom = source(res)
+    eom isa HarmonicEquation{DifferentialEquation} || return nothing
+    # Krylov-Bogoliubov averaged equations use Lie-transformed coordinates, not raw Fourier modes
+    (hasproperty(eom, :last_order) && !isempty(eom.last_order)) && return nothing
+    any(hv -> hv.kind == LimitCycleFrequency, eom.variables) && return nothing
+    diff_eq = source(eom)
+    isempty(diff_eq.complex_variables) || return nothing
+    try
+        return _build_ode_verifier(res)
+    catch e
+        e isa ArgumentError && return nothing
+        rethrow()
+    end
+end
+
+function _filter_hb_physical!(res::Result)
+    verifier = _try_build_ode_verifier(res)
+    isnothing(verifier) && return nothing
+
+    pars = collect(values(res.swept_parameters))
+    n_vars = length(get_variables(res))
+    n_pars = length(pars)
+    phys_class = res.classes["physical"]
+
+    for idx in CartesianIndices(res.solutions)
+        swept_vals = Float64[Float64(real(pars[i][idx[i]])) for i in 1:n_pars]
+        free_vals = Vector{Float64}(undef, n_vars + n_pars)
+        free_vals[(n_vars + 1):end] .= swept_vals
+
+        certified_orbits = Tuple{Int,Vector{Dict{Int,ComplexF64}},Float64}[]
+        point_verified = falses(branch_count(res))
+        point_supported = true
+        for b in 1:branch_count(res)
+            phys_class[idx][b] || continue
+            free_vals[1:n_vars] .= real.(res.solutions[idx][b])
+            local ok, a_cert, ref_dist
+            try
+                ok, _, a_cert, ref_dist = _certify_single_root(
+                    verifier, free_vals, swept_vals, nothing; refine=true
+                )
+            catch e
+                if e isa ArgumentError
+                    point_supported = false
+                    break
+                end
+                rethrow()
+            end
+            if ok
+                dup = findfirst(
+                    entry -> _orbit_distance(entry[2], a_cert) < 1e-4, certified_orbits
+                )
+                if isnothing(dup)
+                    push!(certified_orbits, (b, a_cert, ref_dist))
+                    point_verified[b] = true
+                elseif ref_dist < certified_orbits[dup][3]
+                    old_b = certified_orbits[dup][1]
+                    point_verified[old_b] = false
+                    certified_orbits[dup] = (b, a_cert, ref_dist)
+                    point_verified[b] = true
+                end
+            end
+        end
+        if point_supported
+            phys_class[idx] .&= point_verified
+        end
+    end
+    return nothing
+end
+
 function certify_solutions!(
     res::Result{D,S}; max_harmonic::Union{Nothing,Int}=nothing, refine::Bool=true
 ) where {D,S}
@@ -860,7 +962,6 @@ function certify_solutions!(
     pars = collect(values(res.swept_parameters))
     n_vars = length(get_variables(res))
     n_pars = length(pars)
-    phys_class = get(res.classes, "physical", nothing)
 
     verified = _similar(BitVector, res)
     radii = [fill(NaN, branch_count(res)) for _ in CartesianIndices(res.solutions)]
@@ -874,8 +975,7 @@ function certify_solutions!(
         certified_orbits = Tuple{Int,Vector{Dict{Int,ComplexF64}},Float64}[]
         for b in 1:branch_count(res)
             sol = res.solutions[idx][b]
-            is_p = isnothing(phys_class) ? _is_physical(sol) : phys_class[idx][b]
-            if !is_p
+            if !_is_physical(sol)
                 verified[idx][b] = false
                 radii[idx][b] = NaN
                 continue
