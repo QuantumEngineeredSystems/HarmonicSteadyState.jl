@@ -206,6 +206,109 @@ function random_start_parameters(parameter_values::AbstractArray{<:AbstractVecto
     return randn(complex(eltype(example)), length(example)) .* scale
 end
 
+function _find_monodromy_seeds(
+    sys::HC.System, p0::Vector{ComplexF64}, n_attempts::Int, rng::Random.AbstractRNG
+)
+    F_eval = HC.CompiledSystem(sys)
+    n = length(HC.variables(sys))
+    u = zeros(ComplexF64, n)
+    U = zeros(ComplexF64, n, n)
+    seeds = Vector{ComplexF64}[]
+    scales = (0.5, 1.5, 3.0)
+    per_scale = max(1, cld(n_attempts, length(scales)))
+    for scale in scales, _ in 1:per_scale
+        x = scale .* randn(rng, ComplexF64, n)
+        for _ in 1:30
+            HC.evaluate_and_jacobian!(u, U, F_eval, x, p0)
+            sqrt(sum(abs2, u)) < 1e-10 && break
+            F_lu = lu!(copy(U); check=false)
+            LinearAlgebra.issuccess(F_lu) || break
+            dx = F_lu \ u
+            all(isfinite, dx) || break
+            dn = sqrt(sum(abs2, dx))
+            x .-= (dn > 1.0 ? 1.0 / dn : 1.0) .* dx
+        end
+        HC.evaluate!(u, F_eval, x, p0)
+        if all(isfinite, x) &&
+            sqrt(sum(abs2, u)) < 1e-8 &&
+            sqrt(sum(abs2, x)) > 1e-6 &&
+            all(s -> sqrt(sum(abs2, s .- x)) > 1e-4, seeds)
+            push!(seeds, copy(x))
+        end
+    end
+    return seeds
+end
+
+function _expand_group_orbit(sols::Vector{Vector{ComplexF64}}, group_action)
+    isnothing(group_action) && return sols
+    ga = group_action isa HC.GroupActions ? group_action : HC.GroupActions(group_action)
+    expanded = Vector{ComplexF64}[]
+    add_unique!(v) =
+        if all(e -> sqrt(sum(abs2, e .- v)) > 1e-6, expanded)
+            push!(expanded, v)
+        end
+    for s in sols
+        add_unique!(s)
+        HC.apply_actions(ga, s) do img
+            add_unique!(ComplexF64.(img))
+            return false
+        end
+    end
+    return expanded
+end
+
+function _solve_monodromy_warmup(
+    sys::HC.System, method::Monodromy, start_parameters::Vector{ComplexF64}; show_progress
+)
+    p0 = if isempty(method.start_parameters)
+        start_parameters
+    else
+        ComplexF64.(method.start_parameters)
+    end
+    rng = Random.MersenneTwister(seed(method))
+    seeds = if isempty(method.start_solutions)
+        _find_monodromy_seeds(sys, p0, method.n_seed_attempts, rng)
+    else
+        ComplexF64[ComplexF64.(s) for s in method.start_solutions]
+    end
+    p_scale = map(v -> iszero(v) ? 1.0 : abs(v), p0)
+    sampler(p) = randn(ComplexF64, length(p)) .* p_scale
+
+    kw = Dict{Symbol,Any}(
+        :show_progress => show_progress,
+        :threading => thread(method),
+        :tracker_options => tracker(method),
+        :compile => compile(method),
+        :seed => seed(method),
+        :max_loops_no_progress => method.max_loops_no_progress,
+        :parameter_sampler => sampler,
+    )
+    if !isnothing(method.target_solutions_count)
+        kw[:target_solutions_count] = method.target_solutions_count
+    end
+    if !isnothing(method.group_action)
+        if method.group_action isa AbstractVector
+            kw[:group_actions] = method.group_action
+        else
+            kw[:group_action] = method.group_action
+        end
+        kw[:equivalence_classes] = method.equivalence_classes
+    end
+
+    mono_res = if isempty(seeds)
+        # Fall back to HC's built-in linear-parameter seeder
+        HC.monodromy_solve(sys; kw...)
+    else
+        HC.monodromy_solve(sys, seeds, p0; kw...)
+    end
+    sols = Vector{ComplexF64}[ComplexF64.(s) for s in HC.solutions(mono_res)]
+    if !isnothing(method.group_action) && method.equivalence_classes
+        sols = _expand_group_orbit(sols, method.group_action)
+    end
+    p_used = isempty(seeds) ? ComplexF64.(HC.parameters(mono_res)) : p0
+    return sols, p_used
+end
+
 "Uses HomotopyContinuation to solve `problem` at specified `parameter_values`."
 function _get_raw_solution(
     problem::HomotopyContinuationProblem, method::WarmUp, parameter_values; show_progress
@@ -218,19 +321,24 @@ function _get_raw_solution(
         method.start_parameters
     end
 
-    warmup_solution = HC.solve(
-        problem.system;
-        start_system=method_symbol(warm_up_method),
-        target_parameters=start_parameters,
-        show_progress,
-        alg_default_options(warm_up_method)...,
-        alg_specific_options(warm_up_method)...,
-    )
+    start_sols, p_start = if warm_up_method isa Monodromy
+        _solve_monodromy_warmup(problem.system, warm_up_method, start_parameters; show_progress)
+    else
+        warmup_solution = HC.solve(
+            problem.system;
+            start_system=method_symbol(warm_up_method),
+            target_parameters=start_parameters,
+            show_progress,
+            alg_default_options(warm_up_method)...,
+            alg_specific_options(warm_up_method)...,
+        )
+        (HC.solutions(warmup_solution), start_parameters)
+    end
 
     result_full = HC.solve(
         problem.system,
-        HC.solutions(warmup_solution);
-        start_parameters=start_parameters,
+        start_sols;
+        start_parameters=p_start,
         target_parameters=parameter_values,
         show_progress,
         alg_default_options(method)...,
@@ -294,6 +402,21 @@ function _get_raw_solution(
 
     # reshape back to the original shape
     return raw_solutions
+end
+
+function _get_raw_solution(
+    problem::HomotopyContinuationProblem, method::Monodromy, parameter_values; show_progress
+)
+    wu = WarmUp(;
+        warm_up_method=method,
+        start_parameters=method.start_parameters,
+        thread=thread(method),
+        tracker_options=tracker(method),
+        endgame_options=endgame(method),
+        compile=compile(method),
+        seed=seed(method),
+    )
+    return _get_raw_solution(problem, wu, parameter_values; show_progress)
 end
 
 "Add `padding_value` to `solutions` in case their number changes in parameter space."
