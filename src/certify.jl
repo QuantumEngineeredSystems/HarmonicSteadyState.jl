@@ -75,7 +75,8 @@ end
 
 function _base_frequency(freqs::Vector{Float64}; tol=1e-9, max_den=1000)
     nz = filter(f -> abs(f) > tol, freqs)
-    isempty(nz) && throw(ArgumentError("Cannot certify a system with no nonzero harmonics."))
+    isempty(nz) &&
+        throw(ArgumentError("Cannot certify a system with no nonzero harmonics."))
     ref = abs(first(nz))
     ratios = Rational{Int}[rationalize(Int, abs(f) / ref; tol) for f in nz]
     all(r -> denominator(r) <= max_den, ratios) || throw(
@@ -104,12 +105,7 @@ function _compile_real_matrix(mat::Matrix{Num}, vars::Vector{Num}; rules)
 end
 
 function _extract_monomial_bounds(
-    expr::Num,
-    X::Vector{Num},
-    DX::Vector{Num},
-    t_sym::Num,
-    swept_syms::Vector{Num},
-    rules,
+    expr::Num, X::Vector{Num}, DX::Vector{Num}, t_sym::Num, swept_syms::Vector{Num}, rules
 )
     # Expand in X and DX, then inspect each additive term
     expanded = Symbolics.expand(substitute_all(expr, rules))
@@ -132,13 +128,13 @@ function _extract_monomial_bounds(
                     c_exp = SymbolicUtils.unwrap_const(expo)
                     (c_exp isa Integer || (c_exp isa Real && isinteger(c_exp))) || throw(
                         ArgumentError(
-                            "certify_solutions! requires integer polynomial powers in state variables."
+                            "certify_solutions! requires integer polynomial powers in state variables.",
                         ),
                     )
                     p = Int(c_exp)
                     p >= 1 || throw(
                         ArgumentError(
-                            "certify_solutions! requires positive polynomial powers in state variables."
+                            "certify_solutions! requires positive polynomial powers in state variables.",
                         ),
                     )
                     deg += p
@@ -153,7 +149,7 @@ function _extract_monomial_bounds(
         if deg >= 2
             any(v -> unwrap(v) in state_set, Symbolics.get_variables(coeff)) && throw(
                 ArgumentError(
-                    "certify_solutions! requires polynomial nonlinearities in the state variables."
+                    "certify_solutions! requires polynomial nonlinearities in the state variables.",
                 ),
             )
             fn = _compile_scalar(coeff, tp_vars; rules=Dict())
@@ -161,7 +157,7 @@ function _extract_monomial_bounds(
         elseif any(v -> unwrap(v) in state_set, Symbolics.get_variables(coeff))
             throw(
                 ArgumentError(
-                    "certify_solutions! requires polynomial nonlinearities in the state variables."
+                    "certify_solutions! requires polynomial nonlinearities in the state variables.",
                 ),
             )
         end
@@ -178,12 +174,12 @@ function _build_ode_verifier(res::Result)
     )
     any(hv -> hv.kind == LimitCycleFrequency, eom.variables) && throw(
         ArgumentError(
-            "certify_solutions! currently supports forced/parametric periodic systems, not autonomous limit cycles."
+            "certify_solutions! currently supports forced/parametric periodic systems, not autonomous limit cycles.",
         ),
     )
     diff_eq = source(eom)
     isempty(diff_eq.complex_variables) || throw(
-        ArgumentError("certify_solutions! currently supports real natural variables only.")
+        ArgumentError("certify_solutions! currently supports real natural variables only."),
     )
 
     t_sym = only(get_independent_variables(diff_eq))
@@ -196,9 +192,7 @@ function _build_ode_verifier(res::Result)
 
     # Substitute highest derivatives first so d(x,t,2) is replaced before d(x,t,1) and x
     subs_state = merge(
-        Dict(d(nvars, t_sym, 2) .=> DDX),
-        Dict(d(nvars, t_sym, 1) .=> DX),
-        Dict(nvars .=> X),
+        Dict(d(nvars, t_sym, 2) .=> DDX), Dict(d(nvars, t_sym, 1) .=> DX), Dict(nvars .=> X)
     )
 
     rules = res.fixed_parameters
@@ -207,7 +201,9 @@ function _build_ode_verifier(res::Result)
 
     E_syms = Num[
         substitute_all(
-            Symbolics.expand_derivatives(diff_eq.equations[v].lhs - diff_eq.equations[v].rhs),
+            Symbolics.expand_derivatives(
+                diff_eq.equations[v].lhs - diff_eq.equations[v].rhs
+            ),
             subs_state,
         ) for v in nvars
     ]
@@ -220,7 +216,8 @@ function _build_ode_verifier(res::Result)
     state_set = Set(unwrap.(vcat(X, DX, DDX)))
     if any(
         e -> any(
-            v -> unwrap(v) in state_set, Symbolics.get_variables(substitute_all(e, rules))
+            v -> unwrap(v) in state_set,
+            Symbolics.get_variables(substitute_all(e, rules)),
         ),
         M_mat,
     )
@@ -249,9 +246,7 @@ function _build_ode_verifier(res::Result)
         _extract_monomial_bounds(N_syms[i], X, DX, t_sym, swept_syms, rules) for i in 1:n
     ]
     has_vel_nl = any(any(m -> m.has_velocity, ms) for ms in monomials)
-    max_deg = maximum(
-        (maximum((m.degree for m in ms); init=1) for ms in monomials); init=1
-    )
+    max_deg = maximum((maximum((m.degree for m in ms); init=1) for ms in monomials); init=1)
 
     # Compile ansatz evaluators per natural variable
     ansatz_subs = Dict(get_variables(eom) .=> remove_brackets.(get_variables(eom)))
@@ -350,9 +345,13 @@ function _solve_radii_polynomial(
         # d/dr [ r * ((a+r)^(p-1) - a^(p-1)) ] = ((a+r)^(p-1) - a^(p-1)) + r*(p-1)*(a+r)^(p-2)
         dΔ = 0.0
         for (p, Cp) in deg_coeffs
-            dΔ += p * Cp * (
-                ((a_norm + r)^(p - 1) - a_norm^(p - 1)) + r * (p - 1) * (a_norm + r)^(p - 2)
-            )
+            dΔ +=
+                p *
+                Cp *
+                (
+                    ((a_norm + r)^(p - 1) - a_norm^(p - 1)) +
+                    r * (p - 1) * (a_norm + r)^(p - 2)
+                )
         end
         return A_norm * dΔ + (Z1 - 1.0)
     end
@@ -426,7 +425,9 @@ function _assemble_fourier_system(
     for m in 0:(N_fft - 1)
         tm = m * T / N_fft
         for j in 1:n
-            xv = 0.0; dxv = 0.0; ddxv = 0.0
+            xv = 0.0
+            dxv = 0.0
+            ddxv = 0.0
             for (k, ak) in active_modes[j]
                 if k == 0
                     xv += real(ak)
@@ -440,7 +441,9 @@ function _assemble_fourier_system(
                     ddxv += 2.0 * real((-(kw^2)) * term)
                 end
             end
-            x_t[j] = xv; dx_t[j] = dxv; ddx_t[j] = ddxv
+            x_t[j] = xv
+            dx_t[j] = dxv
+            ddx_t[j] = ddxv
         end
         tp_buf[1:n] .= x_t
         tp_buf[(n + 1):(2n)] .= dx_t
@@ -522,9 +525,7 @@ function _fourier_newton_refine(
     # Stage 1a: Lyapunov-Schmidt tail warm-start (2 frozen-kept steps).
     # Populates omitted harmonics a_tail(a_kept) without shifting a_kept, preventing
     # Newton from jumping across nearby folds on low-harmonic HB branches.
-    tail_idx = Int[
-        mode_idx(j, k) for k in modes for j in 1:n if !(k in kept_modes[j])
-    ]
+    tail_idx = Int[mode_idx(j, k) for k in modes for j in 1:n if !(k in kept_modes[j])]
     if !isempty(tail_idx)
         for _ in 1:2
             F_tail = F_M_vec[tail_idx]
@@ -556,8 +557,9 @@ function _fourier_newton_refine(
                 v, a_next, M_mat, C_avg, K_avg, swept_vals, ω, M_cert, Kmax, N_fft, E_dft
             )
             if sqrt(sum(abs2, F_M_vec2[tail_idx])) < sqrt(sum(abs2, F_tail))
-                a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M =
-                    a_next, F_hat2, Q_x2, Q_dx2, F_M_vec2, DF_M2
+                a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M = a_next,
+                F_hat2, Q_x2, Q_dx2, F_M_vec2,
+                DF_M2
             else
                 break
             end
@@ -568,7 +570,8 @@ function _fourier_newton_refine(
         res_norm = sqrt(sum(abs2, F_M_vec))
         res_norm < 1e-10 && break
         F_lu = LinearAlgebra.lu(DF_M; check=false)
-        LinearAlgebra.issuccess(F_lu) || return (false, a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M)
+        LinearAlgebra.issuccess(F_lu) ||
+            return (false, a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M)
         da = F_lu \ F_M_vec
         all(isfinite, da) || return (false, a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M)
         da_norm = sqrt(sum(abs2, da))
@@ -616,8 +619,11 @@ function _fourier_newton_refine(
                 v, a_next, M_mat, C_avg, K_avg, swept_vals, ω, M_cert, Kmax, N_fft, E_dft
             )
         end
-        a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M = a_next, F_hat2, Q_x2, Q_dx2, F_M_vec2, DF_M2
-        any(d -> sum(abs, values(d); init=0.0) > 1e3, a_cur) && return (false, a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M)
+        a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M = a_next,
+        F_hat2, Q_x2, Q_dx2, F_M_vec2,
+        DF_M2
+        any(d -> sum(abs, values(d); init=0.0) > 1e3, a_cur) &&
+            return (false, a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M)
     end
 
     converged = sqrt(sum(abs2, F_M_vec)) < 1e-8
@@ -694,7 +700,18 @@ function _certify_single_root(
     a_cert = a_bar
     if refine
         conv, a_ref, F_hat, Q_x, Q_dx, F_M_vec, DF_M = _fourier_newton_refine(
-            v, a_bar, kept_modes, M_mat, C_avg, K_avg, swept_vals, ω, M_cert, Kmax, N_fft, E_dft
+            v,
+            a_bar,
+            kept_modes,
+            M_mat,
+            C_avg,
+            K_avg,
+            swept_vals,
+            ω,
+            M_cert,
+            Kmax,
+            N_fft,
+            E_dft,
         )
         conv || return (false, Inf, a_ref, Inf)
         # Check branch persistence on the retained harmonics
@@ -778,7 +795,9 @@ function _certify_single_root(
             for k in modes
                 dk = k - l
                 for i in 1:n
-                    c = get(Q_x[i, j], dk, 0.0im) + (im * l * ω) * get(Q_dx[i, j], dk, 0.0im)
+                    c =
+                        get(Q_x[i, j], dk, 0.0im) +
+                        (im * l * ω) * get(Q_dx[i, j], dk, 0.0im)
                     if !iszero(c)
                         col_vec[mode_idx(i, k)] = c
                         has_nz = true

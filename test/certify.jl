@@ -99,7 +99,9 @@ using Test
         )
         add_harmonic!(deq_s, x, ω)
         eom_s = get_harmonic_equations(deq_s)
-        res_s = get_steady_states(eom_s, Dict(ω => [0.25, 0.6]), Dict(); show_progress=false)
+        res_s = get_steady_states(
+            eom_s, Dict(ω => [0.25, 0.6]), Dict(); show_progress=false
+        )
         certify_solutions!(res_s)
         @test sum(count, res_s.classes["verified"]) == sum(count, res_s.classes["physical"])
     end
@@ -152,7 +154,7 @@ using Test
     @testset "Nonlinear damping (velocity nonlinearity)" begin
         deq = DifferentialEquation(
             d(x, t, 2) + γ * d(x, t) + ω0^2 * x + α * x^3 + η * x^2 * d(x, t) ~
-                F * cos(ω * t),
+            F * cos(ω * t),
             x,
         )
         add_harmonic!(deq, x, ω)
