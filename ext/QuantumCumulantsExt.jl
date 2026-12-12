@@ -112,11 +112,13 @@ HarmonicSteadyState.natural_order(::MeanfieldEquations, x::Num) = 1
 
 """
 Whether the parameter `p` is complex: declared `::Number`, which SecondQuantizedAlgebra
-recommends for a complex amplitude, or `::Complex`, which declares its real and imaginary
-parts. A real parameter in a vector with complex ones is promoted to a complex one with a
+recommends for a complex amplitude and which Symbolics leaves unwrapped, or `::Complex`,
+which declares its real and imaginary parts. A real parameter in a vector with complex ones is promoted to a complex one with a
 vanishing imaginary part.
 """
-is_complex(p::Num) = !(SymbolicUtils.symtype(Symbolics.unwrap(p)) <: Real)
+function is_complex(p::Union{Num,SymbolicUtils.BasicSymbolic})
+    return !(SymbolicUtils.symtype(Symbolics.unwrap(p)) <: Real)
+end
 is_complex(p::Complex{Num}) = !iszero(imag(p))
 
 """
