@@ -93,12 +93,23 @@ end
     trace = to_lab_frame(result, a, [0.0, 1.0]; index=2, branch=1)
     @test abs.(trace) ≈ [1.0, 1.0]
     @test trace[2] ≈ trace[1] * cis(-1.3)
-    # the stability of limit cycles takes first-order harmonic equations
+end
+
+@testset "limit cycle with second derivatives" begin
     vdp = DifferentialEquation(d(x, t, 2) - μ * (1 - x^2) * d(x, t) + x ~ 0, x)
-    add_harmonic!(vdp, x, ω_lc)
-    @test_throws ArgumentError get_limit_cycles(
-        get_harmonic_equations(vdp; degree=3), μ => [0.5], (), ω_lc; show_progress=false
-    )
+    add_harmonic!(vdp, x, [ω_lc, 3ω_lc])
+    eom = get_harmonic_equations(vdp; degree=3)
+    result = get_limit_cycles(eom, μ => [0.3, 0.5], (), ω_lc; show_progress=false)
+    spectrum = HarmonicSteadyState.stability_spectrum(result)
+    @test spectrum isa HarmonicSteadyState.PolynomialSpectrum
+    # the phase mode and the decay of the amplitude, whose rate the period average of
+    # μ(1 - x²) gives along the cycle of the full equation
+    for (i, (μ_value, decay)) in enumerate(((0.3, -0.30178), (0.5, -0.50704)))
+        branch = findfirst(cycle -> cycle[i], get_class(result, "unique_cycle"))
+        exponents = sort(real.(spectrum([real.(result.solutions[i][branch]); μ_value])))
+        @test exponents ≈ [decay, 0.0] atol = 1e-3
+        @test get_class(result, "stable")[branch][i]
+    end
 end
 
 @testset "third-order equation" begin

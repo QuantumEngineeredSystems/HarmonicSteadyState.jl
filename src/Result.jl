@@ -57,7 +57,7 @@ function Result(
     partype = parameter_type(swept_parameters, fixed_parameters)
     dim = ndims(solutions)
     Source = source_type(problem)
-    spectrum = stability_spectrum(problem, fixed_parameters)
+    spectrum = problem.spectrum
 
     return Result{dim,soltype,partype,typeof(jacobian),Source,typeof(spectrum)}(
         solutions,

@@ -35,7 +35,9 @@ using HarmonicSteadyState:
     _free_symbols,
     OrderedDict,
     promote_types,
-    JacobianFunction
+    JacobianFunction,
+    filter_duplicate_parameters,
+    stability_spectrum
 
 using HarmonicSteadyState: HarmonicSteadyState, Result, HomotopyContinuationProblem
 

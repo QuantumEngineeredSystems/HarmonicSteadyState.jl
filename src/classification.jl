@@ -79,25 +79,18 @@ $(TYPEDSIGNATURES)
 
 The spectrum deciding the stability of the steady states in `res`: a
 [`PolynomialSpectrum`](@ref) if the harmonic equations keep slow-time derivatives beyond the
-first, a [`FirstOrderSpectrum`](@ref) of `res.jacobian` otherwise. Limit cycles keep
-the gauge-fixed Jacobian they were solved with, and problems entered as explicit equations
-carry no harmonic equations to take the derivative blocks from.
+first, a [`FirstOrderSpectrum`](@ref) of `res.jacobian` otherwise. Limit cycles take it
+from their harmonic equations before gauge fixing, with the fixed variable at zero, and
+problems entered as explicit equations carry no harmonic equations to take the derivative
+blocks from.
 """
 stability_spectrum(res::Result) = res.spectrum
 
-# the spectrum of the steady states of `problem` at the `fixed` parameters, built once when
-# its `Result` is constructed
-function stability_spectrum(problem::HomotopyContinuationProblem, fixed)
-    return stability_spectrum(problem, fixed, source(problem))
-end
-function stability_spectrum(problem::HomotopyContinuationProblem, fixed, ::Nothing)
-    return FirstOrderSpectrum(problem.jacobian)
-end
-function stability_spectrum(
-    problem::HomotopyContinuationProblem, fixed, eom::HarmonicEquation
-)
-    any(hv -> hv.kind == LimitCycleFrequency, eom.variables) &&
-        return FirstOrderSpectrum(problem.jacobian)
+"""
+The spectrum of the steady states of `eom` with the first-order `jacobian`, compiled as a
+function of `sym_order` with the `rules` substituted, e.g. the fixed parameters.
+"""
+function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
     hvs = eom.variables
     natural = [hv.natural_variable for hv in hvs]
     families = unique(natural)
@@ -118,8 +111,7 @@ function stability_spectrum(
     # without copies to drop, the eigenvalues of the Jacobian are the exponents
     copies(slow) = any(x -> exponents(x, slow(x)) < length(own(x)) * slow(x), families)
     first_order = slow_order(eom) <= 1 && !copies(x -> 1)
-    first_order && return FirstOrderSpectrum(problem.jacobian)
-    rules = fixed
+    first_order && return FirstOrderSpectrum(jacobian)
     # at the fixed parameters, a variable may lose its highest derivatives, e.g. a zero mass
     Js = [substitute_all(_get_J_matrix(eom; order), rules) for order in 0:slow_order(eom)]
     while length(Js) > 2 && all(iszero, last(Js))
@@ -134,13 +126,12 @@ function stability_spectrum(
         )
         return order
     end
-    length(Js) > 2 || copies(slow) || return FirstOrderSpectrum(problem.jacobian)
+    length(Js) > 2 || copies(slow) || return FirstOrderSpectrum(jacobian)
     unrotated = findall(i -> !rotated(natural[i]), eachindex(hvs))
     unrotated_exponents = sum(
         x -> exponents(x, slow(x)), filter(!rotated, families); init=0
     )
     rotated_exponents = sum(x -> exponents(x, slow(x)), filter(rotated, families); init=0)
-    sym_order = _free_symbols(problem)
     harmonics = Num[hv.ω for hv in hvs]
     reference, spacing = copy_spacing(substitute_all(harmonics, rules))
     quadratures = map(findall(hv -> hv.kind == CosineQuadrature, hvs)) do c

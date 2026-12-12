@@ -83,25 +83,23 @@ end
 function limit_cycle_problem(
     eom::HarmonicEquation, swept::OrderedDict, fixed::OrderedDict, ω_lc
 )
-    # the stability of a limit cycle comes from the first-order Jacobian of the slow flow
-    for (var, order) in QuestBase.derivative_orders(eom)
-        order > 1 && throw(
-            ArgumentError(
-                "The harmonic equations keep the derivative of order $order of $var, but \
-                the stability of limit cycles is only implemented for first-order harmonic \
-                equations: give every variable a harmonic, and use the default `degree`.",
-            ),
-        )
-    end
     swept, fixed = promote_types(swept, fixed)
     gauge_fixed_eom, prob = _cycle_Problem(eom, swept, fixed, ω_lc) # the eom in this problem is gauge-fixed
+    fixed_var = _choose_fixed(eom, ω_lc)
+    sym_order = _free_symbols(prob)
     jacobian = _gaugefixed_Jacobian(
         eom, # this is not gauge_fixed
-        _choose_fixed(eom, ω_lc),
+        fixed_var,
         ComplexF64; # HC.jl only supports F64
-        sym_order=_free_symbols(prob),
+        sym_order,
         rules=fixed,
     )
+    # the stability comes from the harmonic equations before gauge fixing, which keep the
+    # perturbations of the fixed variable, at its value zero; the solved `ω_lc` takes the
+    # place of the parameter of the same name
+    rules = filter_duplicate_parameters(swept, fixed)
+    rules[remove_brackets(fixed_var)] = 0
+    spectrum = stability_spectrum(eom, jacobian, sym_order, rules)
     return HomotopyContinuationProblem(
         prob.variables,
         prob.parameters,
@@ -109,7 +107,8 @@ function limit_cycle_problem(
         prob.fixed_parameters,
         prob.system,
         jacobian,
-        gauge_fixed_eom, # should this be gauge-fixed?
+        gauge_fixed_eom,
+        spectrum,
     )
 end
 function limit_cycle_problem(eom::HarmonicEquation, swept, fixed, ω_lc)

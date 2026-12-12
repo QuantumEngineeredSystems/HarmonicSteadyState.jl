@@ -34,6 +34,7 @@ mutable struct HomotopyContinuationProblem{
     ParType<:Number,
     Jac<:JacobianFunction(ComplexF64), # HC.jl only supports Float64
     Source,
+    Spectrum,
 } <: SteadyStateProblem
     "The harmonic variables to be solved for."
     variables::Vector{Num}
@@ -56,21 +57,24 @@ mutable struct HomotopyContinuationProblem{
     Retrieve it with `QuestBase.source`.
     """
     source::Source
+    "The spectrum that decides the stability of the steady states, see `stability_spectrum`."
+    spectrum::Spectrum
 
     function HomotopyContinuationProblem(
         variables, parameters, swept::OrderedDict, fixed::OrderedDict{K,V}, system, jacobian
     ) where {K,V}
-        return new{V,typeof(jacobian),Nothing}(
-            variables, parameters, swept, fixed, system, jacobian
+        spectrum = FirstOrderSpectrum(jacobian)
+        return new{V,typeof(jacobian),Nothing,typeof(spectrum)}(
+            variables, parameters, swept, fixed, system, jacobian, nothing, spectrum
         )
-    end # incomplete initialization for user-defined symbolic systems
+    end # without harmonic equations, for user-defined symbolic systems
     function HomotopyContinuationProblem(
         variables, parameters, swept::OrderedDict, fixed::OrderedDict{K,V}, system
     ) where {K,V}
-        return new{V,JacobianFunction(ComplexF64),Nothing}(
+        return new{V,JacobianFunction(ComplexF64),Nothing,Nothing}(
             variables, parameters, swept, fixed, system
         )
-    end # incomplete initialization for user-defined symbolic systems
+    end # incomplete initialization, without a Jacobian
     function HomotopyContinuationProblem(
         variables,
         parameters,
@@ -79,11 +83,36 @@ mutable struct HomotopyContinuationProblem{
         system,
         jacobian,
         eom::T,
+        spectrum,
     ) where {K,V,T}
-        return new{V,typeof(jacobian),T}(
-            variables, parameters, swept, fixed, system, jacobian, eom
+        return new{V,typeof(jacobian),T,typeof(spectrum)}(
+            variables, parameters, swept, fixed, system, jacobian, eom, spectrum
         )
     end
+end
+
+"""
+The problem of the harmonic equations `eom` with its `jacobian`, whose steady states are
+stable by the spectrum of `eom` at the fixed parameters.
+"""
+function HomotopyContinuationProblem(
+    variables,
+    parameters,
+    swept::OrderedDict,
+    fixed::OrderedDict,
+    system,
+    jacobian,
+    eom::HarmonicEquation,
+)
+    spectrum = stability_spectrum(
+        eom,
+        jacobian,
+        Num[variables; collect(keys(swept))],
+        filter_duplicate_parameters(swept, fixed),
+    )
+    return HomotopyContinuationProblem(
+        variables, parameters, swept, fixed, system, jacobian, eom, spectrum
+    )
 end
 
 "Constructor for the type `HomotopyContinuationProblem` (to be solved by HomotopyContinuation)
