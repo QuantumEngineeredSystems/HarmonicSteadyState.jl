@@ -215,15 +215,32 @@ have the same number of stable solutions). It works by converting each bitstring
 `[is_stable(solution_1), is_stable(solution_2), ...,]` into unique labels.
 """
 function classify_binaries!(res::Result)
-    # mapping of binary string (stable or not) for each solution set to integer.
-    # Sensitive to ordering!
-    bin_label = bitarr_to_int.(clean_bitstrings(res))
-
-    # renormalize labels with numbers from 1 to length(unique(label))
-    for (idx, el) in enumerate(unique(bin_label))
-        bin_label[findall(x -> x == el, bin_label)] .= idx
+    # Map each unique clean stability bitstring to a 1-based label in first-appearance order.
+    # Avoids Int64 bit-packing overflow for >63 branches and O(N^2) unique/findall scans.
+    stable_cls = res.classes["stable"]
+    phys_cls = res.classes["physical"]
+    label_map = Dict{BitVector,Int}()
+    next_label = 0
+    for idx in eachindex(res.binary_labels)
+        st = stable_cls[idx]
+        ph = phys_cls[idx]
+        key = BitVector(undef, count(ph))
+        k = 0
+        @inbounds for b in eachindex(ph)
+            if ph[b]
+                k += 1
+                key[k] = st[b]
+            end
+        end
+        lbl = get(label_map, key, 0)
+        if lbl == 0
+            next_label += 1
+            label_map[key] = next_label
+            lbl = next_label
+        end
+        res.binary_labels[idx] = lbl
     end
-    return res.binary_labels .= bin_label
+    return res.binary_labels
 end
 
 """
@@ -266,10 +283,76 @@ $(TYPEDSIGNATURES)
 
 Classifies solutions in `result` using default classes: "physical", "stable, "Hopf".
 """
+function _classify_stability_and_hopf!(result::Result{D,S}; rel_tol=1e-10) where {D,S}
+    spectrum = stability_spectrum(result)
+    phys_cls = result.classes["physical"]
+    stable_cls = _similar(BitVector, result)
+    hopf_cls = _similar(BitVector, result)
+    pars = collect(values(result.swept_parameters))
+    n_vars = length(get_variables(result))
+    n_pars = length(pars)
+    n_branches = branch_count(result)
+
+    batches = collect(
+        Iterators.partition(
+            CartesianIndices(result.solutions),
+            max(1, ceil(Int, length(result.solutions) / Threads.nthreads())),
+        ),
+    )
+    Threads.@threads for batch in batches
+        _vals = Vector{ComplexF64}(undef, n_vars + n_pars)
+        for idx in batch
+            @inbounds for i in 1:n_pars
+                _vals[n_vars + i] = pars[i][idx[i]]
+            end
+            sols_idx = result.solutions[idx]
+            ph_idx = phys_cls[idx]
+            st_idx = stable_cls[idx]
+            hp_idx = hopf_cls[idx]
+            for b in 1:n_branches
+                if !ph_idx[b]
+                    st_idx[b] = false
+                    hp_idx[b] = false
+                    continue
+                end
+                sol_b = sols_idx[b]
+                @inbounds for j in 1:n_vars
+                    _vals[j] = real(sol_b[j])
+                end
+                λs = spectrum(_vals)
+                if isempty(λs)
+                    st_idx[b] = false
+                    hp_idx[b] = false
+                    continue
+                end
+                scale = maximum(abs, λs)
+                thresh = rel_tol * scale
+                n_unstab = 0
+                u1 = zero(eltype(λs))
+                u2 = zero(eltype(λs))
+                for λ in λs
+                    if real(λ) >= thresh
+                        n_unstab += 1
+                        if n_unstab == 1
+                            u1 = λ
+                        elseif n_unstab == 2
+                            u2 = λ
+                        end
+                    end
+                end
+                st_idx[b] = n_unstab == 0
+                hp_idx[b] = n_unstab == 2 && abs(conj(u1) - u2) < IM_TOL
+            end
+        end
+    end
+    result.classes["stable"] = stable_cls
+    result.classes["Hopf"] = hopf_cls
+    return nothing
+end
+
 function _classify_default!(result)
     classify_solutions!(result, _is_physical, "physical")
-    classify_solutions!(result, _is_stable(result), "stable")
-    classify_solutions!(result, _is_Hopf_unstable(result), "Hopf")
+    _classify_stability_and_hopf!(result)
     order_branches!(result, ["physical", "stable"]) # shuffle the branches to have relevant ones first
     classify_binaries!(result) # assign binaries to solutions depending on which branches are stable
     return nothing

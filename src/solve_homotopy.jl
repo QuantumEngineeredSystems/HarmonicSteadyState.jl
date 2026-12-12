@@ -298,15 +298,23 @@ end
 
 "Add `padding_value` to `solutions` in case their number changes in parameter space."
 function pad_solutions(solutions::Solutions(T); padding_value=NaN) where {T}
-    Ls = length.(solutions)
-    nvars = length(solutions[1][1]) # number of variables
-    max_N = maximum(Ls) # length to be fixed
-    padded_solutions = deepcopy(solutions)
-    for (i, s) in enumerate(solutions)
-        if Ls[i] < max_N
-            padded_solutions[i] = vcat(
-                solutions[i], [padding_value * ones(nvars) for k in 1:(max_N - length(s))]
-            )
+    max_N = maximum(length, solutions)
+    all(s -> length(s) == max_N, solutions) && return solutions
+    first_nonempty = findfirst(!isempty, solutions)
+    nvars = length(solutions[first_nonempty][1])
+    pad_vec = fill(convert(T, padding_value), nvars)
+    padded_solutions = similar(solutions)
+    for i in eachindex(solutions)
+        s = solutions[i]
+        if length(s) < max_N
+            padded = Vector{Vector{T}}(undef, max_N)
+            copyto!(padded, 1, s, 1, length(s))
+            for k in (length(s) + 1):max_N
+                padded[k] = copy(pad_vec)
+            end
+            padded_solutions[i] = padded
+        else
+            padded_solutions[i] = s
         end
     end
     return padded_solutions

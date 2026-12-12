@@ -99,22 +99,146 @@ function align_pair(reference, to_sort::Vector{SteadyState(T)}) where {T}
     return sorted
 end
 
+function _sq_dist(a::AbstractVector, b::AbstractVector)
+    s = 0.0
+    @inbounds for idx in eachindex(a, b)
+        d = a[idx] - b[idx]
+        s += abs2(d)
+    end
+    return isnan(s) ? Inf : s
+end
+
+function _fill_sq_distances!(
+    dist_buf::Matrix{Float64}, ref::Vector{SteadyState(T)}, to_sort::Vector{SteadyState(T)}
+) where {T}
+    n = length(to_sort)
+    length(ref) != n && error("trying to align two solutions of unequal length!")
+    @inbounds for k in 1:n
+        tk = to_sort[k]
+        for j in 1:n
+            dist_buf[j, k] = _sq_dist(ref[j], tk)
+        end
+    end
+    return dist_buf
+end
+
+function _min_sq_distances!(
+    dist_buf::Matrix{Float64}, ref::Vector{SteadyState(T)}, to_sort::Vector{SteadyState(T)}
+) where {T}
+    n = length(to_sort)
+    length(ref) != n && error("trying to align two solutions of unequal length!")
+    @inbounds for k in 1:n
+        tk = to_sort[k]
+        for j in 1:n
+            d = _sq_dist(ref[j], tk)
+            if d < dist_buf[j, k]
+                dist_buf[j, k] = d
+            end
+        end
+    end
+    return dist_buf
+end
+
+function _align_from_distances!(
+    order::Vector{Int},
+    dist_buf::Matrix{Float64},
+    best_col::Vector{Int},
+    best_val::Vector{Float64},
+    matched::BitVector,
+    matched_ref::BitVector,
+)
+    n = length(order)
+    fill!(matched, false)
+    fill!(matched_ref, false)
+    # Initial row minima in one pass
+    @inbounds for j in 1:n
+        bv = Inf
+        bc = 1
+        for k in 1:n
+            v = dist_buf[j, k]
+            if v < bv
+                bv = v
+                bc = k
+            end
+        end
+        best_val[j] = bv
+        best_col[j] = bc
+    end
+
+    # Exact global-minimum greedy matching in O(n^2) without sorting n^2 entries:
+    # the global minimum unmatched entry (j*, k*) is always the minimum of best_val.
+    @inbounds for _ in 1:n
+        min_v = Inf
+        min_j = 0
+        for j in 1:n
+            if !matched_ref[j]
+                v = best_val[j]
+                if v < min_v || min_j == 0
+                    min_v = v
+                    min_j = j
+                end
+            end
+        end
+        k_star = best_col[min_j]
+        # Handle all-Inf remaining entries cleanly
+        if matched[k_star]
+            for k in 1:n
+                if !matched[k]
+                    k_star = k
+                    break
+                end
+            end
+        end
+        matched_ref[min_j] = true
+        matched[k_star] = true
+        order[min_j] = k_star
+
+        # Recompute row minimum only for unmatched rows that pointed to k_star
+        for j in 1:n
+            if !matched_ref[j] && best_col[j] == k_star
+                bv = Inf
+                bc = 0
+                for k in 1:n
+                    if !matched[k]
+                        v = dist_buf[j, k]
+                        if v < bv || bc == 0
+                            bv = v
+                            bc = k
+                        end
+                    end
+                end
+                best_val[j] = bv
+                best_col[j] = bc
+            end
+        end
+    end
+    return order
+end
+
 "Sorts 1D solutions according to the Euclidean norm."
 function sort_1D(solns::Solutions(T); show_progress=true) where {T<:Number}
     sorted_solns = similar(solns) # preallocate
     # prefer real solution at first position
     sorted_solns[1] = sort(solns[1]; by=x -> abs.(imag(x)))
 
+    n = length(solns[1])
+    dist_buf = Matrix{Float64}(undef, n, n)
+    best_col = Vector{Int}(undef, n)
+    best_val = Vector{Float64}(undef, n)
+    matched = falses(n)
+    matched_ref = falses(n)
+    order = Vector{Int}(undef, n)
+
     bar = if show_progress
         Progress(length(solns); dt=1, desc="Ordering solutions into branches ...", barlen=50)
     else
         nothing
     end
-    for i in eachindex(solns[1:(end - 1)])
+    for i in 1:(length(solns) - 1)
         isnothing(bar) || ProgressMeter.next!(bar)
-        matched_indices = align_pair(sorted_solns[i], solns[i + 1])
-        next_indices = getindex.(matched_indices, 2)
-        sorted_solns[i + 1] = (solns[i + 1])[next_indices]
+        _fill_sq_distances!(dist_buf, sorted_solns[i], solns[i + 1])
+        _align_from_distances!(order, dist_buf, best_col, best_val, matched, matched_ref)
+        sorted_solns[i + 1] = solns[i + 1][order]
     end
     return sorted_solns
 end
@@ -122,25 +246,31 @@ end
 """Get mapping between 2D indexes (parameter space) and a 1D Hilbert curve"""
 function hilbert_indices(solns::Solutions(T)) where {T}
     Lx, Ly = size(solns)
-    mapping = [] # compute mapping between Hilbert indices and 2Ds
-    for j in 1:Ly # length of parameter sweep 1
-        for i in 1:Lx # length of parameter sweep 2
-            X = [i, j]
+    mapping = Vector{Tuple{Int,Tuple{Int,Int}}}(undef, Lx * Ly)
+    X = [0, 0]
+    k = 0
+    for j in 1:Ly
+        for i in 1:Lx
+            k += 1
+            X[1] = i
+            X[2] = j
             h = encode_hilbert(Simple2D(Int), X)
-            X .= 0
-            push!(mapping, (h => decode_hilbert!(Simple2D(Int), X, h)))
+            mapping[k] = (h, (i, j))
         end
     end
-    # sort along the Hilbert curve. Now we can iterate over these indexes
-    return idx_pairs = [el[2] for el in sort(mapping)]
+    sort!(mapping; by=first)
+    return Tuple{Int,Int}[el[2] for el in mapping]
 end
 
 "Generates a list of index pairs for a 2D array of solutions."
 function naive_indices(solns::Solutions(T)) where {T}
-    idx_pairs = []
-    for i in 1:size(solns, 1)
-        for j in 1:size(solns, 2)
-            push!(idx_pairs, [i, j])
+    Lx, Ly = size(solns)
+    idx_pairs = Vector{Tuple{Int,Int}}(undef, Lx * Ly)
+    k = 0
+    for i in 1:Lx
+        for j in 1:Ly
+            k += 1
+            idx_pairs[k] = (i, j)
         end
     end
     return idx_pairs
@@ -149,17 +279,10 @@ end
 "Returns all neighbors of a point in a 2D grid, including diagonal ones."
 function get_nn_2D(idx::Vector{Int}, Nx::Int, Ny::Int)
     x, y = idx[1], idx[2]
-    max_n = 1
-    neighbors = []
-    for x2 in (x - max_n):(x + max_n)
-        for y2 in (y - max_n):(y + max_n)
-            if (0 < x <= Nx) &&
-                (0 < y <= Ny) &&
-                (x != x2 || y != y2) &&
-                (1 <= x2 <= Nx) &&
-                (1 <= y2 <= Ny)
-                push!(neighbors, [x2, y2])
-            end
+    neighbors = Vector{Int}[]
+    for x2 in max(1, x - 1):min(Nx, x + 1)
+        for y2 in max(1, y - 1):min(Ny, y + 1)
+            (x != x2 || y != y2) && push!(neighbors, [x2, y2])
         end
     end
     return neighbors
@@ -176,21 +299,29 @@ Options are `:hilbert` and `:nearest`. The `show_progress` keyword argument indi
 whether a progress bar should be displayed.
 """
 function sort_2D(solns::Solutions(T); sorting=:nearest, show_progress=true) where {T}
-    """match each 2D solution with all its surrounding neighbors, including the diagonal ones"""
-    # determine a trajectory in 2D space where nodes will be visited
-    idx_pairs = if sorting == :hilbert # propagating matching of solutions along a hilbert_curve in 2D
+    idx_pairs = if sorting == :hilbert
         hilbert_indices(solns)
-    elseif sorting == :nearest # propagate matching of solutions along rows
+    elseif sorting == :nearest
         naive_indices(solns)
     else
         error("Unknown sorting method: $(sorting). Use :hilbert or :nearest.")
     end
 
-    # infinite solutions are ignored by the align_pair function.
-    # This trick allows a consistent ordering "propagation"
-    sorted_solns = Inf .* copy(solns)
+    Nx, Ny = size(solns)
+    sorted_solns = similar(solns)
+    visited = falses(Nx, Ny)
     # prefer real solution at first position
-    sorted_solns[1, 1] = sort(solns[1, 1]; by=x -> abs.(imag(x)))
+    i0, j0 = idx_pairs[1]
+    sorted_solns[i0, j0] = sort(solns[i0, j0]; by=x -> abs.(imag(x)))
+    visited[i0, j0] = true
+
+    n = length(solns[1, 1])
+    dist_buf = Matrix{Float64}(undef, n, n)
+    best_col = Vector{Int}(undef, n)
+    best_val = Vector{Float64}(undef, n)
+    matched = falses(n)
+    matched_ref = falses(n)
+    order = Vector{Int}(undef, n)
 
     bar = if show_progress
         Progress(
@@ -202,23 +333,49 @@ function sort_2D(solns::Solutions(T); sorting=:nearest, show_progress=true) wher
     else
         nothing
     end
-    for i in 1:(length(idx_pairs) - 1)
+    for idx in 2:length(idx_pairs)
         isnothing(bar) || ProgressMeter.next!(bar)
-        neighbors = get_nn_2D(idx_pairs[i + 1], size(solns, 1), size(solns, 2))
-        reference = [sorted_solns[ind...] for ind in neighbors]
-        matched_indices = align_pair(reference, solns[idx_pairs[i + 1]...])
-        next_indices = getindex.(matched_indices, 2)
-        sorted_solns[idx_pairs[i + 1]...] = (solns[idx_pairs[i + 1]...])[next_indices]
+        x, y = idx_pairs[idx]
+        cur = solns[x, y]
+        fill!(dist_buf, Inf)
+        for x2 in max(1, x - 1):min(Nx, x + 1), y2 in max(1, y - 1):min(Ny, y + 1)
+            if (x2 != x || y2 != y) && visited[x2, y2]
+                _min_sq_distances!(dist_buf, sorted_solns[x2, y2], cur)
+            end
+        end
+        _align_from_distances!(order, dist_buf, best_col, best_val, matched, matched_ref)
+        sorted_solns[x, y] = cur[order]
+        visited[x, y] = true
     end
     return sorted_solns
 end
 
 "Finds the order of solution branches based on the classification."
 function find_branch_order(classification::Vector{BitVector})
-    branches = [getindex.(classification, k) for k in 1:length(classification[1])]
-    indices = replace(findfirst.(branches), nothing => Inf)
-    negative = findall(x -> x == Inf, indices) # branches not true anywhere - leave out
-    return order = setdiff(sortperm(indices), negative)
+    n_branches = length(classification[1])
+    first_pos = Vector{Int}(undef, n_branches)
+    n_active = 0
+    for k in 1:n_branches
+        pos = 0
+        for (i, bv) in enumerate(classification)
+            if bv[k]
+                pos = i
+                break
+            end
+        end
+        first_pos[k] = pos
+        pos > 0 && (n_active += 1)
+    end
+    active = Vector{Int}(undef, n_active)
+    j = 0
+    for k in 1:n_branches
+        if first_pos[k] > 0
+            j += 1
+            active[j] = k
+        end
+    end
+    sort!(active; by=k -> first_pos[k])
+    return active
 end
 
 find_branch_order(classification) = collect(1:length(classification[1]))
