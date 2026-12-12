@@ -9,6 +9,8 @@ Mech. Anal. 20 (1965), 120-152.
 """
 
 const _ScalarFn = FunctionWrapper{Float64,Tuple{Vector{Float64}}}
+const _VecFn = FunctionWrapper{Vector{Float64},Tuple{Vector{Float64}}}
+const _MatFn = FunctionWrapper{Matrix{Float64},Tuple{Vector{Float64}}}
 
 struct _MonomialBound
     degree::Int
@@ -22,33 +24,50 @@ struct _AnsatzComponent
     sin_fn::_ScalarFn
 end
 
-struct _ODEVerifier{FM,FN,FJX,FJDX}
+struct _ODEVerifier
     n::Int
     has_velocity_nonlinearity::Bool
     max_degree::Int
-    M_fn::FM
-    N_fn::FN
-    dN_dx_fn::FJX
-    dN_ddx_fn::FJDX
+    M_fn::_MatFn
+    N_fn::_VecFn
+    dN_dx_fn::_MatFn
+    dN_ddx_fn::_MatFn
     monomials::Vector{Vector{_MonomialBound}} # per equation i in 1:n
     ansatz::Vector{Vector{_AnsatzComponent}}  # per natural variable j in 1:n
 end
 
-# Exact complex Fourier coefficients c_k = (1/N) Σ_{m=0}^{N-1} f(t_m) exp(-2πi k m / N)
-# for k in -Kmax:Kmax, assuming N > 2 * Kmax.
-function _dft_modes(vals::AbstractVector{<:Number}, Kmax::Int)
-    N = length(vals)
-    out = Dict{Int,ComplexF64}()
+# Precompute complex DFT matrix E[k+1, m+1] = (1/N) * exp(-2πi k m / N) for k in 0:Kmax.
+function _dft_matrix(Kmax::Int, N::Int)
+    E = Matrix{ComplexF64}(undef, Kmax + 1, N)
     invN = 1.0 / N
-    for k in (-Kmax):Kmax
-        s = 0.0 + 0.0im
-        θ_step = -2π * k * invN
-        for m in 0:(N - 1)
-            s += vals[m + 1] * cis(θ_step * m)
+    for m in 0:(N - 1)
+        E[1, m + 1] = invN
+        if Kmax >= 1
+            step = cis(-2π * m * invN)
+            cur = step * invN
+            for k in 1:Kmax
+                E[k + 1, m + 1] = cur
+                cur *= step
+            end
         end
-        val = s * invN
+    end
+    return E
+end
+
+# Exact complex Fourier coefficients of a real periodic signal on N equispaced points
+# for k in -Kmax:Kmax, assuming N > 2 * Kmax.
+function _dft_modes(vals::Vector{Float64}, E_dft::Matrix{ComplexF64})
+    c = E_dft * vals
+    Kmax = length(c) - 1
+    out = Dict{Int,ComplexF64}()
+    if abs(c[1]) > 1e-15
+        out[0] = complex(real(c[1]))
+    end
+    for k in 1:Kmax
+        val = c[k + 1]
         if abs(val) > 1e-15
             out[k] = val
+            out[-k] = conj(val)
         end
     end
     return out
@@ -75,7 +94,13 @@ end
 function _compile_vector(exprs::Vector{Num}, vars::Vector{Num}; rules)
     sub = Num[substitute_all(e, rules) for e in exprs]
     fn = Symbolics.build_function(sub, vars; expression=Val(false), cse=true)
-    return fn isa Tuple ? fn[1] : fn
+    f = fn isa Tuple ? fn[1] : fn
+    return _VecFn(v -> Float64.(real.(f(v))))
+end
+
+function _compile_real_matrix(mat::Matrix{Num}, vars::Vector{Num}; rules)
+    fn = compile_matrix(mat, vars; rules)
+    return _MatFn(v -> Float64.(real.(fn(v))))
 end
 
 function _extract_monomial_bounds(
@@ -170,7 +195,7 @@ function _build_ode_verifier(res::Result)
     for i in 1:n, j in 1:n
         M_mat[i, j] = Symbolics.expand_derivatives(d(E_syms[i], DDX[j]))
     end
-    M_fn = compile_matrix(M_mat, swept_syms; rules)
+    M_fn = _compile_real_matrix(M_mat, swept_syms; rules)
 
     # Remaining part N = E - M * DDX (evaluated at DDX = 0)
     zero_ddx = Dict(DDX .=> 0)
@@ -186,8 +211,8 @@ function _build_ode_verifier(res::Result)
         dN_dx_mat[i, j] = Symbolics.expand_derivatives(d(N_syms[i], X[j]))
         dN_ddx_mat[i, j] = Symbolics.expand_derivatives(d(N_syms[i], DX[j]))
     end
-    dN_dx_fn = compile_matrix(dN_dx_mat, eval_vars; rules)
-    dN_ddx_fn = compile_matrix(dN_ddx_mat, eval_vars; rules)
+    dN_dx_fn = _compile_real_matrix(dN_dx_mat, eval_vars; rules)
+    dN_ddx_fn = _compile_real_matrix(dN_ddx_mat, eval_vars; rules)
 
     monomials = [
         _extract_monomial_bounds(N_syms[i], X, DX, t_sym, swept_syms, rules) for i in 1:n
@@ -334,81 +359,55 @@ function _solve_radii_polynomial(
     return (true, a_hi)
 end
 
-function _certify_single_root(
+function _assemble_fourier_system(
     v::_ODEVerifier,
-    free_vals::Vector{Float64},
+    a_cur::Vector{Dict{Int,ComplexF64}},
+    M_mat::Matrix{Float64},
+    C_avg::Matrix{Float64},
+    K_avg::Matrix{Float64},
     swept_vals::Vector{Float64},
-    max_harmonic::Union{Nothing,Int},
+    ω::Float64,
+    M_cert::Int,
+    Kmax::Int,
+    N_fft::Int,
+    E_dft::Matrix{ComplexF64},
 )
     n = v.n
-    # 1. Reconstruct Fourier candidate a_bar from ansatz
-    freqs = Float64[]
-    raw_comps = Vector{Vector{Tuple{Float64,Float64,Float64}}}(undef, n)
-    for j in 1:n
-        raw_comps[j] = Tuple{Float64,Float64,Float64}[]
-        for ac in v.ansatz[j]
-            f = Float64(real(ac.freq_fn(swept_vals)))
-            c = Float64(real(ac.cos_fn(free_vals)))
-            s = Float64(real(ac.sin_fn(free_vals)))
-            push!(freqs, f)
-            push!(raw_comps[j], (f, c, s))
-        end
-    end
-    ω = _base_frequency(freqs)
-
-    a_bar = [Dict{Int,ComplexF64}() for _ in 1:n]
-    M0 = 0
-    for j in 1:n, (f, c, s) in raw_comps[j]
-        k = round(Int, f / ω)
-        M0 = max(M0, abs(k))
-        if k == 0
-            a_bar[j][0] = get(a_bar[j], 0, 0.0im) + c
-        else
-            a_bar[j][k] = get(a_bar[j], k, 0.0im) + (c - im * s) / 2
-            a_bar[j][-k] = get(a_bar[j], -k, 0.0im) + (c + im * s) / 2
-        end
-    end
-
-    M_cert = isnothing(max_harmonic) ? max(3 * M0, 15) : max(max_harmonic, M0)
-    # Alias-free DFT size: covers residual up to d*M0 + forcing harmonics (buffer +8)
-    Kmax = max(v.max_degree * M0 + 8, M_cert + 4)
-    N_fft = max(64, 2 * Kmax + 2)
     T = 2π / ω
-
-    # 2. Evaluate constant mass matrix M and time-averaged linear matrices C, K at zero state
-    M_mat = Float64.(real.(v.M_fn(swept_vals)))
-    C_avg = zeros(Float64, n, n)
-    K_avg = zeros(Float64, n, n)
-    zero_state = zeros(Float64, 2n)
-    tp_buf = Vector{Float64}(undef, 2n + 1 + length(swept_vals))
-    tp_buf[1:(2n)] .= 0.0
-    tp_buf[(2n + 2):end] .= swept_vals
-    for m in 0:(N_fft - 1)
-        tp_buf[2n + 1] = m * T / N_fft
-        K_avg .+= Float64.(real.(v.dN_dx_fn(tp_buf)))
-        C_avg .+= Float64.(real.(v.dN_ddx_fn(tp_buf)))
-    end
-    K_avg ./= N_fft
-    C_avg ./= N_fft
-
-    # 3. Evaluate candidate x(t_m), dx(t_m) and residual / Jacobians on the DFT grid
     res_grid = [Vector{Float64}(undef, N_fft) for _ in 1:n]
     J_x_grid = [Vector{Float64}(undef, N_fft) for _ in 1:n, _ in 1:n]
     J_dx_grid = [Vector{Float64}(undef, N_fft) for _ in 1:n, _ in 1:n]
 
+    tp_buf = Vector{Float64}(undef, 2n + 1 + length(swept_vals))
+    tp_buf[(2n + 2):end] .= swept_vals
     x_t = zeros(Float64, n)
     dx_t = zeros(Float64, n)
     ddx_t = zeros(Float64, n)
+
+    # Extract active non-negative modes (using conjugate symmetry a[-k] = conj(a[k]))
+    active_modes = [Tuple{Int,ComplexF64}[] for _ in 1:n]
+    for j in 1:n
+        for (k, ak) in a_cur[j]
+            k >= 0 && push!(active_modes[j], (k, ak))
+        end
+    end
+
     for m in 0:(N_fft - 1)
         tm = m * T / N_fft
         for j in 1:n
             xv = 0.0; dxv = 0.0; ddxv = 0.0
-            for (k, ak) in a_bar[j]
-                e = cis(k * ω * tm)
-                term = ak * e
-                xv += real(term)
-                dxv += real((im * k * ω) * term)
-                ddxv += real((-(k * ω)^2) * term)
+            for (k, ak) in active_modes[j]
+                if k == 0
+                    xv += real(ak)
+                else
+                    # E_dft[k+1, m+1] = exp(-i k ω tm) / N_fft
+                    e = conj(E_dft[k + 1, m + 1]) * N_fft
+                    term = ak * e
+                    kw = k * ω
+                    xv += 2.0 * real(term)
+                    dxv += 2.0 * real((im * kw) * term)
+                    ddxv += 2.0 * real((-(kw^2)) * term)
+                end
             end
             x_t[j] = xv; dx_t[j] = dxv; ddx_t[j] = ddxv
         end
@@ -425,29 +424,29 @@ function _certify_single_root(
         dNx = Float64.(real.(v.dN_dx_fn(tp_buf)))
         dNdx = Float64.(real.(v.dN_ddx_fn(tp_buf)))
         for i in 1:n, j in 1:n
-            # Subtract constant linear part C_avg, K_avg to isolate nonlinear + parametric coupling
             J_x_grid[i, j][m + 1] = dNx[i, j] - K_avg[i, j]
             J_dx_grid[i, j][m + 1] = dNdx[i, j] - C_avg[i, j]
         end
     end
 
-    # 4. Exact Fourier coefficients of residual F(a_bar) and coupling matrices Q_x, Q_dx
-    F_hat = [_dft_modes(res_grid[i], Kmax) for i in 1:n]
-    Q_x = [_dft_modes(J_x_grid[i, j], Kmax) for i in 1:n, j in 1:n]
-    Q_dx = [_dft_modes(J_dx_grid[i, j], Kmax) for i in 1:n, j in 1:n]
+    F_hat = [_dft_modes(res_grid[i], E_dft) for i in 1:n]
+    Q_x = [_dft_modes(J_x_grid[i, j], E_dft) for i in 1:n, j in 1:n]
+    Q_dx = [_dft_modes(J_dx_grid[i, j], E_dft) for i in 1:n, j in 1:n]
 
-    # 5. Assemble finite Jacobian DF_M on |k| <= M_cert (size N_fin = n * (2M_cert + 1))
     modes = (-M_cert):M_cert
-    nmodes = length(modes)
-    N_fin = n * nmodes
+    N_fin = n * length(modes)
     mode_idx(i, k) = (k + M_cert) * n + i
     L_op(k) = (-(k * ω)^2) .* M_mat .+ (im * k * ω) .* C_avg .+ K_avg
 
+    F_M_vec = zeros(ComplexF64, N_fin)
     DF_M = zeros(ComplexF64, N_fin, N_fin)
     for k in modes
         Lk = L_op(k)
-        for i in 1:n, j in 1:n
-            DF_M[mode_idx(i, k), mode_idx(j, k)] += Lk[i, j]
+        for i in 1:n
+            F_M_vec[mode_idx(i, k)] = get(F_hat[i], k, 0.0im)
+            for j in 1:n
+                DF_M[mode_idx(i, k), mode_idx(j, k)] += Lk[i, j]
+            end
         end
         for l in modes
             dk = k - l
@@ -461,17 +460,242 @@ function _certify_single_root(
         end
     end
 
-    minimum(svdvals(DF_M)) < 1e-13 && return (false, Inf)
+    return F_hat, Q_x, Q_dx, F_M_vec, DF_M
+end
+
+function _fourier_newton_refine(
+    v::_ODEVerifier,
+    a_bar::Vector{Dict{Int,ComplexF64}},
+    kept_modes::Vector{Set{Int}},
+    M_mat::Matrix{Float64},
+    C_avg::Matrix{Float64},
+    K_avg::Matrix{Float64},
+    swept_vals::Vector{Float64},
+    ω::Float64,
+    M_cert::Int,
+    Kmax::Int,
+    N_fft::Int,
+    E_dft::Matrix{ComplexF64};
+    maxiter::Int=15,
+)
+    n = v.n
+    modes = (-M_cert):M_cert
+    N_fin = n * length(modes)
+    mode_idx(i, k) = (k + M_cert) * n + i
+
+    a_cur = [copy(a_bar[j]) for j in 1:n]
+    F_hat, Q_x, Q_dx, F_M_vec, DF_M = _assemble_fourier_system(
+        v, a_cur, M_mat, C_avg, K_avg, swept_vals, ω, M_cert, Kmax, N_fft, E_dft
+    )
+
+    # Stage 1a: Lyapunov-Schmidt tail warm-start (2 frozen-kept steps).
+    # Populates omitted harmonics a_tail(a_kept) without shifting a_kept, preventing
+    # Newton from jumping across nearby folds on low-harmonic HB branches.
+    tail_idx = Int[
+        mode_idx(j, k) for k in modes for j in 1:n if !(k in kept_modes[j])
+    ]
+    if !isempty(tail_idx)
+        for _ in 1:2
+            F_tail = F_M_vec[tail_idx]
+            sqrt(sum(abs2, F_tail)) < 1e-10 && break
+            DF_tail_lu = LinearAlgebra.lu(DF_M[tail_idx, tail_idx]; check=false)
+            LinearAlgebra.issuccess(DF_tail_lu) || break
+            da_tail = DF_tail_lu \ F_tail
+            all(isfinite, da_tail) || break
+            da_norm = sqrt(sum(abs2, da_tail))
+            step = da_norm > 1.0 ? 1.0 / da_norm : 1.0
+            da_full = zeros(ComplexF64, N_fin)
+            da_full[tail_idx] .= da_tail
+            a_next = [Dict{Int,ComplexF64}() for _ in 1:n]
+            for j in 1:n, k in 0:M_cert
+                if k == 0
+                    val = real(get(a_cur[j], 0, 0.0im) - step * da_full[mode_idx(j, 0)])
+                    abs(val) > 1e-15 && (a_next[j][0] = complex(val))
+                else
+                    vp = get(a_cur[j], k, 0.0im) - step * da_full[mode_idx(j, k)]
+                    vm = get(a_cur[j], -k, 0.0im) - step * da_full[mode_idx(j, -k)]
+                    avg = 0.5 * (vp + conj(vm))
+                    if abs(avg) > 1e-15
+                        a_next[j][k] = avg
+                        a_next[j][-k] = conj(avg)
+                    end
+                end
+            end
+            F_hat2, Q_x2, Q_dx2, F_M_vec2, DF_M2 = _assemble_fourier_system(
+                v, a_next, M_mat, C_avg, K_avg, swept_vals, ω, M_cert, Kmax, N_fft, E_dft
+            )
+            if sqrt(sum(abs2, F_M_vec2[tail_idx])) < sqrt(sum(abs2, F_tail))
+                a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M =
+                    a_next, F_hat2, Q_x2, Q_dx2, F_M_vec2, DF_M2
+            else
+                break
+            end
+        end
+    end
+
+    for _ in 1:maxiter
+        res_norm = sqrt(sum(abs2, F_M_vec))
+        res_norm < 1e-10 && break
+        F_lu = LinearAlgebra.lu(DF_M; check=false)
+        LinearAlgebra.issuccess(F_lu) || return (false, a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M)
+        da = F_lu \ F_M_vec
+        all(isfinite, da) || return (false, a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M)
+        da_norm = sqrt(sum(abs2, da))
+        step = da_norm > 1.0 ? 1.0 / da_norm : 1.0
+
+        # Apply damped step with conjugate symmetry a[-k] = conj(a[k])
+        a_next = [Dict{Int,ComplexF64}() for _ in 1:n]
+        for j in 1:n, k in 0:M_cert
+            if k == 0
+                val = real(get(a_cur[j], 0, 0.0im) - step * da[mode_idx(j, 0)])
+                abs(val) > 1e-15 && (a_next[j][0] = complex(val))
+            else
+                vp = get(a_cur[j], k, 0.0im) - step * da[mode_idx(j, k)]
+                vm = get(a_cur[j], -k, 0.0im) - step * da[mode_idx(j, -k)]
+                avg = 0.5 * (vp + conj(vm))
+                if abs(avg) > 1e-15
+                    a_next[j][k] = avg
+                    a_next[j][-k] = conj(avg)
+                end
+            end
+        end
+
+        F_hat2, Q_x2, Q_dx2, F_M_vec2, DF_M2 = _assemble_fourier_system(
+            v, a_next, M_mat, C_avg, K_avg, swept_vals, ω, M_cert, Kmax, N_fft, E_dft
+        )
+        if sqrt(sum(abs2, F_M_vec2)) > 5.0 * res_norm + 1e-8
+            # One backtracking halving
+            step *= 0.5
+            a_next = [Dict{Int,ComplexF64}() for _ in 1:n]
+            for j in 1:n, k in 0:M_cert
+                if k == 0
+                    val = real(get(a_cur[j], 0, 0.0im) - step * da[mode_idx(j, 0)])
+                    abs(val) > 1e-15 && (a_next[j][0] = complex(val))
+                else
+                    vp = get(a_cur[j], k, 0.0im) - step * da[mode_idx(j, k)]
+                    vm = get(a_cur[j], -k, 0.0im) - step * da[mode_idx(j, -k)]
+                    avg = 0.5 * (vp + conj(vm))
+                    if abs(avg) > 1e-15
+                        a_next[j][k] = avg
+                        a_next[j][-k] = conj(avg)
+                    end
+                end
+            end
+            F_hat2, Q_x2, Q_dx2, F_M_vec2, DF_M2 = _assemble_fourier_system(
+                v, a_next, M_mat, C_avg, K_avg, swept_vals, ω, M_cert, Kmax, N_fft, E_dft
+            )
+        end
+        a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M = a_next, F_hat2, Q_x2, Q_dx2, F_M_vec2, DF_M2
+        any(d -> sum(abs, values(d); init=0.0) > 1e3, a_cur) && return (false, a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M)
+    end
+
+    converged = sqrt(sum(abs2, F_M_vec)) < 1e-8
+    return (converged, a_cur, F_hat, Q_x, Q_dx, F_M_vec, DF_M)
+end
+
+function _certify_single_root(
+    v::_ODEVerifier,
+    free_vals::Vector{Float64},
+    swept_vals::Vector{Float64},
+    max_harmonic::Union{Nothing,Int};
+    refine::Bool=true,
+    max_shift::Float64=0.5,
+)
+    n = v.n
+    # 1. Reconstruct Fourier candidate a_bar from ansatz
+    freqs = Float64[]
+    raw_comps = Vector{Vector{Tuple{Float64,Float64,Float64}}}(undef, n)
+    for j in 1:n
+        raw_comps[j] = Tuple{Float64,Float64,Float64}[]
+        for ac in v.ansatz[j]
+            f = ac.freq_fn(swept_vals)
+            c = ac.cos_fn(free_vals)
+            s = ac.sin_fn(free_vals)
+            push!(freqs, f)
+            push!(raw_comps[j], (f, c, s))
+        end
+    end
+    ω = _base_frequency(freqs)
+
+    a_bar = [Dict{Int,ComplexF64}() for _ in 1:n]
+    kept_modes = [Set{Int}() for _ in 1:n]
+    M0 = 0
+    for j in 1:n, (f, c, s) in raw_comps[j]
+        k = round(Int, f / ω)
+        M0 = max(M0, abs(k))
+        push!(kept_modes[j], k, -k)
+        if k == 0
+            a_bar[j][0] = get(a_bar[j], 0, 0.0im) + c
+        else
+            a_bar[j][k] = get(a_bar[j], k, 0.0im) + (c - im * s) / 2
+            a_bar[j][-k] = get(a_bar[j], -k, 0.0im) + (c + im * s) / 2
+        end
+    end
+
+    M_cert = if isnothing(max_harmonic)
+        min(25, max(3 * M0, ceil(Int, 8.0 / ω), 11))
+    else
+        max(max_harmonic, M0)
+    end
+    # Alias-free DFT size: covers residual up to d*M_cert (when refining) or d*M0
+    M_active = refine ? M_cert : M0
+    Kmax = max(v.max_degree * M_active + 4, M_cert + 4)
+    N_fft = max(64, 2 * Kmax + 2)
+    T = 2π / ω
+    E_dft = _dft_matrix(Kmax, N_fft)
+
+    # 2. Evaluate constant mass matrix M and time-averaged linear matrices C, K at zero state
+    M_mat = Float64.(real.(v.M_fn(swept_vals)))
+    C_avg = zeros(Float64, n, n)
+    K_avg = zeros(Float64, n, n)
+    tp_buf = Vector{Float64}(undef, 2n + 1 + length(swept_vals))
+    tp_buf[1:(2n)] .= 0.0
+    tp_buf[(2n + 2):end] .= swept_vals
+    for m in 0:(N_fft - 1)
+        tp_buf[2n + 1] = m * T / N_fft
+        K_avg .+= Float64.(real.(v.dN_dx_fn(tp_buf)))
+        C_avg .+= Float64.(real.(v.dN_ddx_fn(tp_buf)))
+    end
+    K_avg ./= N_fft
+    C_avg ./= N_fft
+
+    # 3. Assemble (and optionally refine via algebraic Fourier-Newton)
+    a_cert = a_bar
+    if refine
+        conv, a_ref, F_hat, Q_x, Q_dx, F_M_vec, DF_M = _fourier_newton_refine(
+            v, a_bar, kept_modes, M_mat, C_avg, K_avg, swept_vals, ω, M_cert, Kmax, N_fft, E_dft
+        )
+        conv || return (false, Inf, a_ref, Inf)
+        # Check branch persistence on the retained harmonics
+        kept_diff_sq = 0.0
+        kept_base_sq = 0.0
+        for j in 1:n, k in kept_modes[j]
+            v0 = get(a_bar[j], k, 0.0im)
+            v1 = get(a_ref[j], k, 0.0im)
+            kept_diff_sq += abs2(v1 - v0)
+            kept_base_sq += abs2(v0)
+        end
+        shift_kept = sqrt(kept_diff_sq) / max(sqrt(kept_base_sq), 1e-12)
+        shift_kept < max_shift || return (false, Inf, a_ref, Inf)
+        a_cert = a_ref
+    else
+        F_hat, Q_x, Q_dx, F_M_vec, DF_M = _assemble_fourier_system(
+            v, a_bar, M_mat, C_avg, K_avg, swept_vals, ω, M_cert, Kmax, N_fft, E_dft
+        )
+    end
+
+    modes = (-M_cert):M_cert
+    N_fin = n * length(modes)
+    mode_idx(i, k) = (k + M_cert) * n + i
+    L_op(k) = (-(k * ω)^2) .* M_mat .+ (im * k * ω) .* C_avg .+ K_avg
+
+    minimum(svdvals(DF_M)) < 1e-13 && return (false, Inf, a_cert, Inf)
     A_M = inv(DF_M)
 
     # Weight function for Banach space norm: w(k) = 1 (or max(1, |k|ω) if velocity nonlinearities)
     w_k(k) = v.has_velocity_nonlinearity ? max(1.0, abs(k) * ω) : 1.0
 
-    # 6. Y0 = ||A F(a_bar)||
-    F_M_vec = zeros(ComplexF64, N_fin)
-    for k in modes, i in 1:n
-        F_M_vec[mode_idx(i, k)] = get(F_hat[i], k, 0.0im)
-    end
+    # 6. Y0 = ||A F(a_cert)||
     AF_fin = A_M * F_M_vec
     Y0_fin = 0.0
     for k in modes, i in 1:n
@@ -483,7 +707,7 @@ function _certify_single_root(
         fk = ComplexF64[get(F_hat[i], k, 0.0im) for i in 1:n]
         all(iszero, fk) && continue
         Lk = L_op(k)
-        minimum(svdvals(Lk)) < 1e-13 && return (false, Inf)
+        minimum(svdvals(Lk)) < 1e-13 && return (false, Inf, a_cert, Inf)
         Y0_tail += w_k(k) * sum(abs, Lk \ fk)
     end
     Y0 = Y0_fin + Y0_tail
@@ -492,10 +716,9 @@ function _certify_single_root(
     tail_L_inv = _tail_inverse_bound(
         M_mat, C_avg, K_avg, ω, M_cert; weight_vel=v.has_velocity_nonlinearity
     )
-    isfinite(tail_L_inv) || return (false, Inf)
+    isfinite(tail_L_inv) || return (false, Inf, a_cert, Inf)
 
     # 8. Z1 bound = max(Z1_f2t, Z1_t2f + Z1_t2t)
-    # 8a. finite-to-tail
     Z1_f2t = 0.0
     for l in modes, j in 1:n
         col_norm = 0.0
@@ -513,7 +736,6 @@ function _certify_single_root(
         col_norm > Z1_f2t && (Z1_f2t = col_norm)
     end
 
-    # 8b. tail-to-finite (for each tail mode l with M_cert < |l| <= M_cert + Kmax)
     Z1_t2f = 0.0
     L_lim = M_cert + Kmax
     for l in (-L_lim):L_lim
@@ -542,7 +764,6 @@ function _certify_single_root(
         end
     end
 
-    # 8c. tail-to-tail: tail_L_inv * max_j sum_i (||Q_x[i,j]||_1 + ||Q_dx[i,j]||_1)
     Q_norm = 0.0
     for j in 1:n
         s = 0.0
@@ -551,8 +772,7 @@ function _certify_single_root(
             if v.has_velocity_nonlinearity
                 s += sum(abs, values(Q_dx[i, j]); init=0.0)
             elseif !isempty(Q_dx[i, j])
-                # Time-varying linear damping without velocity weight: cannot bound tail in unweighted l^1
-                return (false, Inf)
+                return (false, Inf, a_cert, Inf)
             end
         end
         s > Q_norm && (Q_norm = s)
@@ -571,9 +791,9 @@ function _certify_single_root(
     end
     A_norm = max(A_M_norm, tail_L_inv)
 
-    # 10. ||a_bar||_X and degree-p monomial coefficient bounds
+    # 10. ||a_cert||_X and degree-p monomial coefficient bounds
     a_norm = sum(
-        sum(w_k(k) * abs(ak) for (k, ak) in a_bar[j]; init=0.0) for j in 1:n; init=0.0
+        sum(w_k(k) * abs(ak) for (k, ak) in a_cert[j]; init=0.0) for j in 1:n; init=0.0
     )
     deg_map = Dict{Int,Float64}()
     tp_c = Vector{Float64}(undef, 1 + length(swept_vals))
@@ -582,35 +802,59 @@ function _certify_single_root(
     for i in 1:n, mb in v.monomials[i]
         for m in 0:(N_fft - 1)
             tp_c[1] = m * T / N_fft
-            c_grid[m + 1] = Float64(real(mb.coeff_fn(tp_c)))
+            c_grid[m + 1] = mb.coeff_fn(tp_c)
         end
-        c_l1 = sum(abs, values(_dft_modes(c_grid, Kmax)); init=0.0)
+        c_l1 = sum(abs, values(_dft_modes(c_grid, E_dft)); init=0.0)
         deg_map[mb.degree] = get(deg_map, mb.degree, 0.0) + c_l1
     end
     deg_coeffs = sort!(collect(deg_map); by=first)
 
-    return _solve_radii_polynomial(Y0, Z1, A_norm, a_norm, deg_coeffs)
+    ok, r_ref = _solve_radii_polynomial(Y0, Z1, A_norm, a_norm, deg_coeffs)
+    ok || return (false, Inf, a_cert, Inf)
+
+    # Distance from original HB root a_bar to refined orbit a_cert in l^1 (bounds L_inf!)
+    refine_dist = 0.0
+    for j in 1:n
+        all_k = union(keys(a_bar[j]), keys(a_cert[j]))
+        for k in all_k
+            refine_dist += abs(get(a_cert[j], k, 0.0im) - get(a_bar[j], k, 0.0im))
+        end
+    end
+    return (true, refine_dist + r_ref, a_cert, refine_dist)
+end
+
+function _orbit_distance(a1::Vector{Dict{Int,ComplexF64}}, a2::Vector{Dict{Int,ComplexF64}})
+    d = 0.0
+    for j in eachindex(a1)
+        for k in union(keys(a1[j]), keys(a2[j]))
+            d += abs(get(a1[j], k, 0.0im) - get(a2[j], k, 0.0im))
+        end
+    end
+    return d
 end
 
 """
 $(TYPEDSIGNATURES)
 
 Certify which physical steady states in `res` correspond to genuine periodic orbits of the
-underlying `DifferentialEquation` using the Fourier-space ``\\ell^1`` radii-polynomial
-(Urabe / Newton-Kantorovich) theorem.
+underlying `DifferentialEquation` using algebraic Fourier-Newton refinement followed by the
+Fourier-space ``\\ell^1`` radii-polynomial (Urabe / Newton-Kantorovich) theorem.
 
 Stores the resulting boolean classification under `res.classes["verified"]` and returns an
 array of rigorous ``L^\\infty`` error bounds (in the same shape as `res.solutions`): if a
 solution is certified with radius `r`, there exists a unique exact periodic orbit
 ``x^*(t)`` of the original ODE satisfying ``\\|x^* - \\bar{x}\\|_\\infty \\le r``.
-Uncertified physical solutions receive `Inf` (indicating either a spurious truncation root
-or insufficient harmonics to certify), and non-physical solutions receive `NaN`.
+Uncertified physical solutions receive `Inf`, and non-physical solutions receive `NaN`.
 
-`max_harmonic`: finite Fourier cutoff used to invert the linearized Hill operator (defaults
-to `max(3 * M_0, 15)` where `M_0` is the highest harmonic in `eom.ansatz`).
+Keywords:
+- `refine=true`: refine each candidate via damped Fourier-Newton on the exact ODE before
+  certifying (and deduplicate multiple HB roots that converge to the same exact orbit),
+  allowing low-harmonic HB branches to be certified while still rejecting spurious roots.
+- `max_harmonic=nothing`: finite Fourier cutoff used for refinement and Hill-matrix
+  inversion (defaults to `min(25, max(3 * M_0, ceil(Int, 8 / ω), 11))`).
 """
 function certify_solutions!(
-    res::Result{D,S}; max_harmonic::Union{Nothing,Int}=nothing
+    res::Result{D,S}; max_harmonic::Union{Nothing,Int}=nothing, refine::Bool=true
 ) where {D,S}
     verifier = _build_ode_verifier(res)
     pars = collect(values(res.swept_parameters))
@@ -625,6 +869,9 @@ function certify_solutions!(
         swept_vals = Float64[Float64(real(pars[i][idx[i]])) for i in 1:n_pars]
         free_vals = Vector{Float64}(undef, n_vars + n_pars)
         free_vals[(n_vars + 1):end] .= swept_vals
+
+        # Track certified orbits at this parameter point to deduplicate
+        certified_orbits = Tuple{Int,Vector{Dict{Int,ComplexF64}},Float64}[]
         for b in 1:branch_count(res)
             sol = res.solutions[idx][b]
             is_p = isnothing(phys_class) ? _is_physical(sol) : phys_class[idx][b]
@@ -634,9 +881,34 @@ function certify_solutions!(
                 continue
             end
             free_vals[1:n_vars] .= real.(sol)
-            ok, r = _certify_single_root(verifier, free_vals, swept_vals, max_harmonic)
-            verified[idx][b] = ok
-            radii[idx][b] = r
+            ok, r, a_cert, ref_dist = _certify_single_root(
+                verifier, free_vals, swept_vals, max_harmonic; refine
+            )
+            if ok
+                # Check if another branch already certified this exact orbit
+                dup = findfirst(
+                    entry -> _orbit_distance(entry[2], a_cert) < 1e-4, certified_orbits
+                )
+                if isnothing(dup)
+                    push!(certified_orbits, (b, a_cert, ref_dist))
+                    verified[idx][b] = true
+                    radii[idx][b] = r
+                elseif ref_dist < certified_orbits[dup][3]
+                    # Current branch is closer to the exact orbit; demote the previous one
+                    old_b = certified_orbits[dup][1]
+                    verified[idx][old_b] = false
+                    radii[idx][old_b] = Inf
+                    certified_orbits[dup] = (b, a_cert, ref_dist)
+                    verified[idx][b] = true
+                    radii[idx][b] = r
+                else
+                    verified[idx][b] = false
+                    radii[idx][b] = Inf
+                end
+            else
+                verified[idx][b] = false
+                radii[idx][b] = Inf
+            end
         end
     end
 
