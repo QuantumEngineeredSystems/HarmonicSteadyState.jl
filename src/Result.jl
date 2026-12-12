@@ -7,7 +7,9 @@ Stores the steady states of a HarmonicEquation.
 $(TYPEDFIELDS)
 
 """
-mutable struct Result{D,SolType<:Number,ParType<:Number,F<:JacobianFunction(SolType),Source}
+mutable struct Result{
+    D,SolType<:Number,ParType<:Number,F<:JacobianFunction(SolType),Source,Spectrum
+}
     "The variable values of steady-state solutions."
     solutions::Array{Vector{Vector{SolType}},D}
     "Values of all parameters for all solutions."
@@ -35,6 +37,8 @@ mutable struct Result{D,SolType<:Number,ParType<:Number,F<:JacobianFunction(SolT
     function.
     """
     jacobian::F
+    "The spectrum that decides the stability of the solutions, see `stability_spectrum`."
+    spectrum::Spectrum
     "Seed used for the solver"
     seed::UInt32
 end
@@ -53,8 +57,9 @@ function Result(
     partype = parameter_type(swept_parameters, fixed_parameters)
     dim = ndims(solutions)
     Source = source_type(problem)
+    spectrum = stability_spectrum(problem, fixed_parameters)
 
-    return Result{dim,soltype,partype,typeof(jacobian),Source}(
+    return Result{dim,soltype,partype,typeof(jacobian),Source,typeof(spectrum)}(
         solutions,
         swept_parameters,
         fixed_parameters,
@@ -62,6 +67,7 @@ function Result(
         classes,
         binary_labels,
         jacobian,
+        spectrum,
         seed,
     )
 end

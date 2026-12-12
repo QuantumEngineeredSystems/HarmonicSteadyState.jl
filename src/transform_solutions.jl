@@ -317,12 +317,14 @@ function ansatz_trace(soln::OrderedDict, res::Result, var::Num, k, times)
         "$var is not a natural variable of the system: $(join(keys(eom.ansatz), ", "))."
     )
     # the ansatz holds the harmonic variables with brackets, the solution without
-    brackets = Dict(hv.symbol => remove_brackets(hv.symbol) for hv in eom.variables)
+    rules = Dict{Num,Any}(soln)
+    for hv in eom.variables
+        bare = remove_brackets(hv.symbol)
+        haskey(soln, bare) && (rules[hv.symbol] = soln[bare])
+    end
     value(x) = real(
         SymbolicUtils.unwrap_const(
-            SymbolicUtils.unwrap(
-                substitute_all(substitute_all(SymbolicUtils.unwrap(x), brackets), soln)
-            ),
+            SymbolicUtils.unwrap(substitute_all(SymbolicUtils.unwrap(x), rules))
         ),
     )
     timetrace = zeros(ComplexF64, length(times))
