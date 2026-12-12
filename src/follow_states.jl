@@ -80,7 +80,7 @@ function Base.show(io::IO, fr::FollowResult)
     n_cont = count(b -> b.fate == :continued, fr.branches)
     n_fold = count(b -> b.fate == :fold, fr.branches)
     n_idx = count(b -> b.fate == :index_change, fr.branches)
-    print(
+    return print(
         io,
         "FollowResult($n_b branches over $n_p nodes: ",
         "$n_cont continued, $n_fold fold, $n_idx index_change)",
@@ -177,8 +177,8 @@ function _normalize_start_states(start, var_syms::Vector{Num})
         phys = get(start.classes, "physical", nothing)
         sols = start.solutions[1]
         return Vector{ComplexF64}[
-            ComplexF64.(sols[b]) for b in eachindex(sols) if
-            (isnothing(phys) ? _is_physical(sols[b]) : phys[1][b])
+            ComplexF64.(sols[b]) for
+            b in eachindex(sols) if (isnothing(phys) ? _is_physical(sols[b]) : phys[1][b])
         ]
     elseif start isa AbstractVector{<:AbstractDict}
         return Vector{ComplexF64}[
@@ -189,7 +189,9 @@ function _normalize_start_states(start, var_syms::Vector{Num})
     end
 end
 
-function _hc_track_step(sys::HC.System, x::Vector{ComplexF64}, p0::Vector{ComplexF64}, p1::Vector{ComplexF64})
+function _hc_track_step(
+    sys::HC.System, x::Vector{ComplexF64}, p0::Vector{ComplexF64}, p1::Vector{ComplexF64}
+)
     res = HC.solve(
         sys,
         [x];
@@ -202,8 +204,10 @@ function _hc_track_step(sys::HC.System, x::Vector{ComplexF64}, p0::Vector{Comple
     return isempty(sols) ? nothing : sols[1]
 end
 
-_is_real_state(x::AbstractVector, imag_tol::Real) =
-    all(isfinite, x) && maximum(abs, imag.(x)) <= imag_tol * max(1.0, sqrt(sum(abs2, x)))
+function _is_real_state(x::AbstractVector, imag_tol::Real)
+    return all(isfinite, x) &&
+           maximum(abs, imag.(x)) <= imag_tol * max(1.0, sqrt(sum(abs2, x)))
+end
 
 function _bisect_fold(
     sys::HC.System,
@@ -300,7 +304,8 @@ function follow_states(
     par, raw_vals = first(swept), collect(last(swept))
     vals = Float64.(raw_vals)
     n_nodes = length(vals)
-    n_nodes >= 2 || throw(ArgumentError("`swept` path must contain at least 2 parameter values."))
+    n_nodes >= 2 ||
+        throw(ArgumentError("`swept` path must contain at least 2 parameter values."))
 
     swept_dict = OrderedDict(par => vals)
     fixed_dict = OrderedDict(fixed)
@@ -317,8 +322,12 @@ function follow_states(
     ]
 
     # Build a temporary 1-node Result just to obtain the exact stability_spectrum (1st or 2nd order)
-    dummy_sols = [[fill(ComplexF64(NaN), n_vars) for _ in 1:max(n_branches, 1)] for _ in 1:n_nodes]
-    unique_fixed, _ = _prepare_input_params(prob, prob.swept_parameters, prob.fixed_parameters)
+    dummy_sols = [
+        [fill(ComplexF64(NaN), n_vars) for _ in 1:max(n_branches, 1)] for _ in 1:n_nodes
+    ]
+    unique_fixed, _ = _prepare_input_params(
+        prob, prob.swept_parameters, prob.fixed_parameters
+    )
     res = Result(
         dummy_sols,
         prob.swept_parameters,
@@ -341,14 +350,16 @@ function follow_states(
         res_norm = sqrt(sum(abs2, sys(x, p1)))
         res_norm <= start_tol * max(1.0, sqrt(sum(abs2, x))) || throw(
             ArgumentError(
-                "Start state $b does not solve the system at $(par) = $(vals[1]) (residual = $res_norm)."
+                "Start state $b does not solve the system at $(par) = $(vals[1]) (residual = $res_norm).",
             ),
         )
 
         m0 = _morse_from_spectrum(spectrum, x, vals[1]; rel_tol)
         m_prev = m0
         morse_mat[b, 1] = m0
-        alg_morse_mat[b, 1] = morse_index(prob.jacobian(vcat(x, ComplexF64(vals[1]))); rel_tol)
+        alg_morse_mat[b, 1] = morse_index(
+            prob.jacobian(vcat(x, ComplexF64(vals[1]))); rel_tol
+        )
         res.solutions[1][b] = x
 
         states = Vector{ComplexF64}[x]
@@ -361,7 +372,13 @@ function follow_states(
             if isnothing(x_next) || !_is_real_state(x_next, imag_tol)
                 at_fold, x_fold = if bisect_iters > 0
                     _bisect_fold(
-                        sys, x, vals[i - 1], vals[i], pv, Float64(imag_tol), bisect_iters
+                        sys,
+                        x,
+                        vals[i - 1],
+                        vals[i],
+                        pv,
+                        Float64(imag_tol),
+                        bisect_iters,
                     )
                 else
                     (vals[i], x)
@@ -423,8 +440,11 @@ function follow_states(
     end
 
     ph = Int[
-        sum((iseven(alg_morse_mat[b, i]) ? 1 : -1) for b in 1:n_branches if alg_morse_mat[b, i] >= 0; init=0)
-        for i in 1:n_nodes
+        sum(
+            (iseven(alg_morse_mat[b, i]) ? 1 : -1) for
+            b in 1:n_branches if alg_morse_mat[b, i] >= 0;
+            init=0,
+        ) for i in 1:n_nodes
     ]
 
     return FollowResult(res, branches, morse_mat, ph)
