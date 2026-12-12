@@ -37,6 +37,8 @@ mutable struct JacobianSpectrum{T<:Real}
 end
 JacobianSpectrum{T}() where {T<:Real} = JacobianSpectrum{T}(Lorentzian{T}[])
 
+const _RealMatFn! = FunctionWrapper{Nothing,Tuple{Matrix{Float64},Vector{Float64}}}
+
 """
 $(TYPEDEF)
 
@@ -47,11 +49,20 @@ $(TYPEDFIELDS)
 
 """
 struct ResponseMatrix
-    """The response matrix (compiled)."""
+    """The response matrix (compiled elementwise accessors)."""
     matrix::Matrix{Function}
     """Any symbolic variables in `matrix` to be substituted at evaluation."""
     symbols::Vector{Num}
     """The frequencies of the harmonic variables underlying `matrix`. These are needed to transform
     the harmonic variables to the non-rotating frame."""
     variables::Vector{HarmonicVariable}
+    """In-place evaluators for the real polynomial blocks `M_0, M_1, ..., M_order` such that
+    `M(Δ) = Σ_n (im * Δ)^n M_n(vals)`."""
+    blocks::Vector{_RealMatFn!}
+end
+
+function ResponseMatrix(
+    matrix::Matrix{Function}, symbols::Vector{Num}, variables::Vector{HarmonicVariable}
+)
+    return ResponseMatrix(matrix, symbols, variables, _RealMatFn![])
 end

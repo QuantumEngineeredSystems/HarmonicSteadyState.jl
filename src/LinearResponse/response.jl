@@ -229,16 +229,61 @@ end
 
 """Evaluate the response matrix `resp` for the steady state `s` at (lab-frame) frequency `Ω`."""
 function evaluate_response_matrix(resp::ResponseMatrix, s::StateDict, Ω)
+    if !isempty(resp.blocks)
+        n = length(resp.variables)
+        vals = Float64[Float64(real(s[var])) for var in resp.symbols]
+        M = zeros(ComplexF64, n, n)
+        buf = Matrix{Float64}(undef, n, n)
+        pow = one(ComplexF64)
+        factor = im * ComplexF64(Ω)
+        for blk! in resp.blocks
+            blk!(buf, vals)
+            M .+= pow .* buf
+            pow *= factor
+        end
+        return M
+    end
     values = cat([s[var] for var in resp.symbols], [Ω]; dims=1)
     f = resp.matrix
     return [Base.invokelatest(el, values) for el in f]
 end
 
+function _assemble_response_blocks(resp::ResponseMatrix, vals::Vector{Float64})
+    n = length(resp.variables)
+    mats = [Matrix{Float64}(undef, n, n) for _ in resp.blocks]
+    for (k, blk!) in enumerate(resp.blocks)
+        blk!(mats[k], vals)
+    end
+    return mats
+end
+
+function _solve_response_at!(
+    rhs::Vector{ComplexF64},
+    M_buf::Matrix{ComplexF64},
+    mats::Vector{Matrix{Float64}},
+    force_pert::Vector{ComplexF64},
+    Δ::Number,
+)
+    fill!(M_buf, zero(ComplexF64))
+    pow = one(ComplexF64)
+    factor = im * ComplexF64(Δ)
+    @inbounds for mat in mats
+        for i in eachindex(M_buf, mat)
+            M_buf[i] += pow * mat[i]
+        end
+        pow *= factor
+    end
+    copyto!(rhs, force_pert)
+    ldiv!(lu!(M_buf; check=false), rhs)
+    return rhs
+end
+
 ## THIS NEEDS REVISING
 function _evaluate_response_vector(rmat::ResponseMatrix, s::StateDict, Ω)
     m = evaluate_response_matrix(rmat, s, Ω)
-    force_pert = cat([[1.0, 1.0 * im] for n in 1:(size(m)[1] / 2)]...; dims=1)
-    return inv(m) * force_pert
+    n = size(m, 1)
+    force_pert = ComplexF64[isodd(k) ? 1.0 + 0.0im : 0.0 + 1.0im for k in 1:n]
+    return ldiv!(lu!(m; check=false), force_pert)
 end
 
 """
@@ -249,7 +294,30 @@ calculate the total response to a perturbative force at frequency `Ω`.
 
 """
 function get_response(rmat::ResponseMatrix, s::StateDict, Ω)
-    resp = 0
+    if !isempty(rmat.blocks)
+        n = length(rmat.variables)
+        vals = Float64[Float64(real(s[var])) for var in rmat.symbols]
+        mats = _assemble_response_blocks(rmat, vals)
+        force_pert = ComplexF64[isodd(k) ? 1.0 + 0.0im : 0.0 + 1.0im for k in 1:n]
+        M_buf = Matrix{ComplexF64}(undef, n, n)
+        rhs1 = Vector{ComplexF64}(undef, n)
+        rhs2 = Vector{ComplexF64}(undef, n)
+        uv_pairs = _get_uv_pairs(rmat.variables)
+        a_indices = _get_as(rmat.variables)
+        ω_pairs = Float64[
+            Float64(
+                real(
+                    SymbolicUtils.unwrap_const(
+                        unwrap(substitute_all(rmat.variables[p[1]].ω, s))
+                    ),
+                ),
+            ) for p in uv_pairs
+        ]
+        return _get_response_from_blocks(
+            mats, uv_pairs, ω_pairs, a_indices, force_pert, M_buf, rhs1, rhs2, Ω
+        )
+    end
+    resp = 0.0
 
     # uv-type
     for pair in _get_uv_pairs(rmat.variables)
@@ -266,6 +334,46 @@ function get_response(rmat::ResponseMatrix, s::StateDict, Ω)
         uv1 = _evaluate_response_vector(rmat, s, Ω)[a]
         uv2 = _evaluate_response_vector(rmat, s, -Ω)[a]
         resp += sqrt(_plusamp(uv1)^2 + _minusamp(uv2)^2)
+    end
+    return resp
+end
+
+function _get_response_from_blocks(
+    mats::Vector{Matrix{Float64}},
+    uv_pairs,
+    ω_pairs::Vector{Float64},
+    a_indices,
+    force_pert::Vector{ComplexF64},
+    M_buf::Matrix{ComplexF64},
+    rhs1::Vector{ComplexF64},
+    rhs2::Vector{ComplexF64},
+    Ω,
+)
+    resp = 0.0
+    # Reuse the linear solve across pairs sharing the same harmonic frequency ω
+    last_ω = NaN
+    for (idx, pair) in enumerate(uv_pairs)
+        this_ω = ω_pairs[idx]
+        if this_ω != last_ω
+            _solve_response_at!(rhs1, M_buf, mats, force_pert, Ω - this_ω)
+            _solve_response_at!(rhs2, M_buf, mats, force_pert, -Ω + this_ω)
+            last_ω = this_ω
+        end
+        p1, p2 = pair[1], pair[2]
+        u1, v1 = rhs1[p1], rhs1[p2]
+        u2, v2 = rhs2[p1], rhs2[p2]
+        p_amp = abs2(u1) + abs2(v1) - 2 * (imag(u1) * real(v1) - real(u1) * imag(v1))
+        m_amp = abs2(u2) + abs2(v2) + 2 * (imag(u2) * real(v2) - real(u2) * imag(v2))
+        resp += sqrt(p_amp^2 + m_amp^2)
+    end
+    for a_idx in a_indices
+        _solve_response_at!(rhs1, M_buf, mats, force_pert, Ω)
+        _solve_response_at!(rhs2, M_buf, mats, force_pert, -Ω)
+        u1, v1 = rhs1[a_idx], zero(ComplexF64)
+        u2, v2 = rhs2[a_idx], zero(ComplexF64)
+        p_amp = abs2(u1)
+        m_amp = abs2(u2)
+        resp += sqrt(p_amp^2 + m_amp^2)
     end
     return resp
 end

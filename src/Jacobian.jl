@@ -56,6 +56,12 @@ function compile_matrix(
     return jacfunc isa Tuple ? jacfunc[1] : jacfunc
 end
 
+function _compile_matrix_iip(mat::Matrix{Num}, variables::Vector{Num}; rules=Dict())
+    J = substitute_all.(mat, Ref(rules))
+    _, f! = Symbolics.build_function(J, variables; expression=Val(false), cse=true)
+    return f!, size(mat)
+end
+
 function compute_and_compile_Jacobian(
     equations::Vector{Num},
     variables::Vector{Num},
@@ -64,9 +70,14 @@ function compute_and_compile_Jacobian(
     fixed::AbstractDict,
 )::JacobianFunction(soltype)
     subs = Num[variables..., keys(swept)...]
-    # jac = Symbolics.jacobian(equations, variables)
     jac = get_Jacobian(equations, variables)
-    return JacobianFunction(soltype)(compile_matrix(jac, subs; rules=fixed))
+    f!, (nr, nc) = _compile_matrix_iip(jac, subs; rules=fixed)
+    jacfunc = function (vals::Vector)
+        out = Matrix{soltype}(undef, nr, nc)
+        f!(out, vals)
+        return out
+    end
+    return JacobianFunction(soltype)(jacfunc)
 end
 
 function _free_symbols(eom::HarmonicEquation, swept::OrderedDict)::Vector{Num}
@@ -92,17 +103,25 @@ avoiding huge symbolic operations.
 Returns a function `f(soln::OrderedDict{Num,T})::Matrix{T}`.
 """
 function get_implicit_Jacobian(eom::HarmonicEquation; sym_order, rules=Dict())
-    J0c = compile_matrix(_get_J_matrix(eom; order=0), sym_order; rules)
-    J1c = compile_matrix(_get_J_matrix(eom; order=1), sym_order; rules)
+    J0!, (nr, nc) = _compile_matrix_iip(_get_J_matrix(eom; order=0), sym_order; rules)
+    J1!, _ = _compile_matrix_iip(_get_J_matrix(eom; order=1), sym_order; rules)
     function jacfunc(vals::Vector)
-        # Both blocks are freshly allocated by their compiled functions, so factorising and
-        # solving in place is safe and cuts the per-call cost sevenfold over `-inv(J1)*J0`.
-        J1 = real.(J1c(vals))
-        J0 = J0c(vals)
+        T = promote_type(eltype(vals), ComplexF64)
+        J0 = Matrix{T}(undef, nr, nc)
+        J1_c = Matrix{T}(undef, nr, nc)
+        J0!(J0, vals)
+        J1!(J1_c, vals)
+        J1 = Matrix{Float64}(undef, nr, nc)
+        @inbounds for i in eachindex(J1, J1_c)
+            J1[i] = real(J1_c[i])
+        end
         # `check=false` to match `inv`/`\`: solution arrays are NaN-padded, and a Jacobian
         # at a padded entry has to come back NaN rather than throw.
         ldiv!(lu!(J1; check=false), J0)
-        return J0 .= .-J0
+        @inbounds for i in eachindex(J0)
+            J0[i] = -J0[i]
+        end
+        return J0
     end
     return jacfunc
 end

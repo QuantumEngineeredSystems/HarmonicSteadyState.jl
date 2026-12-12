@@ -6,7 +6,8 @@ using ProgressMeter: ProgressMeter, Progress, next!
 
 using Symbolics: Symbolics, Num
 using SymbolicUtils: SymbolicUtils, unwrap
-using LinearAlgebra: LinearAlgebra, norm, eigen, I
+using LinearAlgebra: LinearAlgebra, norm, eigen, I, lu!, ldiv!
+import FunctionWrappers: FunctionWrapper
 
 using HarmonicSteadyState:
     HarmonicSteadyState,
