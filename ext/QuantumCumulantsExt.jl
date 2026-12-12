@@ -111,6 +111,15 @@ end
 HarmonicSteadyState.natural_order(::MeanfieldEquations, x::Num) = 1
 
 """
+Whether the parameter `p` is complex: declared `::Number`, which SecondQuantizedAlgebra
+recommends for a complex amplitude, or `::Complex`, which declares its real and imaginary
+parts. A real parameter in a vector with complex ones is promoted to a complex one with a
+vanishing imaginary part.
+"""
+is_complex(p::Num) = !(SymbolicUtils.symtype(Symbolics.unwrap(p)) <: Real)
+is_complex(p::Complex{Num}) = !iszero(imag(p))
+
+"""
 The real parameters among `parameters`, with each complex parameter `η` split into the real
 parameters `ηᵣ` and `ηᵢ`, and the rules `real(η) => ηᵣ` and `imag(η) => ηᵢ`. A vector that
 mixes real and complex parameters promotes the real ones to complex; they stay real.
@@ -119,7 +128,7 @@ function real_parameters(parameters)
     reals = Num[]
     parts = Dict{Num,Num}()
     for p in parameters
-        if !(p isa Complex) || iszero(imag(p))
+        if !is_complex(p)
             push!(reals, real(p))
             continue
         end
@@ -141,7 +150,7 @@ parameter would give a grid, so a sweep takes its real or imaginary part.
 function real_parameter_values(pairs, parts; swept::Bool)
     values = OrderedDict{Num,Any}()
     for (k, v) in pairs
-        if k isa Complex && !iszero(imag(k))
+        if is_complex(k)
             swept && throw(
                 ArgumentError(
                     "The complex parameter $k cannot be swept as a whole; sweep real($k) \
