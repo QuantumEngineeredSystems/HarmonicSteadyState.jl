@@ -9,8 +9,8 @@ Mech. Anal. 20 (1965), 120-152.
 """
 
 const _ScalarFn = FunctionWrapper{Float64,Tuple{Vector{Float64}}}
-const _VecFn = FunctionWrapper{Vector{Float64},Tuple{Vector{Float64}}}
-const _MatFn = FunctionWrapper{Matrix{Float64},Tuple{Vector{Float64}}}
+const _VecFn! = FunctionWrapper{Nothing,Tuple{Vector{Float64},Vector{Float64}}}
+const _MatFn! = FunctionWrapper{Nothing,Tuple{Matrix{Float64},Vector{Float64}}}
 
 struct _MonomialBound
     degree::Int
@@ -28,10 +28,10 @@ struct _ODEVerifier
     n::Int
     has_velocity_nonlinearity::Bool
     max_degree::Int
-    M_fn::_MatFn
-    N_fn::_VecFn
-    dN_dx_fn::_MatFn
-    dN_ddx_fn::_MatFn
+    M_fn!::_MatFn!
+    N_fn!::_VecFn!
+    dN_dx_fn!::_MatFn!
+    dN_ddx_fn!::_MatFn!
     monomials::Vector{Vector{_MonomialBound}} # per equation i in 1:n
     ansatz::Vector{Vector{_AnsatzComponent}}  # per natural variable j in 1:n
 end
@@ -94,14 +94,14 @@ end
 
 function _compile_vector(exprs::Vector{Num}, vars::Vector{Num}; rules)
     sub = Num[substitute_all(e, rules) for e in exprs]
-    fn = Symbolics.build_function(sub, vars; expression=Val(false), cse=true)
-    f = fn isa Tuple ? fn[1] : fn
-    return _VecFn(v -> Float64.(real.(f(v))))
+    _, f! = Symbolics.build_function(sub, vars; expression=Val(false), cse=true)
+    return _VecFn!((out, v) -> (f!(out, v); nothing))
 end
 
 function _compile_real_matrix(mat::Matrix{Num}, vars::Vector{Num}; rules)
-    fn = compile_matrix(mat, vars; rules)
-    return _MatFn(v -> Float64.(real.(fn(v))))
+    J = substitute_all.(mat, Ref(rules))
+    _, f! = Symbolics.build_function(J, vars; expression=Val(false), cse=true)
+    return _MatFn!((out, v) -> (f!(out, v); nothing))
 end
 
 function _extract_monomial_bounds(
@@ -413,6 +413,9 @@ function _assemble_fourier_system(
     x_t = zeros(Float64, n)
     dx_t = zeros(Float64, n)
     ddx_t = zeros(Float64, n)
+    N_val = Vector{Float64}(undef, n)
+    dNx = Matrix{Float64}(undef, n, n)
+    dNdx = Matrix{Float64}(undef, n, n)
 
     # Extract active non-negative modes (using conjugate symmetry a[-k] = conj(a[k]))
     active_modes = [Tuple{Int,ComplexF64}[] for _ in 1:n]
@@ -449,15 +452,18 @@ function _assemble_fourier_system(
         tp_buf[(n + 1):(2n)] .= dx_t
         tp_buf[2n + 1] = tm
 
-        N_val = Float64.(real.(v.N_fn(tp_buf)))
-        M_ddx = M_mat * ddx_t
-        for i in 1:n
-            res_grid[i][m + 1] = M_ddx[i] + N_val[i]
+        v.N_fn!(N_val, tp_buf)
+        @inbounds for i in 1:n
+            acc = N_val[i]
+            for j in 1:n
+                acc += M_mat[i, j] * ddx_t[j]
+            end
+            res_grid[i][m + 1] = acc
         end
 
-        dNx = Float64.(real.(v.dN_dx_fn(tp_buf)))
-        dNdx = Float64.(real.(v.dN_ddx_fn(tp_buf)))
-        for i in 1:n, j in 1:n
+        v.dN_dx_fn!(dNx, tp_buf)
+        v.dN_ddx_fn!(dNdx, tp_buf)
+        @inbounds for i in 1:n, j in 1:n
             J_x_grid[i, j][m + 1] = dNx[i, j] - K_avg[i, j]
             J_dx_grid[i, j][m + 1] = dNdx[i, j] - C_avg[i, j]
         end
@@ -637,6 +643,7 @@ function _certify_single_root(
     max_harmonic::Union{Nothing,Int};
     refine::Bool=true,
     max_shift::Float64=0.5,
+    dft_cache::Union{Nothing,Dict{Tuple{Int,Int},Matrix{ComplexF64}}}=nothing,
 )
     n = v.n
     # 1. Reconstruct Fourier candidate a_bar from ansatz
@@ -679,19 +686,28 @@ function _certify_single_root(
     Kmax = max(v.max_degree * M_active + 4, M_cert + 4)
     N_fft = max(64, 2 * Kmax + 2)
     T = 2π / ω
-    E_dft = _dft_matrix(Kmax, N_fft)
+    E_dft = if isnothing(dft_cache)
+        _dft_matrix(Kmax, N_fft)
+    else
+        get!(() -> _dft_matrix(Kmax, N_fft), dft_cache, (Kmax, N_fft))
+    end
 
     # 2. Evaluate constant mass matrix M and time-averaged linear matrices C, K at zero state
-    M_mat = Float64.(real.(v.M_fn(swept_vals)))
+    M_mat = Matrix{Float64}(undef, n, n)
+    v.M_fn!(M_mat, swept_vals)
     C_avg = zeros(Float64, n, n)
     K_avg = zeros(Float64, n, n)
+    dNx_buf = Matrix{Float64}(undef, n, n)
+    dNdx_buf = Matrix{Float64}(undef, n, n)
     tp_buf = Vector{Float64}(undef, 2n + 1 + length(swept_vals))
     tp_buf[1:(2n)] .= 0.0
     tp_buf[(2n + 2):end] .= swept_vals
     for m in 0:(N_fft - 1)
         tp_buf[2n + 1] = m * T / N_fft
-        K_avg .+= Float64.(real.(v.dN_dx_fn(tp_buf)))
-        C_avg .+= Float64.(real.(v.dN_ddx_fn(tp_buf)))
+        v.dN_dx_fn!(dNx_buf, tp_buf)
+        v.dN_ddx_fn!(dNdx_buf, tp_buf)
+        K_avg .+= dNx_buf
+        C_avg .+= dNdx_buf
     end
     K_avg ./= N_fft
     C_avg ./= N_fft
@@ -928,47 +944,60 @@ function _filter_hb_physical!(res::Result)
     n_vars = length(get_variables(res))
     n_pars = length(pars)
     phys_class = res.classes["physical"]
+    n_branches = branch_count(res)
 
-    for idx in CartesianIndices(res.solutions)
-        swept_vals = Float64[Float64(real(pars[i][idx[i]])) for i in 1:n_pars]
+    batches = collect(
+        Iterators.partition(
+            CartesianIndices(res.solutions),
+            max(1, ceil(Int, length(res.solutions) / Threads.nthreads())),
+        ),
+    )
+    Threads.@threads for batch in batches
+        dft_cache = Dict{Tuple{Int,Int},Matrix{ComplexF64}}()
+        swept_vals = Vector{Float64}(undef, n_pars)
         free_vals = Vector{Float64}(undef, n_vars + n_pars)
-        free_vals[(n_vars + 1):end] .= swept_vals
+        for idx in batch
+            for i in 1:n_pars
+                swept_vals[i] = Float64(real(pars[i][idx[i]]))
+            end
+            free_vals[(n_vars + 1):end] .= swept_vals
 
-        certified_orbits = Tuple{Int,Vector{Dict{Int,ComplexF64}},Float64}[]
-        point_verified = falses(branch_count(res))
-        point_supported = true
-        for b in 1:branch_count(res)
-            phys_class[idx][b] || continue
-            free_vals[1:n_vars] .= real.(res.solutions[idx][b])
-            local ok, a_cert, ref_dist
-            try
-                ok, _, a_cert, ref_dist = _certify_single_root(
-                    verifier, free_vals, swept_vals, nothing; refine=true
-                )
-            catch e
-                if e isa ArgumentError
-                    point_supported = false
-                    break
+            certified_orbits = Tuple{Int,Vector{Dict{Int,ComplexF64}},Float64}[]
+            point_verified = falses(n_branches)
+            point_supported = true
+            for b in 1:n_branches
+                phys_class[idx][b] || continue
+                free_vals[1:n_vars] .= real.(res.solutions[idx][b])
+                local ok, a_cert, ref_dist
+                try
+                    ok, _, a_cert, ref_dist = _certify_single_root(
+                        verifier, free_vals, swept_vals, nothing; refine=true, dft_cache
+                    )
+                catch e
+                    if e isa ArgumentError
+                        point_supported = false
+                        break
+                    end
+                    rethrow()
                 end
-                rethrow()
-            end
-            if ok
-                dup = findfirst(
-                    entry -> _orbit_distance(entry[2], a_cert) < 1e-4, certified_orbits
-                )
-                if isnothing(dup)
-                    push!(certified_orbits, (b, a_cert, ref_dist))
-                    point_verified[b] = true
-                elseif ref_dist < certified_orbits[dup][3]
-                    old_b = certified_orbits[dup][1]
-                    point_verified[old_b] = false
-                    certified_orbits[dup] = (b, a_cert, ref_dist)
-                    point_verified[b] = true
+                if ok
+                    dup = findfirst(
+                        entry -> _orbit_distance(entry[2], a_cert) < 1e-4, certified_orbits
+                    )
+                    if isnothing(dup)
+                        push!(certified_orbits, (b, a_cert, ref_dist))
+                        point_verified[b] = true
+                    elseif ref_dist < certified_orbits[dup][3]
+                        old_b = certified_orbits[dup][1]
+                        point_verified[old_b] = false
+                        certified_orbits[dup] = (b, a_cert, ref_dist)
+                        point_verified[b] = true
+                    end
                 end
             end
-        end
-        if point_supported
-            phys_class[idx] .&= point_verified
+            if point_supported
+                phys_class[idx] .&= point_verified
+            end
         end
     end
     return nothing
@@ -981,52 +1010,63 @@ function certify_solutions!(
     pars = collect(values(res.swept_parameters))
     n_vars = length(get_variables(res))
     n_pars = length(pars)
+    n_branches = branch_count(res)
 
     verified = _similar(BitVector, res)
-    radii = [fill(NaN, branch_count(res)) for _ in CartesianIndices(res.solutions)]
+    radii = [fill(NaN, n_branches) for _ in CartesianIndices(res.solutions)]
 
-    for idx in CartesianIndices(res.solutions)
-        swept_vals = Float64[Float64(real(pars[i][idx[i]])) for i in 1:n_pars]
+    batches = collect(
+        Iterators.partition(
+            CartesianIndices(res.solutions),
+            max(1, ceil(Int, length(res.solutions) / Threads.nthreads())),
+        ),
+    )
+    Threads.@threads for batch in batches
+        dft_cache = Dict{Tuple{Int,Int},Matrix{ComplexF64}}()
+        swept_vals = Vector{Float64}(undef, n_pars)
         free_vals = Vector{Float64}(undef, n_vars + n_pars)
-        free_vals[(n_vars + 1):end] .= swept_vals
-
-        # Track certified orbits at this parameter point to deduplicate
-        certified_orbits = Tuple{Int,Vector{Dict{Int,ComplexF64}},Float64}[]
-        for b in 1:branch_count(res)
-            sol = res.solutions[idx][b]
-            if !_is_physical(sol)
-                verified[idx][b] = false
-                radii[idx][b] = NaN
-                continue
+        for idx in batch
+            for i in 1:n_pars
+                swept_vals[i] = Float64(real(pars[i][idx[i]]))
             end
-            free_vals[1:n_vars] .= real.(sol)
-            ok, r, a_cert, ref_dist = _certify_single_root(
-                verifier, free_vals, swept_vals, max_harmonic; refine
-            )
-            if ok
-                # Check if another branch already certified this exact orbit
-                dup = findfirst(
-                    entry -> _orbit_distance(entry[2], a_cert) < 1e-4, certified_orbits
+            free_vals[(n_vars + 1):end] .= swept_vals
+
+            # Track certified orbits at this parameter point to deduplicate
+            certified_orbits = Tuple{Int,Vector{Dict{Int,ComplexF64}},Float64}[]
+            for b in 1:n_branches
+                sol = res.solutions[idx][b]
+                if !_is_physical(sol)
+                    verified[idx][b] = false
+                    radii[idx][b] = NaN
+                    continue
+                end
+                free_vals[1:n_vars] .= real.(sol)
+                ok, r, a_cert, ref_dist = _certify_single_root(
+                    verifier, free_vals, swept_vals, max_harmonic; refine, dft_cache
                 )
-                if isnothing(dup)
-                    push!(certified_orbits, (b, a_cert, ref_dist))
-                    verified[idx][b] = true
-                    radii[idx][b] = r
-                elseif ref_dist < certified_orbits[dup][3]
-                    # Current branch is closer to the exact orbit; demote the previous one
-                    old_b = certified_orbits[dup][1]
-                    verified[idx][old_b] = false
-                    radii[idx][old_b] = Inf
-                    certified_orbits[dup] = (b, a_cert, ref_dist)
-                    verified[idx][b] = true
-                    radii[idx][b] = r
+                if ok
+                    dup = findfirst(
+                        entry -> _orbit_distance(entry[2], a_cert) < 1e-4, certified_orbits
+                    )
+                    if isnothing(dup)
+                        push!(certified_orbits, (b, a_cert, ref_dist))
+                        verified[idx][b] = true
+                        radii[idx][b] = r
+                    elseif ref_dist < certified_orbits[dup][3]
+                        old_b = certified_orbits[dup][1]
+                        verified[idx][old_b] = false
+                        radii[idx][old_b] = Inf
+                        certified_orbits[dup] = (b, a_cert, ref_dist)
+                        verified[idx][b] = true
+                        radii[idx][b] = r
+                    else
+                        verified[idx][b] = false
+                        radii[idx][b] = Inf
+                    end
                 else
                     verified[idx][b] = false
                     radii[idx][b] = Inf
                 end
-            else
-                verified[idx][b] = false
-                radii[idx][b] = Inf
             end
         end
     end
