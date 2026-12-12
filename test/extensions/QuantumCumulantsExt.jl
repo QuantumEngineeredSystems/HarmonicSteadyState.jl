@@ -1,4 +1,4 @@
-using QuantumCumulants, HarmonicSteadyState, Symbolics
+using QuantumCumulants, HarmonicBalance, HarmonicSteadyState, Symbolics
 # using Plots
 using Test
 
@@ -144,4 +144,91 @@ end
     problem = HarmonicSteadyState.HomotopyContinuationProblem(
         eqs_completed_RWA, param, varied, fixed
     )
+end
+
+@testset "Lab-frame DifferentialEquation and averaging" begin
+    h = FockSpace(:cavity)
+    @qnumbers a::Destroy(h)
+    @variables t::Real ω0::Real K::Real F::Real ω::Real κ::Real
+
+    H = ω0 * a' * a + K * a'^2 * a^2 / 2 + F * cos(ω * t) * (a + a')
+
+    @testset "Order 1: HB RWA and KB counter-rotating shift" begin
+        eqs = complete(meanfield([a], H, [a]; rates=[κ], order=1, iv=t))
+        de = DifferentialEquation(eqs)
+        add_harmonic!(de, a, ω)
+
+        eom_hb = get_harmonic_equations(de)
+        eom_kb2 = get_krylov_equations(de; order=2)
+        eom_kb3 = get_krylov_equations(de; order=3)
+
+        # KB order 2 adds nothing beyond RWA; order 3 adds the K F^2 / (8 ω^2) shift
+        u1, v1 = eom_kb3.variables[1].symbol, eom_kb3.variables[2].symbol
+        diff_u = Symbolics.simplify(
+            (eom_kb3.equations[1].lhs - eom_kb2.equations[1].lhs) -
+            (K * F^2 / (8 * ω^2)) * v1,
+        )
+        diff_v = Symbolics.simplify(
+            (eom_kb3.equations[2].lhs - eom_kb2.equations[2].lhs) +
+            (K * F^2 / (8 * ω^2)) * u1,
+        )
+        @test isequal(diff_u, Symbolics.Num(0))
+        @test isequal(diff_v, Symbolics.Num(0))
+
+        # HB steady states match the hand-written RWA
+        H_rwa = (ω0 - ω) * a' * a + K * a'^2 * a^2 / 2 + (F / 2) * (a + a')
+        eqs_rwa = complete(meanfield([a], H_rwa, [a]; rates=[κ], order=1, iv=t))
+        eom_rwa = HarmonicEquation(eqs_rwa, [ω0, ω, K, F, κ]; frequencies=Dict(a => ω))
+
+        fixed = (ω0 => 1.0, K => 0.001, F => 0.02, κ => 0.01)
+        swept = (ω => range(0.95, 1.05, 5),)
+        res_hb = get_steady_states(eom_hb, TotalDegree(), swept, fixed; show_progress=false)
+        res_rwa = get_steady_states(
+            eom_rwa, TotalDegree(), swept, fixed; show_progress=false
+        )
+        ts = range(0.0, 2π, 5)
+        b_hb = findfirst(res_hb.classes["stable"][1])
+        b_rwa = findfirst(res_rwa.classes["stable"][1])
+        @test HarmonicSteadyState.to_lab_frame(res_hb, a, ts; index=1, branch=b_hb) ≈
+            HarmonicSteadyState.to_lab_frame(res_rwa, a, ts; index=1, branch=b_rwa) atol =
+            1e-10
+    end
+
+    @testset "Order 2: Hamiltonian probe coupling through averaging" begin
+        eqs2_lab = complete(meanfield([a], H, [a]; rates=[κ], order=2, iv=t))
+        de2 = DifferentialEquation(eqs2_lab)
+        add_harmonic!(de2, a, ω)
+        add_harmonic!(de2, a * a, 2 * ω)
+        add_harmonic!(de2, a' * a, 0)
+        eom2_lab = get_krylov_equations(de2; order=1)
+
+        H_rwa = (ω0 - ω) * a' * a + K * a'^2 * a^2 / 2 + (F / 2) * (a + a')
+        eqs2_rwa = complete(meanfield([a], H_rwa, [a]; rates=[κ], order=2, iv=t))
+        eom2_rwa = HarmonicEquation(eqs2_rwa, [ω0, ω, K, F, κ]; frequencies=Dict(a => ω))
+
+        fixed = (ω0 => 1.0, K => 0.001, F => 0.02, κ => 0.01)
+        swept = (ω => range(0.95, 1.05, 3),)
+        res_lab = get_steady_states(
+            eom2_lab, TotalDegree(), swept, fixed; show_progress=false
+        )
+        res_rwa = get_steady_states(
+            eom2_rwa, TotalDegree(), swept, fixed; show_progress=false
+        )
+        b_lab = findfirst(res_lab.classes["stable"][1])
+        b_rwa = findfirst(res_rwa.classes["stable"][1])
+
+        Ω_lab = range(0.98, 1.02, 5)
+        @test get_susceptibility(res_lab, a, b_lab, LabFrame(); Ω_range=Ω_lab) ≈
+            get_susceptibility(res_rwa, a, b_rwa, LabFrame(); Ω_range=Ω_lab) atol = 1e-10
+        @test get_susceptibility(
+            res_lab, a * a, b_lab, LabFrame(); Ω_range=range(1.98, 2.02, 5)
+        ) ≈ get_susceptibility(
+            res_rwa, a * a, b_rwa, LabFrame(); Ω_range=range(1.98, 2.02, 5)
+        ) atol = 1e-10
+        @test get_susceptibility(
+            res_lab, a' * a, b_lab, LabFrame(); Ω_range=range(-0.02, 0.02, 5)
+        ) ≈ get_susceptibility(
+            res_rwa, a' * a, b_rwa, LabFrame(); Ω_range=range(-0.02, 0.02, 5)
+        ) atol = 1e-10
+    end
 end
