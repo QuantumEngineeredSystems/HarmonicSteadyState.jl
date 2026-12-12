@@ -1,4 +1,4 @@
-using HarmonicBalance, Test
+using HarmonicBalance, HarmonicSteadyState, Test
 
 @testset "get_steady_states API" begin
     using HarmonicSteadyState: OrderedDict
