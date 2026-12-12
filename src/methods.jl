@@ -77,6 +77,11 @@ $(TYPEDFIELDS)
 struct Polyhedral{T} <: HomotopyContinuationMethod
     """Boolean indicating if only non-zero solutions are considered."""
     only_non_zero::Bool
+    """Transform `(CosineQuadrature, SineQuadrature)` pairs `(u, v)` into complex
+    coordinates `(z, w) = (u + im*v, u - im*v)` before running polyhedral homotopy.
+    Collapses cubic Kerr terms `u(u^2+v^2)` to single monomials `z^2 w`, reducing
+    the mixed volume from `9^N` to `5^N` (or `3^N`) for coupled oscillators."""
+    complex_coordinates::Bool
     """Boolean indicating if threading is enabled."""
     thread::Bool
     """Options for the tracker."""
@@ -90,6 +95,7 @@ struct Polyhedral{T} <: HomotopyContinuationMethod
 
     function Polyhedral(;
         only_non_zero::Bool=false,
+        complex_coordinates::Bool=true,
         thread::Bool=Threads.nthreads() > 1,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
@@ -97,11 +103,18 @@ struct Polyhedral{T} <: HomotopyContinuationMethod
         seed::UInt32=0xd8e5d8df,
     )
         return new{ComplexF64}(
-            only_non_zero, thread, tracker_options, endgame_options, compile, seed
+            only_non_zero,
+            complex_coordinates,
+            thread,
+            tracker_options,
+            endgame_options,
+            compile,
+            seed,
         )
     end
     function Polyhedral{T}(;
         only_non_zero::Bool=false,
+        complex_coordinates::Bool=true,
         thread::Bool=Threads.nthreads() > 1,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
@@ -109,7 +122,13 @@ struct Polyhedral{T} <: HomotopyContinuationMethod
         seed::UInt32=0xd8e5d8df,
     ) where {T<:Complex}
         return new{T}(
-            only_non_zero, thread, tracker_options, endgame_options, compile, seed
+            only_non_zero,
+            complex_coordinates,
+            thread,
+            tracker_options,
+            endgame_options,
+            compile,
+            seed,
         )
     end
 end
@@ -316,8 +335,9 @@ Displays information about the Polyhedral method.
 """
 function Base.show(io::IO, m::Polyhedral)
     println(io, "$(typeof(m)) method:")
-    println(io, "Zero solutions: ", !m.only_non_zero)
-    println(io, "Threading:      ", thread(m))
-    println(io, "Compile:        ", compile(m))
-    return println(io, "Seed:           ", seed(m))
+    println(io, "Zero solutions:      ", !m.only_non_zero)
+    println(io, "Complex coordinates: ", m.complex_coordinates)
+    println(io, "Threading:           ", thread(m))
+    println(io, "Compile:             ", compile(m))
+    return println(io, "Seed:                ", seed(m))
 end

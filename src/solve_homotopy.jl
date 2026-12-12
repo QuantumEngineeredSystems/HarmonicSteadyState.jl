@@ -206,6 +206,60 @@ function random_start_parameters(parameter_values::AbstractArray{<:AbstractVecto
     return randn(complex(eltype(example)), length(example)) .* scale
 end
 
+function _quadrature_pairs(problem::HomotopyContinuationProblem)
+    eom = source(problem)
+    eom isa HarmonicEquation || return Tuple{Int,Int}[]
+    hvars = eom.variables
+    pairs = Tuple{Int,Int}[]
+    for (i, hv) in enumerate(hvars)
+        hv.kind == CosineQuadrature || continue
+        j = findfirst(
+            hv2 ->
+                hv2.kind == SineQuadrature &&
+                isequal(hv2.natural_variable, hv.natural_variable) &&
+                isequal(hv2.ω, hv.ω),
+            hvars,
+        )
+        isnothing(j) || push!(pairs, (i, j))
+    end
+    return pairs
+end
+
+function _complex_coordinate_system(sys::HC.System, pairs::Vector{Tuple{Int,Int}})
+    vars_uv = HC.variables(sys)
+    vars_zw = copy(vars_uv)
+    subs_pairs = Pair{HC.Variable,HC.Expression}[]
+    for (k, (i, j)) in enumerate(pairs)
+        zk = HC.Variable(:__hc_z, k)
+        wk = HC.Variable(:__hc_w, k)
+        vars_zw[i] = zk
+        vars_zw[j] = wk
+        push!(subs_pairs, vars_uv[i] => (zk + wk) / 2)
+        push!(subs_pairs, vars_uv[j] => (zk - wk) / (2im))
+    end
+    exprs_zw = [HC.expand(HC.subs(e, subs_pairs...)) for e in sys.expressions]
+    comb_zw = copy(exprs_zw)
+    for (i, j) in pairs
+        comb_zw[i] = HC.expand(exprs_zw[i] + im * exprs_zw[j])
+        comb_zw[j] = HC.expand(exprs_zw[i] - im * exprs_zw[j])
+    end
+    return HC.System(comb_zw; variables=vars_zw, parameters=HC.parameters(sys))
+end
+
+function _from_complex_coordinates(
+    sols::Vector{<:AbstractVector}, pairs::Vector{Tuple{Int,Int}}
+)
+    return map(sols) do s
+        out = copy(s)
+        for (i, j) in pairs
+            zk, wk = s[i], s[j]
+            out[i] = (zk + wk) / 2
+            out[j] = (zk - wk) / (2im)
+        end
+        return out
+    end
+end
+
 "Uses HomotopyContinuation to solve `problem` at specified `parameter_values`."
 function _get_raw_solution(
     problem::HomotopyContinuationProblem, method::WarmUp, parameter_values; show_progress
@@ -218,18 +272,27 @@ function _get_raw_solution(
         method.start_parameters
     end
 
-    warmup_solution = HC.solve(
-        problem.system;
+    use_complex = warm_up_method isa Polyhedral && warm_up_method.complex_coordinates
+    pairs = use_complex ? _quadrature_pairs(problem) : Tuple{Int,Int}[]
+    solve_sys =
+        isempty(pairs) ? problem.system : _complex_coordinate_system(problem.system, pairs)
+
+    warmup_result = HC.solve(
+        solve_sys;
         start_system=method_symbol(warm_up_method),
         target_parameters=start_parameters,
         show_progress,
         alg_default_options(warm_up_method)...,
         alg_specific_options(warm_up_method)...,
     )
+    start_sols = HC.solutions(warmup_result)
+    if !isempty(pairs)
+        start_sols = _from_complex_coordinates(start_sols, pairs)
+    end
 
     result_full = HC.solve(
         problem.system,
-        HC.solutions(warmup_solution);
+        start_sols;
         start_parameters=start_parameters,
         target_parameters=parameter_values,
         show_progress,
@@ -272,12 +335,17 @@ function _get_raw_solution(
     else
         nothing
     end
+    use_complex = method isa Polyhedral && method.complex_coordinates
+    pairs = use_complex ? _quadrature_pairs(problem) : Tuple{Int,Int}[]
+    solve_sys =
+        isempty(pairs) ? problem.system : _complex_coordinate_system(problem.system, pairs)
+
     for i in eachindex(parameter_values) # do NOT thread this
         p = parameter_values[i]
         isnothing(bar) || ProgressMeter.next!(bar)
         result_full[i] = [
             HC.solve(
-                problem.system;
+                solve_sys;
                 start_system=method_symbol(method),
                 target_parameters=p,
                 show_progress=false,
@@ -291,6 +359,9 @@ function _get_raw_solution(
     raw_solutions = HC.solutions.(
         getindex.(reshape(result_full, size(parameter_values)...), 1)
     )
+    if !isempty(pairs)
+        raw_solutions = map(s -> _from_complex_coordinates(s, pairs), raw_solutions)
+    end
 
     # reshape back to the original shape
     return raw_solutions
