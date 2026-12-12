@@ -260,7 +260,11 @@ end
 function _solve_monodromy_warmup(
     sys::HC.System, method::Monodromy, start_parameters::Vector{ComplexF64}; show_progress
 )
-    p0 = isempty(method.start_parameters) ? start_parameters : ComplexF64.(method.start_parameters)
+    p0 = if isempty(method.start_parameters)
+        start_parameters
+    else
+        ComplexF64.(method.start_parameters)
+    end
     rng = Random.MersenneTwister(seed(method))
     seeds = if isempty(method.start_solutions)
         _find_monodromy_seeds(sys, p0, method.n_seed_attempts, rng)
@@ -401,10 +405,7 @@ function _get_raw_solution(
 end
 
 function _get_raw_solution(
-    problem::HomotopyContinuationProblem,
-    method::Monodromy,
-    parameter_values;
-    show_progress,
+    problem::HomotopyContinuationProblem, method::Monodromy, parameter_values; show_progress
 )
     wu = WarmUp(;
         warm_up_method=method,

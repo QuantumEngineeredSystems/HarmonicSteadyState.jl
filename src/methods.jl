@@ -204,7 +204,8 @@ for more information.
 # Fields
 $(TYPEDFIELDS)
 """
-struct WarmUp{T,WM<:Union{TotalDegree{T},Polyhedral{T},Monodromy{T}}} <: HomotopyContinuationMethod
+struct WarmUp{T,WM<:Union{TotalDegree{T},Polyhedral{T},Monodromy{T}}} <:
+       HomotopyContinuationMethod
     """Method used for the warmup system."""
     warm_up_method::WM
     """Start parameters."""
