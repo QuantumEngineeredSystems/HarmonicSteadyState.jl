@@ -94,31 +94,31 @@ function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
     hvs = eom.variables
     natural = [hv.natural_variable for hv in hvs]
     families = unique(natural)
-    indices = Dict(x => findall(isequal(x), natural) for x in families)
-    own(x) = indices[x]
-    rotated(x) = any(i -> !isequal(hvs[i].ω, 0), own(x))
-    orders = Dict(x => natural_order(source(eom), x) for x in filter(rotated, families))
-    # A rotated natural variable has as many Floquet exponents as the order of its equation,
-    # twice for the real and imaginary parts of a complex variable, if its harmonic equations
-    # keep that order (`slow`), which makes them Hill's method; the slow flow,
-    # which keeps less, has as many as eigenvalues. One that is not rotated has no copies.
+    own = Dict(x => findall(isequal(x), natural) for x in families)
+    rotated(x) = any(i -> !isequal(hvs[i].ω, 0), own[x])
+    # The counting rule: the `m` harmonic variables of a natural variable that keep its
+    # slow-time derivatives up to `slow` give `m slow` eigenvalues. Those of a variable that
+    # is not rotated are its Floquet exponents. A rotated one has the exponents of its
+    # natural equation of order `n`, `n` per real part, once its harmonic equations keep
+    # that order (Hill's method); the other eigenvalues are copies. The slow flow keeps less,
+    # and all its eigenvalues stand for exponents.
     function exponents(x, slow::Int)
-        rotated(x) || return length(own(x)) * slow
-        order = orders[x]
-        parts = any(i -> hvs[i].kind == RealPart, own(x)) ? 2 : 1
-        return slow >= order ? parts * order : length(own(x)) * slow
+        eigenvalues = length(own[x]) * slow
+        rotated(x) || return eigenvalues
+        n = natural_order(source(eom), x)
+        parts = any(i -> hvs[i].kind == RealPart, own[x]) ? 2 : 1
+        return slow >= n ? parts * n : eigenvalues
     end
-    # without copies to drop, the eigenvalues of the Jacobian are the exponents
-    copies(slow) = any(x -> exponents(x, slow(x)) < length(own(x)) * slow(x), families)
-    first_order = slow_order(eom) <= 1 && !copies(x -> 1)
-    first_order && return FirstOrderSpectrum(jacobian)
+    copies(slow) = any(x -> exponents(x, slow(x)) < length(own[x]) * slow(x), families)
+    # the eigenvalues of a first-order Jacobian without copies are the exponents
+    slow_order(eom) <= 1 && !copies(x -> 1) && return FirstOrderSpectrum(jacobian)
     # at the fixed parameters, a variable may lose its highest derivatives, e.g. a zero mass
     Js = [substitute_all(_get_J_matrix(eom; order), rules) for order in 0:slow_order(eom)]
     while length(Js) > 2 && all(iszero, last(Js))
         pop!(Js)
     end
     function slow(x)
-        order = findlast(J -> any(!iszero, J[:, own(x)]), Js) - 1
+        order = findlast(J -> any(!iszero, J[:, own[x]]), Js) - 1
         order > 0 || throw(
             ArgumentError(
                 "$x has no slow-time derivative at the fixed parameters, so its equation is algebraic and has no stability spectrum.",
@@ -128,10 +128,9 @@ function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
     end
     length(Js) > 2 || copies(slow) || return FirstOrderSpectrum(jacobian)
     unrotated = findall(i -> !rotated(natural[i]), eachindex(hvs))
-    unrotated_exponents = sum(
-        x -> exponents(x, slow(x)), filter(!rotated, families); init=0
-    )
-    rotated_exponents = sum(x -> exponents(x, slow(x)), filter(rotated, families); init=0)
+    total(xs) = sum(x -> exponents(x, slow(x)), xs; init=0)
+    unrotated_exponents = total(filter(!rotated, families))
+    rotated_exponents = total(filter(rotated, families))
     harmonics = Num[hv.ω for hv in hvs]
     reference, spacing = copy_spacing(substitute_all(harmonics, rules))
     quadratures = map(findall(hv -> hv.kind == CosineQuadrature, hvs)) do c
