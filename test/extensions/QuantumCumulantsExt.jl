@@ -114,10 +114,15 @@ end
     end
 end
 
-@testset "complex drive" begin
+@testset "complex drive, declared $declaration" for declaration in (:Number, :Complex)
     h = FockSpace(:cavity)
     @qnumbers a::Destroy(h)
-    @variables Δ::Real U::Real κ::Real η::Complex ηᵣ ηᵢ
+    @variables Δ::Real U::Real κ::Real ηᵣ ηᵢ
+    η = if declaration == :Number
+        only(@variables η::Number) # one complex symbol, as SecondQuantizedAlgebra recommends
+    else
+        only(@variables η::Complex) # independent real and imaginary parts
+    end
     H = -Δ * a' * a + U * (a'^2 * a^2) / 2 + η * a' + conj(η) * a
     eqs = complete(meanfield([a], H, [a]; rates=[κ], order=1))
     swept = (Δ => range(-0.03, 0.03, 5),)
