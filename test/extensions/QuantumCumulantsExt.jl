@@ -215,14 +215,15 @@ end
         filter(!isnan, get_susceptibility(reference, a, 1, LabFrame(); Ω_range))
 
     # a complex drive becomes the real parameters ηᵣ and ηᵢ
-    @variables η::Complex
-    H_complex = ω0 * a' * a + cos(ω * t) * (η * a' + conj(η) * a)
-    complex_eq = DifferentialEquation(
-        complete(meanfield([a], H_complex, [a]; rates=[κ], order=1))
-    )
-    add_harmonic!(complex_eq, a, ω)
-    @test Set(string.(get_harmonic_equations(complex_eq).parameters)) ==
-        Set(["ω", "ω0", "κ", "ηᵣ", "ηᵢ"])
+    for η in (only(@variables η::Number), only(@variables η::Complex))
+        H_complex = ω0 * a' * a + cos(ω * t) * (η * a' + conj(η) * a)
+        complex_eq = DifferentialEquation(
+            complete(meanfield([a], H_complex, [a]; rates=[κ], order=1))
+        )
+        add_harmonic!(complex_eq, a, ω)
+        @test Set(string.(get_harmonic_equations(complex_eq).parameters)) ==
+            Set(["ω", "ω0", "κ", "ηᵣ", "ηᵢ"])
+    end
 
     second_order = complete(meanfield([a, a' * a, a * a], H_lab, [a]; rates=[κ], order=2))
     @test_throws ArgumentError DifferentialEquation(second_order)
