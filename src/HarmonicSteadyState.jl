@@ -29,7 +29,7 @@ end
 using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF, TYPEDFIELDS
 using OrderedCollections: OrderedDict
 using ProgressMeter: ProgressMeter, Progress
-using LinearAlgebra: LinearAlgebra, eigen, eigvals, ldiv!, lu!
+using LinearAlgebra: LinearAlgebra, eigen, eigvals, ldiv!, lu!, svdvals
 using Random: Random # for setting seed
 
 using DifferentiationInterface: DifferentiationInterface, Constant
@@ -58,6 +58,7 @@ include("methods.jl")
 include("solve_homotopy.jl")
 include("sorting.jl")
 include("classification.jl")
+include("certify.jl")
 include("transform_solutions.jl")
 
 include("LinearResponse/LinearResponse.jl")
@@ -77,6 +78,7 @@ export Polyhedral
 # handle solutions
 export get_steady_states
 export classify_solutions!
+export certify_solutions!
 export get_class
 export filter_result!
 export get_single_solution

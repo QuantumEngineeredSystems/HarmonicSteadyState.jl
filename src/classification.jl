@@ -33,8 +33,14 @@ function classify_solutions(res::Result, func; physical=true)
     func = isa(func, Function) ? func : _build_substituted(func, res)
     if physical
         f_comp(soln) = _is_physical(soln) && func(real.(soln))
-        return transform_solutions(res, f_comp)
-
+        vals = transform_solutions(res, f_comp)
+        if haskey(res.classes, "physical")
+            phys = res.classes["physical"]
+            for idx in eachindex(vals)
+                vals[idx] .&= phys[idx]
+            end
+        end
+        return vals
     else
         return transform_solutions(res, func)
     end
@@ -308,6 +314,7 @@ Classifies solutions in `result` using default classes: "physical", "stable, "Ho
 """
 function _classify_default!(result)
     classify_solutions!(result, _is_physical, "physical")
+    _filter_hb_physical!(result)
     classify_solutions!(result, _is_stable(result), "stable")
     classify_solutions!(result, _is_Hopf_unstable(result), "Hopf")
     order_branches!(result, ["physical", "stable"]) # shuffle the branches to have relevant ones first
