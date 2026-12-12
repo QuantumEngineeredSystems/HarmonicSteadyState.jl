@@ -32,9 +32,18 @@ If `physical` is true, only physical solutions are classified.
 function classify_solutions(res::Result, func; physical=true)
     func = isa(func, Function) ? func : _build_substituted(func, res)
     if physical
-        f_comp(soln) = _is_physical(soln) && func(real.(soln))
-        return transform_solutions(res, f_comp)
-
+        if haskey(res.classes, "physical")
+            f_comp(soln) = _is_physical(soln) && func(real.(soln))
+            vals = transform_solutions(res, f_comp)
+            phys = res.classes["physical"]
+            for i in eachindex(vals)
+                vals[i] .&= phys[i]
+            end
+            return vals
+        end
+        is_phys = _is_physical_predicate(res)
+        f_comp_full(soln) = is_phys(soln) && func(real.(soln))
+        return transform_solutions(res, f_comp_full)
     else
         return transform_solutions(res, func)
     end
@@ -63,16 +72,55 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Returns true if the solution `soln` of the Result `res` is physical (real number).
+Returns true if the solution `soln` of the Result `res` is physical: real-valued, and for
+higher-order Krylov-Bogoliubov equations, not a truncation artifact (its last-order Jacobian
+correction is smaller in operator norm than the lower-order Jacobian).
 `im_tol` : an absolute threshold to distinguish real/complex numbers.
 """
 function is_physical(soln::StateDict, res::Result)
-    var_values = [getindex(soln, v) for v in res.problem.variables]
-    return _is_physical(var_values)
+    is_phys = _is_physical_predicate(res)
+    if is_phys === _is_physical
+        var_values = [getindex(soln, v) for v in res.problem.variables]
+        return _is_physical(var_values)
+    end
+    vals = [getindex(soln, v) for v in _free_symbols(res)]
+    return is_phys(vals)
 end
 
 _is_physical(soln; im_tol=IM_TOL) = all(x -> !isnan(x) && abs(imag(x)) < im_tol, soln)
-_is_physical(res::Result) = classify_solutions(res, _is_physical)
+_is_physical(res::Result) = classify_solutions(res, _is_physical_predicate(res); physical=false)
+
+function _last_order_jacobian(res::Result)
+    eom = source(res)
+    eom isa HarmonicEquation && !isempty(eom.last_order) || return nothing
+    vars = get_variables(eom)
+    subs = Dict(vars .=> remove_brackets.(vars))
+    J = Symbolics.expand_derivatives.(
+        substitute_all(get_Jacobian(eom.last_order, vars), subs)
+    )
+    return compile_matrix(J, _free_symbols(res); rules=res.fixed_parameters)
+end
+
+function _is_asymptotically_valid(soln, jacobian, Dg_N, ::Type{S}) where {S}
+    v = convert(Vector{S}, soln)
+    J_N = real.(jacobian(v))
+    D_N = real.(Dg_N(real.(soln)))
+    (all(isfinite, J_N) && all(isfinite, D_N)) || return false
+    J_prev = J_N - D_N
+    norm_prev = opnorm(J_prev, 2)
+    iszero(norm_prev) && return true
+    return opnorm(D_N, 2) < norm_prev
+end
+
+function _is_physical_predicate(res::Result{D,S}) where {D,S}
+    Dg_N = _last_order_jacobian(res)
+    isnothing(Dg_N) && return _is_physical
+    jac = res.jacobian
+    return function (soln)
+        _is_physical(soln) || return false
+        return _is_asymptotically_valid(soln, jac, Dg_N, S)
+    end
+end
 
 """
 $(TYPEDSIGNATURES)
@@ -307,7 +355,7 @@ $(TYPEDSIGNATURES)
 Classifies solutions in `result` using default classes: "physical", "stable, "Hopf".
 """
 function _classify_default!(result)
-    classify_solutions!(result, _is_physical, "physical")
+    classify_solutions!(result, _is_physical_predicate(result), "physical"; physical=false)
     classify_solutions!(result, _is_stable(result), "stable")
     classify_solutions!(result, _is_Hopf_unstable(result), "Hopf")
     order_branches!(result, ["physical", "stable"]) # shuffle the branches to have relevant ones first
