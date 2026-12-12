@@ -79,7 +79,7 @@ function complex_value(expr, values)
     return SymbolicUtils.operation(x)(arguments...)
 end
 
-function compute_real_equations(eqs::MeanfieldEquations)
+function mean_field_system(eqs::MeanfieldEquations)
     ops = union(eqs.operators, [c' for c in eqs.operators])
     ops_av = average.(ops)
     conjugate_pairs = find_conjugate_pairs(ops)
@@ -91,10 +91,58 @@ function compute_real_equations(eqs::MeanfieldEquations)
         return eqs.equations[k].rhs
     end
     diff_eq, averages = mean_field_equation(equations, ops_av, conjugate_pairs, eqs.iv)
+    return diff_eq, ops, averages
+end
+
+function compute_real_equations(eqs::MeanfieldEquations)
+    diff_eq, ops, averages = mean_field_system(eqs)
     # the real part of each equation, then the imaginary part unless the average is real
     vars = collect(keys(diff_eq.equations))
     eqs_real = Num[expand(diff_eq.equations[x].rhs) for x in vars]
     return eqs_real, vars, ops, averages
+end
+
+"""
+    DifferentialEquation(eqs::MeanfieldEquations)
+
+The mean-field equations `eqs` as a first-order `DifferentialEquation` in the averages of
+its operators: a complex variable for a complex average such as ``\\langle a \\rangle``,
+and a real one for a real average such as ``\\langle a^\\dagger a \\rangle``.
+
+This lets lab-frame mean-field equations be passed through `add_harmonic!` and
+`get_harmonic_equations` or `get_krylov_equations`. The Hamiltonian-derived probe coupling
+of all averages (including higher-order cumulants) is stored on the resulting
+`DifferentialEquation` so linear response propagates through averaging.
+"""
+function QuestBase.DifferentialEquation(eqs::MeanfieldEquations)
+    diff_eq, ops, averages = mean_field_system(eqs)
+    vars = collect(keys(diff_eq.equations))
+    eqs_real = Num[expand(diff_eq.equations[x].rhs) for x in vars]
+    diff_eq.probe = input_probe(eqs, averages, ops, eqs_real, vars, nothing)
+    return diff_eq
+end
+
+"""
+    add_harmonic!(de::DifferentialEquation, op::QField, ω)
+
+Add the harmonic `ω` to the natural variable of `de` corresponding to the average of `op`.
+"""
+function QuestBase.add_harmonic!(de::QuestBase.DifferentialEquation, op::QField, ω)
+    name = natural_variable_name(op)
+    for var in keys(de.harmonics)
+        vname = QuestBase.var_name(var)
+        if vname == name || vname == name * "ᵣ"
+            return QuestBase.add_harmonic!(de, var, ω)
+        end
+    end
+    adjoint = natural_variable_name(op')
+    if any(var -> QuestBase.var_name(var) == adjoint, keys(de.harmonics))
+        error("The average of $op is stored as that of its adjoint, $adjoint, which comes \
+            first in the operators of the mean-field equations. Add the harmonic to \
+            $(op') instead, or list $op first.")
+    end
+    iv = only(QuestBase.get_independent_variables(de))
+    return QuestBase.add_harmonic!(de, QuestBase.declare_variable(name, iv), ω)
 end
 
 # the mean-field equations are of first order
@@ -236,6 +284,9 @@ function input_probe(MFeqs, averages, ops, eqs_real, vars, parameters)
     )
     coupling = Num[Symbolics.derivative(eq, p) for eq in probed_real, p in probes]
     outside = filter(Symbolics.get_variables(coupling)) do v
+        if isnothing(parameters)
+            return SymbolicUtils.iscall(v) && !any(x -> isequal(x, v), vars)
+        end
         return !any(x -> isequal(x, v), [vars; parameters])
     end
     isempty(outside) ||
@@ -299,18 +350,22 @@ factors(op) = [op]
 function natural_variable(res::Result, op::QField)
     name = natural_variable_name(op)
     eom = source_harmonic_equation(res)
-    iv = only(QuestBase.get_independent_variables(eom))
-    natural = QuestBase.declare_variable(name, iv)
-    stored(x) = any(hv -> isequal(hv.natural_variable, x), eom.variables)
+    for hv in eom.variables
+        vname = QuestBase.var_name(hv.natural_variable)
+        if vname == name || vname == name * "ᵣ"
+            return hv.natural_variable
+        end
+    end
     adjoint = natural_variable_name(op')
-    stored(natural) ||
-        !stored(QuestBase.declare_variable(adjoint, iv)) ||
+    if any(hv -> QuestBase.var_name(hv.natural_variable) == adjoint, eom.variables)
         error(
             "The average of $op is stored as that of its adjoint, $adjoint, which comes \
             first in the operators of the mean-field equations. Select $(op') instead, or \
             list $op first."
         )
-    return natural
+    end
+    iv = only(QuestBase.get_independent_variables(eom))
+    return QuestBase.declare_variable(name, iv)
 end
 "The name of the natural variable of the average of `op`."
 function natural_variable_name(op)
