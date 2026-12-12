@@ -62,6 +62,17 @@ function _compile_matrix_iip(mat::Matrix{Num}, variables::Vector{Num}; rules=Dic
     return f!, size(mat)
 end
 
+function _compile_matrix_wrapped(
+    mat::Matrix{Num}, variables::Vector{Num}; rules=Dict()
+)::JacobianFunction(ComplexF64)
+    f!, (nr, nc) = _compile_matrix_iip(mat, variables; rules)
+    return JacobianFunction(ComplexF64)(function (vals::Vector{ComplexF64})
+        out = Matrix{ComplexF64}(undef, nr, nc)
+        f!(out, vals)
+        return out
+    end)
+end
+
 function compute_and_compile_Jacobian(
     equations::Vector{Num},
     variables::Vector{Num},
@@ -236,15 +247,15 @@ negative Floquet multiplier appears as a conjugate pair and is distinguished fro
 pair by the symmetry of its eigenvector in the lab frame: the lower member is dropped when
 the power-weighted mean lab-frame frequency vanishes within a small tolerance (`1e-2 * Δ`).
 """
-struct SecondOrderSpectrum{G0,G1,G2,H}
+struct SecondOrderSpectrum
     "The derivative `J₀` of the harmonic equations by the harmonic variables, called on `[variables..., swept parameters...]`."
-    J0::G0
+    J0::JacobianFunction(ComplexF64)
     "The coefficient `J₁` of the first slow-time derivatives."
-    J1::G1
+    J1::JacobianFunction(ComplexF64)
     "The coefficient `J₂` of the second slow-time derivatives."
-    J2::G2
+    J2::JacobianFunction(ComplexF64)
     "The frequency of the harmonic of each variable, `0` for a zero harmonic, as an `n×1` matrix."
-    harmonics::H
+    harmonics::JacobianFunction(ComplexF64)
     "The variable whose harmonic is the unit of `spacing`."
     reference::Int
     "The spacing `Δ` of the copies of an exponent in units of the reference harmonic."
@@ -290,12 +301,21 @@ The companion pencil `(A, B)` of `spectrum` at `vals`, whose generalised eigenve
 `[δu; λ δu]` linearise the quadratic eigenvalue problem.
 """
 function companion_pencil(s::SecondOrderSpectrum, vals::Vector)
-    J0 = real.(s.J0(vals))
-    J1 = real.(s.J1(vals))
-    J2 = real.(s.J2(vals))
+    J0 = s.J0(vals)
+    J1 = s.J1(vals)
+    J2 = s.J2(vals)
     n = size(J0, 1)
-    A = [zeros(n, n) LinearAlgebra.I; -J0 -J1]
-    B = [LinearAlgebra.I zeros(n, n); zeros(n, n) J2]
+    A = zeros(Float64, 2n, 2n)
+    B = zeros(Float64, 2n, 2n)
+    @inbounds for j in 1:n
+        A[j, n + j] = 1.0
+        B[j, j] = 1.0
+        for i in 1:n
+            A[n + i, j] = -real(J0[i, j])
+            A[n + i, n + j] = -real(J1[i, j])
+            B[n + i, n + j] = real(J2[i, j])
+        end
+    end
     return A, B
 end
 

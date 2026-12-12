@@ -111,10 +111,10 @@ function stability_spectrum(res::Result, eom::HarmonicEquation)
         return (c, something(q))
     end
     return SecondOrderSpectrum(
-        compile_matrix(_get_J_matrix(eom; order=0), sym_order; rules),
-        compile_matrix(_get_J_matrix(eom; order=1), sym_order; rules),
-        compile_matrix(J2, sym_order; rules),
-        compile_matrix(reshape(harmonics, :, 1), sym_order; rules),
+        _compile_matrix_wrapped(_get_J_matrix(eom; order=0), sym_order; rules),
+        _compile_matrix_wrapped(_get_J_matrix(eom; order=1), sym_order; rules),
+        _compile_matrix_wrapped(J2, sym_order; rules),
+        _compile_matrix_wrapped(reshape(harmonics, :, 1), sym_order; rules),
         reference,
         spacing,
         quadratures,

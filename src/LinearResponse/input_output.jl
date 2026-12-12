@@ -60,7 +60,7 @@ function get_susceptibility(
 
     spectrum = stability_spectrum(result)
     for (i, index) in enumerate(inds)
-        sol = collect(values(get_single_solution(result; branch, index)))
+        sol = get_variable_solutions(result; branch, index)
         susceptibility!(view(χ, :, i), spectrum, sol, op_index, Ω_range, S, Sinv)
     end
     return χ
@@ -110,12 +110,24 @@ function susceptibility!(χ, spectrum::SecondOrderSpectrum, sol, op_index, Ω_ra
     J1 = spectrum.J1(sol)
     J2 = spectrum.J2(sol)
     J0 = spectrum.J0(sol)
-    rhs = (J1 * Sinv)[:, op_index]
-    s_row = transpose(S[op_index, :])
+    n = size(J0, 1)
+    rhs = ComplexF64[(J1 * Sinv)[i, op_index] for i in 1:n]
+    s_row = ComplexF64[S[op_index, i] for i in 1:n]
+    M_buf = Matrix{ComplexF64}(undef, n, n)
+    r_buf = Vector{ComplexF64}(undef, n)
     for (j, Ω_val) in enumerate(Ω_range)
-        s = im * Ω_val
-        r = (s^2 * J2 + s * J1 + J0) \ rhs
-        @inbounds χ[j] = s_row * r
+        s = im * ComplexF64(Ω_val)
+        s2 = s * s
+        @inbounds for k in eachindex(M_buf, J0, J1, J2)
+            M_buf[k] = s2 * J2[k] + s * J1[k] + J0[k]
+        end
+        copyto!(r_buf, rhs)
+        ldiv!(lu!(M_buf; check=false), r_buf)
+        acc = zero(ComplexF64)
+        @inbounds for i in 1:n
+            acc += s_row[i] * r_buf[i]
+        end
+        @inbounds χ[j] = acc
     end
     return χ
 end
