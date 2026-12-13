@@ -161,7 +161,7 @@ end # Probably should merge both constructors
 Symbolics.get_variables(p::HomotopyContinuationProblem)::Vector{Num} = p.variables
 
 function Base.show(io::IO, p::HomotopyContinuationProblem)
-    println(io, length(p.system.expressions), " algebraic equations for steady states")
+    println(io, length(HC.expressions(p.system)), " algebraic equations for steady states")
     println(io, "Variables: ", join(string.(p.variables), ", "))
     println(io, "Parameters: ", join(string.(p.parameters), ", "))
     return nothing
