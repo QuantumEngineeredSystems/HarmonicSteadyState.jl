@@ -12,6 +12,17 @@ Abstract type for the steady state methods using HomotopyContinuation.jl.
 """
 abstract type HomotopyContinuationMethod <: SteadyStateMethod end
 
+_to_compile_mode(c::HC.CompileMode.T) = c
+_to_compile_mode(c::Bool) = c ? HC.CompileMode.COMPILED : HC.CompileMode.INTERPRETED
+function _to_compile_mode(c::Symbol)
+    c === :none && return HC.CompileMode.INTERPRETED
+    c === :mixed && return HC.CompileMode.COMPILED
+    c === :all && return HC.CompileMode.COMPILED_ALL
+    return throw(
+        ArgumentError("Unknown compile mode :$c; expected :none, :mixed, or :all.")
+    )
+end
+
 """
     TotalDegree
 
@@ -35,7 +46,7 @@ struct TotalDegree{T<:Complex} <: HomotopyContinuationMethod
     """Options for the endgame."""
     endgame_options::HomotopyContinuation.EndgameOptions
     """Compilation options."""
-    compile::Union{Bool,Symbol}
+    compile::HC.CompileMode.T
     """Seed for random number generation."""
     seed::UInt32
 
@@ -44,20 +55,24 @@ struct TotalDegree{T<:Complex} <: HomotopyContinuationMethod
         thread::Bool=Threads.nthreads() > 1,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::Union{Bool,Symbol,HC.CompileMode.T}=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
     ) where {T<:Complex}
-        return new{T}(gamma, thread, tracker_options, endgame_options, compile, seed)
+        return new{T}(
+            gamma, thread, tracker_options, endgame_options, _to_compile_mode(compile), seed
+        )
     end
     function TotalDegree{T}(;
         gamma::Complex=cis(2π * rand(Random.MersenneTwister(0xd8e5d8df), T)),
         thread::Bool=Threads.nthreads() > 1,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::Union{Bool,Symbol,HC.CompileMode.T}=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
     ) where {T<:Complex}
-        return new{T}(gamma, thread, tracker_options, endgame_options, compile, seed)
+        return new{T}(
+            gamma, thread, tracker_options, endgame_options, _to_compile_mode(compile), seed
+        )
     end
 end
 
@@ -84,7 +99,7 @@ struct Polyhedral{T} <: HomotopyContinuationMethod
     """Options for the endgame."""
     endgame_options::HomotopyContinuation.EndgameOptions
     """Compilation options."""
-    compile::Union{Bool,Symbol}
+    compile::HC.CompileMode.T
     """Seed for random number generation."""
     seed::UInt32
 
@@ -93,11 +108,16 @@ struct Polyhedral{T} <: HomotopyContinuationMethod
         thread::Bool=Threads.nthreads() > 1,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::Union{Bool,Symbol,HC.CompileMode.T}=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
     )
         return new{ComplexF64}(
-            only_non_zero, thread, tracker_options, endgame_options, compile, seed
+            only_non_zero,
+            thread,
+            tracker_options,
+            endgame_options,
+            _to_compile_mode(compile),
+            seed,
         )
     end
     function Polyhedral{T}(;
@@ -105,11 +125,16 @@ struct Polyhedral{T} <: HomotopyContinuationMethod
         thread::Bool=Threads.nthreads() > 1,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::Union{Bool,Symbol,HC.CompileMode.T}=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
     ) where {T<:Complex}
         return new{T}(
-            only_non_zero, thread, tracker_options, endgame_options, compile, seed
+            only_non_zero,
+            thread,
+            tracker_options,
+            endgame_options,
+            _to_compile_mode(compile),
+            seed,
         )
     end
 end
@@ -145,7 +170,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
     """Options for the endgame."""
     endgame_options::HomotopyContinuation.EndgameOptions
     """Compilation options."""
-    compile::Union{Bool,Symbol}
+    compile::HC.CompileMode.T
     """Seed for random number generation."""
     seed::UInt32
 
@@ -156,7 +181,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
         check_zero::Bool=true,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::Union{Bool,Symbol,HC.CompileMode.T}=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
     )
         T1 = eltype(start_parameters)
@@ -173,7 +198,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
             check_zero,
             tracker_options,
             endgame_options,
-            compile,
+            _to_compile_mode(compile),
             seed,
         )
     end
@@ -184,7 +209,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
         check_zero::Bool=true,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::Union{Bool,Symbol,HC.CompileMode.T}=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
     ) where {T<:Complex}
         return new{T}(
@@ -194,7 +219,7 @@ struct WarmUp{T} <: HomotopyContinuationMethod
             check_zero,
             tracker_options,
             endgame_options,
-            compile,
+            _to_compile_mode(compile),
             seed,
         )
     end
@@ -241,19 +266,42 @@ Returns the seed for random number generation for the given method.
 """
 seed(method::HomotopyContinuationMethod) = method.seed
 
+function _hc_executor(method::HomotopyContinuationMethod)
+    return thread(method) ? HC.ThreadedExecutor() : HC.SerialExecutor()
+end
+
+function _hc_algorithm(method::TotalDegree)
+    return HC.TotalDegree(;
+        tracker_options=tracker(method), endgame_options=endgame(method)
+    )
+end
+
+function _hc_algorithm(method::Polyhedral)
+    return HC.Polyhedral(;
+        only_torus=method.only_non_zero,
+        tracker_options=tracker(method),
+        endgame_options=endgame(method),
+    )
+end
+
+function _hc_system(problem, method::HomotopyContinuationMethod)
+    mode = compile(method)
+    mode == HC.CompileMode.INTERPRETED && return problem.system
+    return HC.System(
+        collect(HC.expressions(problem.system));
+        variables=collect(HC.variables(problem.system)),
+        parameters=collect(HC.parameters(problem.system)),
+        compile=mode,
+    )
+end
+
 """
     alg_default_options(method::SteadyStateMethod) -> NamedTuple
 
-Returns a named tuple of default algorithm options for the given method.
+Returns a named tuple of default run options for the given method.
 """
 function alg_default_options(method::HomotopyContinuationMethod)
-    return (
-        threading=thread(method),
-        tracker_options=tracker(method),
-        endgame_options=endgame(method),
-        compile=compile(method),
-        seed=seed(method),
-    )
+    return (executor=_hc_executor(method), seed=seed(method))
 end
 
 """
