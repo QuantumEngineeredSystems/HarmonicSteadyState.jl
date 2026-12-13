@@ -10,11 +10,13 @@ using QuestBase: remove_brackets
 using HomotopyContinuation: HomotopyContinuation
 const HC = HomotopyContinuation
 
+"Create an HC Expression variable named `s` in the active namespace."
+_hc_var(s::Symbol)::HC.Expression = only(@eval HC.@var $s)
+
 "Converts a Num into an HC Expression variable in the active namespace."
 function Num_to_Variable(x::Num)
     name = isterm(x.val) ? string(x.val.f) : string(var_name(x))
-    s = Symbol(name)
-    return only(@eval HC.@var $s)
+    return _hc_var(Symbol(name))
 end
 
 "Converts a Num dictionary into an HC Expression dictionary."
