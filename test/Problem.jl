@@ -1,12 +1,13 @@
 using HarmonicSteadyState
 using HarmonicBalance
 using HarmonicSteadyState: OrderedDict
+using HomotopyContinuation: System, @var, evaluate
 using Test
 
 @testset "Problem without EOM" begin
-    using HomotopyContinuation: System, Expression
     using Symbolics: Num, @variables
-    F = System([Expression("x^2")])
+    @var hc_x
+    F = System([hc_x^2])
 
     @variables x y
     prob = HarmonicSteadyState.HomotopyContinuationProblem(
@@ -54,7 +55,7 @@ end
     prob = HarmonicSteadyState.HomotopyContinuationProblem(eqs, vars, pars, swept, fix)
     @test all(string.(prob.variables) .== string.(vars))
     @test all(string.(prob.parameters) .== string.(pars))
-    @test all(string.(prob.system.expressions) .== string.(eqs))
+    @test evaluate(prob.system, [2.0, 3.0], [4.0, 5.0]) ≈ [4.0 * 2.0 + 5.0, -4.0 * 3.0]
 end
 
 @testset "explicit symbol order with Unicode subscripts" begin

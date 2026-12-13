@@ -8,47 +8,36 @@ using LinearAlgebra: LinearAlgebra
 using QuestBase: remove_brackets
 
 using HomotopyContinuation: HomotopyContinuation
-HC = HomotopyContinuation
+const HC = HomotopyContinuation
 
-"Conversion from Symbolics.jl types to HomotopyContinuation types."
-function HomotopyContinuation.ModelKit.Variable(var::Num)
-    return if isterm(var.val)
-        HC.Variable(string(var.val.f))
-    else
-        HC.Variable(string(var_name(var)))
-    end
-end
-
-"Converts a Num into Variable in the active namespace."
+"Converts a Num into an HC Expression variable in the active namespace."
 function Num_to_Variable(x::Num)
-    var = HC.Variable(x)
-    s = Symbol(string(var))
-    @eval (($s) = ($var))
+    name = isterm(x.val) ? string(x.val.f) : string(var_name(x))
+    s = Symbol(name)
+    return only(@eval HC.@var $s)
 end
 
-"Converts a Num dictionary into a Variable dictionary."
+"Converts a Num dictionary into an HC Expression dictionary."
 function Num_to_Variable(dict::Dict{Num,T}) where {T<:Number}
-    return Dict{HC.Variable,T}([[HC.Variable(key), dict[key]] for key in keys(dict)])
+    return Dict{HC.Expression,T}(Num_to_Variable(key) => dict[key] for key in keys(dict))
 end # for the parameter assignments
 
 "Parse symbolic expressions as the Expression type in HomotopyContinuation."
 function parse_equations(eqs)
     parsed_strings = [Meta.parse(s) for s in string.(eqs)]
-    return [HomotopyContinuation.Expression(eval(symbol)) for symbol in parsed_strings]
+    return HC.Expression[HC.Expression(eval(symbol)) for symbol in parsed_strings]
 end
 
-function HomotopyContinuation.ModelKit.System(eom::HarmonicEquation)
+function HomotopyContinuation.System(eom::HarmonicEquation)
     eqs = expand_derivatives.(remove_brackets(eom))
     vars = get_variables(eom)
     pars = eom.parameters
     return HC.System(eqs, vars, pars)
 end
-function HomotopyContinuation.ModelKit.System(eqs, vars, pars)
-    conv_vars = Num_to_Variable.(vars)
-    conv_para = Num_to_Variable.(pars)
-    return S = HomotopyContinuation.System(
-        parse_equations(eqs); variables=conv_vars, parameters=conv_para
-    )
+function HomotopyContinuation.System(eqs, vars, pars)
+    conv_vars = HC.Expression[Num_to_Variable(v) for v in vars]
+    conv_para = HC.Expression[Num_to_Variable(p) for p in pars]
+    return HC.System(parse_equations(eqs); variables=conv_vars, parameters=conv_para)
 end
 
 end
