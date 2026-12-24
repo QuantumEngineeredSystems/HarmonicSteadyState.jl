@@ -33,7 +33,7 @@ TestExtras = "5ed8adda-3752-4e41-b88a-e8b09835ee3a"
 [sources]
 HarmonicBalance = {rev = "master", url = "https://github.com/QuantumEngineeredSystems/HarmonicBalance.jl"}
 HarmonicSteadyState = {path = ".."}
-HomotopyContinuation = {url = "https://github.com/oameye/HomotopyContinuation.jl", rev = "stack/9-full-package-optimization"}
+HomotopyContinuation = {url = "https://github.com/oameye/HomotopyContinuation.jl", rev = "main"}
 QuestBase = {rev = "main", url = "https://github.com/QuantumEngineeredSystems/QuestBase.jl"}
 
 [compat]
