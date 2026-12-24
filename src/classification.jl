@@ -417,10 +417,14 @@ function _classify_stability_and_hopf!(result::Result{D,S}; rel_tol=1e-10) where
                 end
                 scale = maximum(abs, λs)
                 thresh = rel_tol * scale
+                all_stable = true
                 n_unstab = 0
                 u1 = zero(eltype(λs))
                 u2 = zero(eltype(λs))
                 for λ in λs
+                    if !(real(λ) < thresh)
+                        all_stable = false
+                    end
                     if real(λ) >= thresh
                         n_unstab += 1
                         if n_unstab == 1
@@ -430,7 +434,7 @@ function _classify_stability_and_hopf!(result::Result{D,S}; rel_tol=1e-10) where
                         end
                     end
                 end
-                st_idx[b] = n_unstab == 0
+                st_idx[b] = all_stable
                 hp_idx[b] = n_unstab == 2 && abs(conj(u1) - u2) < IM_TOL
             end
         end

@@ -88,7 +88,7 @@ function _transform_solutions_kernel!(
                 @inbounds for j in 1:n_vars
                     _vals[j] = sol_b[j]
                 end
-                if realify
+                if !isnothing(_rvals)
                     @inbounds for j in eachindex(_vals)
                         _rvals[j] = real(_vals[j])
                     end
