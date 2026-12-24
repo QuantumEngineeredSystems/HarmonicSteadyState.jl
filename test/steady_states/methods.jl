@@ -2,6 +2,7 @@ using HarmonicSteadyState
 using HarmonicBalance
 using HarmonicSteadyState: OrderedDict
 using Random: Random
+using Symbolics: Num
 using Test
 
 @testset "WarmUp" begin
