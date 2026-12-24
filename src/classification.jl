@@ -368,11 +368,6 @@ function filter_result!(res::Result, class::String)
     end
 end
 
-"""
-$(TYPEDSIGNATURES)
-
-Classifies solutions in `result` using default classes: "physical", "stable, "Hopf".
-"""
 function _classify_stability_and_hopf!(result::Result{D,S}; rel_tol=1e-10) where {D,S}
     spectrum = stability_spectrum(result)
     phys_cls = result.classes["physical"]
@@ -444,6 +439,11 @@ function _classify_stability_and_hopf!(result::Result{D,S}; rel_tol=1e-10) where
     return nothing
 end
 
+"""
+$(TYPEDSIGNATURES)
+
+Classifies solutions in `result` using default classes: "physical", "stable, "Hopf".
+"""
 function _classify_default!(result)
     classify_solutions!(result, _is_physical_predicate(result), "physical"; physical=false)
     _filter_hb_physical!(result)

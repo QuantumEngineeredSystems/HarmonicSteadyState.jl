@@ -51,13 +51,6 @@ function get_variable_solutions(
     return vcat(sol, swept_params)
 end
 
-"""
-$(TYPEDSIGNATURES)
-
-Takes a `Result` object and a string `f` representing a Symbolics.jl expression.
-Returns an array with the values of `f` evaluated for the respective solutions.
-Additional substitution rules can be specified in `rules` in the format `("a" => val)` or `(a => val)`
-"""
 function _transform_solutions_kernel!(
     transformed,
     res::Result{D,S},
@@ -102,6 +95,13 @@ function _transform_solutions_kernel!(
     return transformed
 end
 
+"""
+$(TYPEDSIGNATURES)
+
+Takes a `Result` object and a string `f` representing a Symbolics.jl expression.
+Returns an array with the values of `f` evaluated for the respective solutions.
+Additional substitution rules can be specified in `rules` in the format `("a" => val)` or `(a => val)`
+"""
 function transform_solutions(
     res::Result{D,S}, func; branches=1:branch_count(res), realify=false
 ) where {D,S}
