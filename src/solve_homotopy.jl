@@ -242,7 +242,10 @@ function _get_raw_solution(
             any(is_zero.(raw_solutions[i])) && continue
             p = parameter_values[i]
             zero_root = HC.newton(sys, zeros(ComplexF64, length(problem.variables)), p)
-            if HC.is_success(zero_root) && is_zero(zero_root.x)
+            if HC.is_success(zero_root) &&
+                is_zero(zero_root.x) &&
+                LinearAlgebra.rank(HC.jacobian(sys, zero_root.x, p)) ==
+                length(problem.variables)
                 push!(raw_solutions[i], zero_root.x)
             end
         end
