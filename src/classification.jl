@@ -148,9 +148,9 @@ function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
         (i, imaginary_partner(hvs, hvs[i])) for i in findall(hv -> hv.kind == RealPart, hvs)
     ]
     return PolynomialSpectrum(
-        compile_matrix(reduce(hcat, Js), sym_order; rules),
+        _compile_matrix_wrapped(reduce(hcat, Js), sym_order; rules),
         length(Js) - 1,
-        compile_matrix(reshape(harmonics, :, 1), sym_order; rules),
+        _compile_matrix_wrapped(reshape(harmonics, :, 1), sym_order; rules),
         reference,
         spacing,
         quadratures,

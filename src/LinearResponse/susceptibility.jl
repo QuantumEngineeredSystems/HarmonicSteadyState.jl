@@ -440,7 +440,7 @@ end
 
 "`M` compiled as a function of `[variables..., swept parameters...]` of `res`."
 function compiled(res::Result, M::Matrix{Num})
-    return HarmonicSteadyState.compile_matrix(
+    return HarmonicSteadyState._compile_matrix_wrapped(
         M, HarmonicSteadyState._free_symbols(res); rules=res.fixed_parameters
     )
 end
