@@ -57,7 +57,8 @@ function Result(
     partype = parameter_type(swept_parameters, fixed_parameters)
     dim = ndims(solutions)
     Source = source_type(problem)
-    spectrum = problem.spectrum
+    spectrum =
+        jacobian === problem.jacobian ? problem.spectrum : FirstOrderSpectrum(jacobian)
 
     return Result{dim,soltype,partype,typeof(jacobian),Source,typeof(spectrum)}(
         solutions,
