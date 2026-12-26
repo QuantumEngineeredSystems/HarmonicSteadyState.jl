@@ -59,6 +59,7 @@ end
 
 @testset "Code quality" begin
     TimeEvolution = Base.get_extension(HarmonicSteadyState, :TimeEvolution)
+    SciMLBaseExt = Base.get_extension(HarmonicSteadyState, :SciMLBaseExt)
     SteadyStateDiffEqExt = Base.get_extension(HarmonicSteadyState, :SteadyStateDiffEqExt)
     PlotsExt = Base.get_extension(HarmonicSteadyState, :PlotsExt)
     PlotsTimeEvolutionExt = Base.get_extension(HarmonicSteadyState, :PlotsTimeEvolutionExt)
@@ -70,7 +71,8 @@ end
         ambiguities=false,
         persistent_tasks=false,
     )
-    for mod in [TimeEvolution, SteadyStateDiffEqExt, PlotsExt, PlotsTimeEvolutionExt]
+    for mod in
+        [TimeEvolution, SciMLBaseExt, SteadyStateDiffEqExt, PlotsExt, PlotsTimeEvolutionExt]
         @test check_no_stale_explicit_imports(mod) == nothing
         @test check_all_explicit_imports_via_owners(mod) == nothing
         # Aqua.test_ambiguities(mod)

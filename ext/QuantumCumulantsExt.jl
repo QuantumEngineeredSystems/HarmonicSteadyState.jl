@@ -306,17 +306,8 @@ function QuestBase.HarmonicEquation(
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
     # the probe of an average enters its equations, not the ansatz
-    ansatz = QuestBase.harmonic_ansatz(hvars)
-    ansatz_probe = QuestBase.unprobed_ansatz(ansatz, length(hvars))
     return QuestBase.HarmonicEquation(
-        equations_lhs,
-        hvars;
-        source=MFeqs,
-        parameters,
-        jacobian=jac,
-        probe,
-        ansatz,
-        ansatz_probe,
+        equations_lhs, hvars; source=MFeqs, parameters, jacobian=jac, probe
     )
 end
 

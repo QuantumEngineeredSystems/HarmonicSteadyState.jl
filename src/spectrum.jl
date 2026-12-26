@@ -317,7 +317,6 @@ end
 
 @noinline Base.@nospecializeinfer function _build_polynomial_spectrum(
     @nospecialize(eom::HarmonicEquation),
-    @nospecialize(jacobian),
     @nospecialize(sym_order),
     @nospecialize(rules),
     @nospecialize(hvs),
@@ -342,7 +341,7 @@ end
         )
         return order
     end
-    length(Js) > 2 || copies(slow) || return FirstOrderSpectrum(jacobian)
+    length(Js) > 2 || copies(slow) || return nothing
     unrotated = findall(i -> !rotated(natural[i]), eachindex(hvs))
     total(xs) = sum(x -> exponents(x, slow(x)), xs; init=0)
     unrotated_exponents = total(filter(!rotated, families))
@@ -396,9 +395,8 @@ function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
     copies = any(x -> _family_exponents(eom, hvs, x, own[x], 1) < length(own[x]), families)
     # the eigenvalues of a first-order Jacobian without copies are the exponents
     slow_order(eom) <= 1 && !copies && return FirstOrderSpectrum(jacobian)
-    return _build_polynomial_spectrum(
-        eom, jacobian, sym_order, rules, hvs, natural, families, own
-    )
+    poly = _build_polynomial_spectrum(eom, sym_order, rules, hvs, natural, families, own)
+    return isnothing(poly) ? FirstOrderSpectrum(jacobian) : poly
 end
 
 "The order of the natural equation of `x`, a variable or a complex variable of `diff_eq`."

@@ -124,10 +124,10 @@ function Base.show(io::IO, r::Result)
     println(io, "A steady state result for ", length(r.solutions), " parameter points")
     n_branches = isempty(r.solutions) ? 0 : length(first(r.solutions))
     println(io, "\nSolution branches:   ", n_branches)
-    if haskey(r.classes, "physical")
+    if n_branches > 0 && haskey(r.classes, "physical")
         println(io, "   of which real:    ", count(any, get_class(r, "physical")))
     end
-    if haskey(r.classes, "stable")
+    if n_branches > 0 && haskey(r.classes, "stable")
         println(io, "   of which stable:  ", count(any, get_class(r, "stable")))
     end
     return println(io, "\nClasses: ", join(keys(r.classes), ", "))

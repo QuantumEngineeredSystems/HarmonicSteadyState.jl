@@ -274,8 +274,3 @@ function _solve_solutions(prob, method, input_array; show_progress::Bool=true)
         prob, method, input_array, run, HC.CompileMode.INTERPRETED, AUTO_COORDINATES
     )
 end
-
-"""
-Reorder EACH ELEMENT of `a` to match the index permutation `order`.
-If length(order) < length(array), the remaining positions are kept.
-"""

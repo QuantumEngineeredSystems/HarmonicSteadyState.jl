@@ -168,7 +168,7 @@ function __init__()
         plot_1D_solutions_branch,
     ]
         Base.Experimental.register_error_hint(
-            _error_hinter("Plots and Latexify", :PlotsExt, func), MethodError
+            _error_hinter(("Plots", "Latexify"), :PlotsExt, func), MethodError
         )
     end
     return nothing

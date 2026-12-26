@@ -245,7 +245,7 @@ function _build_ode_verifier(res::Result)
         ),
     )
     diff_eq = source(eom)
-    isempty(diff_eq.complex_variables) || throw(
+    isempty(QuestBase.complex_variables(diff_eq)) || throw(
         ArgumentError("certify_solutions! currently supports real natural variables only."),
     )
 

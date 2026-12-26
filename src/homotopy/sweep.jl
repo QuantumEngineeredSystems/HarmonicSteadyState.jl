@@ -1,3 +1,7 @@
+"""
+Reorder EACH ELEMENT of `a` to match the index permutation `order`.
+If length(order) < length(array), the remaining positions are kept.
+"""
 function _reorder_nested(a::Array, order::Vector{Int})
     a[1] isa Union{Array,BitVector} || return a
     n = length(a[1])

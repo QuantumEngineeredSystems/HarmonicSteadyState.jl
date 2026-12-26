@@ -111,13 +111,13 @@ Solutions with ω_lc = 0 are labelled unphysical since this contradicts the assu
 """
 function get_limit_cycles(eom::HarmonicEquation, swept, fixed, ω_lc; kwargs...)
     prob = limit_cycle_problem(eom, swept, fixed, ω_lc)
-    return get_limit_cycles(prob, WarmUp(), swept, fixed, ω_lc; kwargs...)
+    return get_limit_cycles(prob, WarmUp(), ω_lc; kwargs...)
 end
 function get_limit_cycles(
     eom::HarmonicEquation, method::_SteadyStateSolver, swept, fixed, ω_lc; kwargs...
 )
     prob = limit_cycle_problem(eom, swept, fixed, ω_lc)
-    return get_limit_cycles(prob, method, swept, fixed, ω_lc; kwargs...)
+    return get_limit_cycles(prob, method, ω_lc; kwargs...)
 end
 function get_limit_cycles(
     eom::HarmonicEquation, pairs::Union{Dict,OrderedDict}, ω_lc; kwargs...
