@@ -1,9 +1,3 @@
-"""
-    $(TYPEDSIGNATURES)
-
-Sort `solutions` into continuous branches using `method` ([`NearestSorting()`](@ref),
-[`HilbertSorting()`](@ref), or [`NoSorting()`](@ref)).
-"""
 _sort_solutions(solutions::Solutions(T), ::NoSorting, ::Bool) where {T} = solutions
 function _sort_solutions(
     solutions::Solutions(T), method::AbstractSorting, show_progress::Bool
@@ -14,6 +8,12 @@ function _sort_solutions(
     return error("do not know how to solve solution which are not 1D or 2D")
 end
 
+"""
+    $(TYPEDSIGNATURES)
+
+Sort `solutions` into continuous branches using `method` ([`NearestSorting()`](@ref),
+[`HilbertSorting()`](@ref), or [`NoSorting()`](@ref)).
+"""
 function sort_solutions(
     solutions::Solutions(T),
     method::AbstractSorting=NearestSorting();
