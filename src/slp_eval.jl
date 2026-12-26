@@ -331,7 +331,7 @@ Zero-LLVM-compile implicit Jacobian evaluator `vals -> -J1(vals) \\ J0(vals)` fo
 `HarmonicEquation`, computing both `J0 = ∂R/∂u` and `J1 = ∂R/∂(du/dT)` at `du = 0` in one
 `StraightLinePrograms.SystemSpec` Jacobian pass.
 """
-struct ImplicitJacobian
+struct CompiledImplicitJacobian
     seq::SLP.InstructionSequence
     n::Int
     # Maps each harmonic variable `1:n` to its index in `vals` (0 if fixed by `rules`, e.g. gauge-fixed LC)
@@ -343,7 +343,7 @@ struct ImplicitJacobian
     is_complex::Bool
 end
 
-struct _ImplicitJacobianWorkspace{T<:Union{Float64,ComplexF64}}
+struct _CompiledImplicitJacobianWorkspace{T<:Union{Float64,ComplexF64}}
     interp::SLP.Interpreter{Vector{T}}
     x_buf::Vector{T}
     p_buf::Vector{T}
@@ -353,11 +353,11 @@ struct _ImplicitJacobianWorkspace{T<:Union{Float64,ComplexF64}}
     J1::Matrix{T}
 end
 
-function _ImplicitJacobianWorkspace(
-    ::Type{T}, j::ImplicitJacobian
+function _CompiledImplicitJacobianWorkspace(
+    ::Type{T}, j::CompiledImplicitJacobian
 ) where {T<:Union{Float64,ComplexF64}}
     n = j.n
-    return _ImplicitJacobianWorkspace{T}(
+    return _CompiledImplicitJacobianWorkspace{T}(
         SLP.Interpreter(Vector{T}, j.seq),
         zeros(T, 2n),
         Vector{T}(undef, length(j.param_idx)),
@@ -367,14 +367,14 @@ function _ImplicitJacobianWorkspace(
         Matrix{T}(undef, n, n),
     )
 end
-function _ImplicitJacobianWorkspace(j::ImplicitJacobian)
-    return _ImplicitJacobianWorkspace(ComplexF64, j)
+function _CompiledImplicitJacobianWorkspace(j::CompiledImplicitJacobian)
+    return _CompiledImplicitJacobianWorkspace(ComplexF64, j)
 end
 
 function _eval_implicit_jacobian!(
     J_out::Matrix{T},
-    ws::_ImplicitJacobianWorkspace{T},
-    j::ImplicitJacobian,
+    ws::_CompiledImplicitJacobianWorkspace{T},
+    j::CompiledImplicitJacobian,
     vals::AbstractVector,
 ) where {T<:Union{Float64,ComplexF64}}
     n = j.n
@@ -425,8 +425,8 @@ function _eval_implicit_jacobian!(
     return J_out
 end
 
-function (j::ImplicitJacobian)(vals::AbstractVector)
-    ws = _ImplicitJacobianWorkspace(j)
+function (j::CompiledImplicitJacobian)(vals::AbstractVector)
+    ws = _CompiledImplicitJacobianWorkspace(j)
     return _eval_implicit_jacobian!(ws.J0, ws, j, vals)
 end
 
@@ -452,7 +452,7 @@ end
 
 function _build_slp_implicit_jacobian(
     eom::HarmonicEquation, sym_order::Vector{Num}, rules
-)::ImplicitJacobian
+)::CompiledImplicitJacobian
     T = get_independent_variables(eom)[1]
     vars = get_variables(eom)
     n = length(vars)
@@ -547,7 +547,7 @@ function _build_slp_implicit_jacobian(
     jac_seq = SLP.build_instruction_sequence_from_expressions(
         R_slp, slp_vars, slp_params, true
     )
-    return ImplicitJacobian(
+    return CompiledImplicitJacobian(
         jac_seq, n, var_idx, var_const, var_const_real, param_idx, is_cplx
     )
 end
@@ -556,13 +556,13 @@ end
 Zero-LLVM-compile direct Jacobian evaluator `vals -> ∂eqs/∂vars` for explicitly entered
 symbolic systems (replaces `compute_and_compile_Jacobian` RGF compilation).
 """
-struct DirectJacobian
+struct CompiledDirectJacobian
     seq::SLP.InstructionSequence
     n::Int
     n_swept::Int
 end
 
-struct _DirectJacobianWorkspace
+struct _CompiledDirectJacobianWorkspace
     interp::SLP.Interpreter{Vector{ComplexF64}}
     x_buf::Vector{ComplexF64}
     p_buf::Vector{ComplexF64}
@@ -570,9 +570,9 @@ struct _DirectJacobianWorkspace
     J_out::Matrix{ComplexF64}
 end
 
-function _DirectJacobianWorkspace(j::DirectJacobian)
+function _CompiledDirectJacobianWorkspace(j::CompiledDirectJacobian)
     n = j.n
-    return _DirectJacobianWorkspace(
+    return _CompiledDirectJacobianWorkspace(
         SLP.Interpreter(Vector{ComplexF64}, j.seq),
         Vector{ComplexF64}(undef, n),
         Vector{ComplexF64}(undef, j.n_swept),
@@ -583,8 +583,8 @@ end
 
 function _eval_direct_jacobian!(
     J_out::Matrix{ComplexF64},
-    ws::_DirectJacobianWorkspace,
-    j::DirectJacobian,
+    ws::_CompiledDirectJacobianWorkspace,
+    j::CompiledDirectJacobian,
     vals::AbstractVector,
 )
     n = j.n
@@ -604,14 +604,14 @@ function _eval_direct_jacobian!(
     return J_out
 end
 
-function (j::DirectJacobian)(vals::AbstractVector)
-    ws = _DirectJacobianWorkspace(j)
+function (j::CompiledDirectJacobian)(vals::AbstractVector)
+    ws = _CompiledDirectJacobianWorkspace(j)
     return _eval_direct_jacobian!(ws.J_out, ws, j, vals)
 end
 
 function _build_slp_direct_jacobian(
     equations::Vector{Num}, variables::Vector{Num}, swept::AbstractDict, fixed::AbstractDict
-)::DirectJacobian
+)::CompiledDirectJacobian
     swept_syms = collect(keys(swept))
     eqs_eff = _has_nonconst_rule(fixed) ? substitute_all(equations, fixed) : equations
     sym_map, slp_vars, slp_params = _build_slp_sym_map(variables, swept_syms, fixed)
@@ -619,7 +619,7 @@ function _build_slp_direct_jacobian(
     jac_seq = SLP.build_instruction_sequence_from_expressions(
         eqs_slp, slp_vars, slp_params, true
     )
-    return DirectJacobian(jac_seq, length(variables), length(swept_syms))
+    return CompiledDirectJacobian(jac_seq, length(variables), length(swept_syms))
 end
 
 # HomotopyContinuation.System constructors built directly on StraightLinePrograms.Expression

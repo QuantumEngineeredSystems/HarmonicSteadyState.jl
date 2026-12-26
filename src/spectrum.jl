@@ -18,26 +18,26 @@ end
 (s::FirstOrderSpectrum)(vals::Vector) = eigvals!(real.(s.jacobian(vals)))
 
 struct _FirstOrderSpectrumWorkspace
-    jac_ws::_ImplicitJacobianWorkspace{ComplexF64}
+    jac_ws::_CompiledImplicitJacobianWorkspace{ComplexF64}
     J_real::Matrix{Float64}
 end
 
-function _spectrum_workspace(s::FirstOrderSpectrum{ImplicitJacobian})
+function _spectrum_workspace(s::FirstOrderSpectrum{CompiledImplicitJacobian})
     n = s.jacobian.n
     return _FirstOrderSpectrumWorkspace(
-        _ImplicitJacobianWorkspace(s.jacobian), Matrix{Float64}(undef, n, n)
+        _CompiledImplicitJacobianWorkspace(s.jacobian), Matrix{Float64}(undef, n, n)
     )
 end
 
 struct _DirectSpectrumWorkspace
-    jac_ws::_DirectJacobianWorkspace
+    jac_ws::_CompiledDirectJacobianWorkspace
     J_real::Matrix{Float64}
 end
 
-function _spectrum_workspace(s::FirstOrderSpectrum{DirectJacobian})
+function _spectrum_workspace(s::FirstOrderSpectrum{CompiledDirectJacobian})
     n = s.jacobian.n
     return _DirectSpectrumWorkspace(
-        _DirectJacobianWorkspace(s.jacobian), Matrix{Float64}(undef, n, n)
+        _CompiledDirectJacobianWorkspace(s.jacobian), Matrix{Float64}(undef, n, n)
     )
 end
 
@@ -62,7 +62,7 @@ end
 
 function _eval_spectrum(
     ws::_FirstOrderSpectrumWorkspace,
-    s::FirstOrderSpectrum{ImplicitJacobian},
+    s::FirstOrderSpectrum{CompiledImplicitJacobian},
     vals::Vector{ComplexF64},
 )
     J0 = _eval_implicit_jacobian!(ws.jac_ws.J0, ws.jac_ws, s.jacobian, vals)
@@ -75,7 +75,7 @@ end
 
 function _eval_spectrum(
     ws::_DirectSpectrumWorkspace,
-    s::FirstOrderSpectrum{DirectJacobian},
+    s::FirstOrderSpectrum{CompiledDirectJacobian},
     vals::Vector{ComplexF64},
 )
     J0 = _eval_direct_jacobian!(ws.jac_ws.J_out, ws.jac_ws, s.jacobian, vals)

@@ -22,7 +22,12 @@ using Symbolics: Symbolics, Num, expand_derivatives
 using HarmonicSteadyState:
     HarmonicSteadyState,
     WarmUp,
-    _SteadyStateSolver,
+    SteadyStateMethod,
+    AbstractSorting,
+    NearestSorting,
+    AbstractClassification,
+    DefaultClassification,
+    NoClassification,
     HomotopyContinuationProblem,
     Result,
     get_steady_states,

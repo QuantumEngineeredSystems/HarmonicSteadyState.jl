@@ -121,7 +121,7 @@ function _find_monodromy_seeds(
     seeds = Vector{ComplexF64}[]
     next_id = 1
 
-    # Retain nonsingular origin root if present so target_solutions_count matches full fiber.
+    # Retain nonsingular origin root if present so target_solutions_count matches all start solutions.
     x = zeros(ComplexF64, n)
     r0 = HC.evaluate(sys, x, p0)
     if maximum(abs, r0; init=0.0) <= 1e-6

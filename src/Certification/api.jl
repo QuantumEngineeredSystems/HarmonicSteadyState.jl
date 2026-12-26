@@ -677,32 +677,25 @@ end
 $(TYPEDSIGNATURES)
 
 Certify which physical steady states in `res` correspond to genuine periodic orbits of the
-underlying `DifferentialEquation` using algebraic Fourier-Newton refinement followed by the
-Fourier-space ``\\ell^1`` radii-polynomial (Urabe / Newton-Kantorovich) theorem.
+underlying `DifferentialEquation` using `method` (default [`RadiiPolynomial()`](@ref)).
 
 Stores the resulting boolean classification under `res.classes["verified"]` and returns an
 array of rigorous ``L^\\infty`` error bounds (in the same shape as `res.solutions`): if a
 solution is certified with radius `r`, there exists a unique exact periodic orbit
 ``x^*(t)`` of the original ODE satisfying ``\\|x^* - \\bar{x}\\|_\\infty \\le r``.
 Uncertified physical solutions receive `Inf`, and non-physical solutions receive `NaN`.
-
-Keywords:
-- `refine=true`: refine each candidate via damped Fourier-Newton on the exact ODE before
-  certifying (and deduplicate multiple HB roots that converge to the same exact orbit),
-  allowing low-harmonic HB branches to be certified while still rejecting spurious roots.
-- `max_harmonic=nothing`: finite Fourier cutoff used for refinement and Hill-matrix
-  inversion (defaults to `min(25, max(3 * M_0, ceil(Int, 8 / ω), 11))`).
 """
 function certify_solutions!(
-    res::Result{D,S}; max_harmonic::Union{Nothing,Int}=nothing, refine::Bool=true
+    res::Result{D,S}, method::RadiiPolynomial=RadiiPolynomial()
 ) where {D,S}
     verifier = _build_ode_verifier(res)
     pars = collect(values(res.swept_parameters))
     n_vars = length(get_variables(res))
     n_pars = length(pars)
     n_branches = branch_count(res)
-    n_pts = length(res.solutions)
-    im_tol::Float64 = IM_TOL
+    im_tol::Float64 = something(method.im_tol, res.im_tol)
+    max_harmonic = method.max_harmonic
+    refine = method.refine
 
     verified = _similar(BitVector, res)
     radii = [fill(NaN, n_branches) for _ in CartesianIndices(res.solutions)]

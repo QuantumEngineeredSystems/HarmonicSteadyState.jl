@@ -52,7 +52,7 @@ end
 Random complex start parameters for the warm-up, sampled in a full-dimensional complex
 neighborhood around the sweep midpoint: each non-zero parameter is perturbed by a random
 complex offset of relative magnitude `0.125` to `0.25`. This avoids every real discriminant
-hypersurface with probability 1 while keeping the start fiber well-conditioned and close to
+hypersurface with probability 1 while keeping the start system well-conditioned and close to
 the target sweep. Parameters that are identically zero across the sweep stay zero so
 homotopies remain on the exact subspace and avoid unnecessary paths to infinity.
 """
@@ -147,14 +147,14 @@ function _check_zero!(
     return nothing
 end
 
-function _solve_fiber(
+function _solve_start_system(
     problem::HomotopyContinuationProblem,
     sys::HC.System,
     method::Monodromy,
     start_parameters::Vector{ComplexF64},
     run::HC.RunSettings,
     ::HC.CompileMode.T,
-    ::CoordinateMode,
+    ::AbstractCoordinates,
 )
     frozen_fixed, swept_transc = _transcendental_param_indices(problem)
     if !isempty(swept_transc)
@@ -205,14 +205,14 @@ function _solve_fiber(
     return sols, p_used
 end
 
-function _solve_fiber(
+function _solve_start_system(
     ::HomotopyContinuationProblem,
     sys::HC.System,
     alg::HC.TotalDegree,
     start_parameters::Vector{ComplexF64},
     run::HC.RunSettings,
     ::HC.CompileMode.T,
-    ::CoordinateMode,
+    ::AbstractCoordinates,
 )
     fixed_sys = HC.FixedParameterSystem(sys, start_parameters)
     res = HC.solve(
@@ -226,14 +226,14 @@ function _solve_fiber(
     return HC.solutions(res), start_parameters
 end
 
-function _solve_fiber(
+function _solve_start_system(
     problem::HomotopyContinuationProblem,
     ::HC.System,
     alg::HC.Polyhedral,
     start_parameters::Vector{ComplexF64},
     run::HC.RunSettings,
     compile::HC.CompileMode.T,
-    coordinates::CoordinateMode,
+    coordinates::AbstractCoordinates,
 )
     fixed_sys = HC.fix_parameters(problem.system, start_parameters)
     wt = _wirtinger_transform(problem, coordinates)
@@ -266,13 +266,11 @@ end
 
 "Uses HomotopyContinuation to solve `problem` at specified `parameter_values`."
 function _solve_sweep(
-    problem::HomotopyContinuationProblem,
-    method::WarmUp,
-    parameter_values,
-    run::HC.RunSettings,
-    compile::HC.CompileMode.T,
-    coordinates::CoordinateMode,
+    problem::HomotopyContinuationProblem, method::WarmUp, parameter_values
 )
+    run = method.run
+    compile = method.compile
+    coordinates = method.coordinates
     exec = HC.executor(run)
     sys = _compile_system(problem.system, compile, exec)
     rng = Random.MersenneTwister(HC.seed(run))
@@ -281,8 +279,7 @@ function _solve_sweep(
         p = ComplexF64.(random_start_parameters(parameter_values, rng))
         # Preserve equal parameter columns (e.g. symmetric site frequencies) when
         # monodromy uses symmetry group actions.
-        if method.warm_up_method isa Monodromy &&
-            !isempty(method.warm_up_method.group_actions)
+        if method.start_method isa Monodromy && !isempty(method.start_method.group_actions)
             for i in eachindex(p)
                 for j in 1:(i - 1)
                     if all(pv -> pv[i] == pv[j], parameter_values)
@@ -297,8 +294,8 @@ function _solve_sweep(
         method.start_parameters
     end
 
-    start_sols, p_start = _solve_fiber(
-        problem, sys, method.warm_up_method, start_parameters, run, compile, coordinates
+    start_sols, p_start = _solve_start_system(
+        problem, sys, method.start_method, start_parameters, run, compile, coordinates
     )
 
     targets_vec = vec(parameter_values)
@@ -348,13 +345,12 @@ end
 
 "Uses HomotopyContinuation to solve `problem` pointwise at specified `parameter_values`."
 function _solve_sweep(
-    problem::HomotopyContinuationProblem,
-    alg::HC.AbstractStartSystemAlgorithm,
-    parameter_values,
-    run::HC.RunSettings,
-    compile::HC.CompileMode.T,
-    coordinates::CoordinateMode,
+    problem::HomotopyContinuationProblem, method::Pointwise, parameter_values
 )
+    alg = method.start_method
+    run = method.run
+    compile = method.compile
+    coordinates = method.coordinates
     exec = HC.executor(run)
     sys = if alg isa HC.TotalDegree
         _compile_system(problem.system, compile, exec)

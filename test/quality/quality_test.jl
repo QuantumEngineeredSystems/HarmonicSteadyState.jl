@@ -12,14 +12,37 @@ using HarmonicBalance: HarmonicBalance
 using Latexify: Latexify
 
 @testset "Concretely typed" begin
-    @test all_concrete(HarmonicSteadyState.WarmUp{HarmonicSteadyState.Polyhedral})
+    @test all_concrete(
+        HarmonicSteadyState.WarmUp{
+            HarmonicSteadyState.Polyhedral,
+            HarmonicSteadyState.AutoCoordinates,
+            HarmonicSteadyState.HomotopyContinuation.ThreadedExecutor,
+        },
+    )
+    @test all_concrete(
+        HarmonicSteadyState.Pointwise{
+            HarmonicSteadyState.TotalDegree,
+            HarmonicSteadyState.AutoCoordinates,
+            HarmonicSteadyState.HomotopyContinuation.ThreadedExecutor,
+        },
+    )
     @test all_concrete(HarmonicSteadyState.TotalDegree)
     @test all_concrete(HarmonicSteadyState.Polyhedral)
+    @test all_concrete(HarmonicSteadyState.AutoCoordinates)
+    @test all_concrete(HarmonicSteadyState.WirtingerCoordinates)
+    @test all_concrete(HarmonicSteadyState.QuadratureCoordinates)
+    @test all_concrete(HarmonicSteadyState.ImplicitJacobian)
+    @test all_concrete(HarmonicSteadyState.ADJacobian{Nothing})
+    @test all_concrete(HarmonicSteadyState.NearestSorting)
+    @test all_concrete(HarmonicSteadyState.HilbertSorting)
+    @test all_concrete(HarmonicSteadyState.NoSorting)
+    @test all_concrete(HarmonicSteadyState.DefaultClassification)
+    @test all_concrete(HarmonicSteadyState.NoClassification)
     @test all_concrete(HarmonicSteadyState.CompiledMatrix)
     @test all_concrete(HarmonicSteadyState.CompiledScalar)
     @test all_concrete(HarmonicSteadyState.CompiledComparison)
-    @test all_concrete(HarmonicSteadyState.ImplicitJacobian)
-    @test all_concrete(HarmonicSteadyState.DirectJacobian)
+    @test all_concrete(HarmonicSteadyState.CompiledImplicitJacobian)
+    @test all_concrete(HarmonicSteadyState.CompiledDirectJacobian)
     @test all_concrete(HarmonicSteadyState._ODEVerifier)
 end
 

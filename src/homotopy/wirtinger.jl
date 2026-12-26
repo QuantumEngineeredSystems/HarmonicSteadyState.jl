@@ -1,7 +1,12 @@
 function _wirtinger_transform(
-    problem::HomotopyContinuationProblem, mode::CoordinateMode
+    ::HomotopyContinuationProblem, ::QuadratureCoordinates
 )::WirtingerTransform
-    mode == QUADRATURE_COORDINATES && return WirtingerTransform(Tuple{Int,Int}[])
+    return WirtingerTransform(Tuple{Int,Int}[])
+end
+
+function _wirtinger_transform(
+    problem::HomotopyContinuationProblem, ::AbstractCoordinates
+)::WirtingerTransform
     eom = source(problem)
     eom isa HarmonicEquation || return WirtingerTransform(Tuple{Int,Int}[])
     hvars = eom.variables
@@ -38,8 +43,14 @@ function _total_monomials(
     return total
 end
 
+_accept_wirtinger(::WirtingerCoordinates, _, _, _, _) = true
+function _accept_wirtinger(::AutoCoordinates, exprs_zw, vars_zw, exprs_uv, vars_uv)
+    return _total_monomials(exprs_zw, vars_zw) <= _total_monomials(exprs_uv, vars_uv)
+end
+_accept_wirtinger(::QuadratureCoordinates, _, _, _, _) = false
+
 function _apply_wirtinger(
-    fixed_sys::HC.System, wt::WirtingerTransform, mode::CoordinateMode
+    fixed_sys::HC.System, wt::WirtingerTransform, coords::AbstractCoordinates
 )::Tuple{HC.System,Bool}
     isempty(wt.pairs) && return fixed_sys, false
     vars_uv = collect(HC.variables(fixed_sys))
@@ -72,10 +83,8 @@ function _apply_wirtinger(
         paired[k] || (exprs_zw[k] = HC.expand(subbed[k]))
     end
 
-    if mode == AUTO_COORDINATES
-        if _total_monomials(exprs_zw, vars_zw) > _total_monomials(exprs_uv, vars_uv)
-            return fixed_sys, false
-        end
+    if !_accept_wirtinger(coords, exprs_zw, vars_zw, exprs_uv, vars_uv)
+        return fixed_sys, false
     end
     return HC.System(exprs_zw; variables=vars_zw), true
 end

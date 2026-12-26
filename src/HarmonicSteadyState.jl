@@ -21,13 +21,6 @@ using QuestBase:
     source,
     source_type
 
-# default global settings
-IM_TOL::Float64 = 1e-6
-function set_imaginary_tolerance(x::Float64)
-    global IM_TOL = x
-    return x
-end
-
 using DocStringExtensions: TYPEDSIGNATURES, TYPEDEF, TYPEDFIELDS
 using OrderedCollections: OrderedDict
 using PrecompileTools: @compile_workload
@@ -63,11 +56,11 @@ include("extension_functions.jl")
 include("slp_eval.jl")
 include("types.jl")
 include("utils.jl")
+include("methods.jl")
 include("Problem.jl")
 include("Jacobian.jl")
 include("Result.jl")
 include("spectrum.jl")
-include("methods.jl")
 
 include("homotopy/wirtinger.jl")
 include("homotopy/monodromy.jl")
@@ -91,12 +84,17 @@ using .LimitCycles
 export DifferentialEquation # for Meanfield equations
 export HarmonicEquation # for Meanfield equations
 
-# methods
+# methods and strategies
 export WarmUp
+export Pointwise
 export TotalDegree
 export Polyhedral
 export Monodromy
-export CoordinateMode, AUTO_COORDINATES, WIRTINGER_COORDINATES, QUADRATURE_COORDINATES
+export AutoCoordinates, WirtingerCoordinates, QuadratureCoordinates
+export ImplicitJacobian, ADJacobian
+export NearestSorting, HilbertSorting, NoSorting
+export DefaultClassification, NoClassification
+export RadiiPolynomial
 
 # handle solutions
 export get_steady_states
@@ -108,8 +106,6 @@ export get_single_solution
 export get_solutions
 export get_branches
 export transform_solutions
-export IM_TOL
-export set_imaginary_tolerance
 
 # Result
 export swept_parameter, swept_parameters
@@ -129,13 +125,19 @@ export get_susceptibility, get_noise_spectrum
 # Public unexported core types and utilities
 public SteadyStateMethod,
     HomotopyContinuationMethod,
+    AbstractCoordinates,
+    AbstractJacobianMethod,
+    AbstractSorting,
+    AbstractClassification,
+    AbstractCertifier,
     SteadyStateProblem,
     HomotopyContinuationProblem,
     Result,
-    ImplicitJacobian,
-    DirectJacobian,
+    CompiledImplicitJacobian,
+    CompiledDirectJacobian,
     CompiledMatrix,
     to_lab_frame,
+    sort_solutions,
     sort_solutions!,
     newton
 

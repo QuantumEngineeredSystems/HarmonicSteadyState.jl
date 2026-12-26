@@ -26,17 +26,30 @@ function _compile_Jacobian(
     eom::HarmonicEquation,
     ::Type{SolT},
     swept::OrderedDict,
-    fixed::OrderedDict;
-    backend=nothing,
+    fixed::OrderedDict,
+    ::ImplicitJacobian,
 ) where {SolT}
     sym_order = _free_symbols(eom, swept)
     if any(hv -> hv.kind == LimitCycleFrequency, eom.variables)
         return JacobianFunction(SolT)(eom.jacobian) # already a compiled gauge-fixed function, see LimitCycles
-    elseif isnothing(backend)
-        return get_implicit_Jacobian(eom; sym_order, rules=fixed)
-    else
-        return JacobianFunction(SolT)(get_ad_Jacobian(eom; sym_order, rules=fixed, backend))
     end
+    return get_implicit_Jacobian(eom; sym_order, rules=fixed)
+end
+
+function _compile_Jacobian(
+    eom::HarmonicEquation,
+    ::Type{SolT},
+    swept::OrderedDict,
+    fixed::OrderedDict,
+    jac::ADJacobian,
+) where {SolT}
+    sym_order = _free_symbols(eom, swept)
+    if any(hv -> hv.kind == LimitCycleFrequency, eom.variables)
+        return JacobianFunction(SolT)(eom.jacobian)
+    end
+    return JacobianFunction(SolT)(
+        get_ad_Jacobian(eom; sym_order, rules=fixed, backend=jac.backend)
+    )
 end
 
 """

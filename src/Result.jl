@@ -41,6 +41,8 @@ mutable struct Result{
     spectrum::Spectrum
     "Seed used for the solver"
     seed::UInt32
+    "Imaginary-part tolerance used to classify real/physical solutions."
+    im_tol::Float64
 end
 
 function Result(
@@ -52,6 +54,7 @@ function Result(
     binary_labels::Array{Int64,D},
     jacobian::F,
     seed::UInt32,
+    im_tol::Float64=DEFAULT_IM_TOL,
 ) where {D,SolType<:Number,ParType<:Number,F,Prob<:HomotopyContinuationProblem}
     spectrum =
         jacobian === problem.jacobian ? problem.spectrum : FirstOrderSpectrum(jacobian)
@@ -66,6 +69,7 @@ function Result(
         jacobian,
         spectrum,
         seed,
+        im_tol,
     )
 end
 
@@ -78,6 +82,7 @@ function Result(
     binary_labels,
     jacobian,
     seed,
+    im_tol::Real=DEFAULT_IM_TOL,
 )
     soltype = solution_type(solutions)
     partype = parameter_type(swept_parameters, fixed_parameters)
@@ -95,6 +100,7 @@ function Result(
         jacobian,
         spectrum,
         seed,
+        Float64(im_tol),
     )
 end
 
