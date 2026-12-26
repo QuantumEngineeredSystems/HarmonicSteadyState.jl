@@ -30,10 +30,12 @@ Classifies solutions in `res` using the function `func`.
 If `physical` is true, only physical solutions are classified.
 """
 function classify_solutions(res::Result, func; physical=true)
-    func = isa(func, Function) ? func : _build_substituted(func, res)
+    f = isa(func, String) ? _build_substituted(func, res) : func
     if physical
         if haskey(res.classes, "physical")
-            f_comp(soln) = _is_physical(soln) && func(real.(soln))
+            f_comp = let fn = f
+                soln -> _is_physical(soln) && fn(real.(soln))
+            end
             vals = transform_solutions(res, f_comp)
             phys = res.classes["physical"]
             for i in eachindex(vals)
@@ -42,10 +44,12 @@ function classify_solutions(res::Result, func; physical=true)
             return vals
         end
         is_phys = _is_physical_predicate(res)
-        f_comp_full(soln) = is_phys(soln) && func(real.(soln))
+        f_comp_full = let fn = f, ip = is_phys
+            soln -> ip(soln) && fn(real.(soln))
+        end
         return transform_solutions(res, f_comp_full)
     else
-        return transform_solutions(res, func)
+        return transform_solutions(res, f)
     end
 end
 
@@ -96,7 +100,7 @@ function _last_order_jacobian(res::Result)
     eom = source(res)
     eom isa HarmonicEquation && !isempty(eom.last_order) || return nothing
     vars = get_variables(eom)
-    subs = Dict(vars .=> remove_brackets.(vars))
+    subs = Dict{Num,Num}(v => remove_brackets(v) for v in vars)
     J = Symbolics.expand_derivatives.(
         substitute_all(get_Jacobian(eom.last_order, vars), subs)
     )
@@ -368,7 +372,78 @@ function filter_result!(res::Result, class::String)
     end
 end
 
-function _classify_stability_and_hopf!(result::Result{D,S}; rel_tol=1e-10) where {D,S}
+function _classify_stability_chunk!(
+    stable_cls::Array{BitVector,D},
+    hopf_cls::Array{BitVector,D},
+    solutions::Array{Vector{Vector{S}},D},
+    phys_cls::Array{BitVector,D},
+    spectrum::Spec,
+    pars::Vector{Vector{P}},
+    n_vars::Int,
+    n_pars::Int,
+    n_branches::Int,
+    rel_tol::Float64,
+    im_tol::Float64,
+    lo::Int,
+    hi::Int,
+) where {D,S,P,Spec}
+    cart = CartesianIndices(solutions)
+    ws = _spectrum_workspace(spectrum)
+    _vals = Vector{ComplexF64}(undef, n_vars + n_pars)
+    for lin in lo:hi
+        idx = cart[lin]
+        @inbounds for i in 1:n_pars
+            _vals[n_vars + i] = pars[i][idx[i]]
+        end
+        sols_idx = solutions[lin]
+        ph_idx = phys_cls[lin]
+        st_idx = stable_cls[lin]
+        hp_idx = hopf_cls[lin]
+        for b in 1:n_branches
+            if !ph_idx[b]
+                st_idx[b] = false
+                hp_idx[b] = false
+                continue
+            end
+            sol_b = sols_idx[b]
+            @inbounds for j in 1:n_vars
+                _vals[j] = real(sol_b[j])
+            end
+            λs = _eval_spectrum(ws, spectrum, _vals)
+            if isempty(λs)
+                st_idx[b] = false
+                hp_idx[b] = false
+                continue
+            end
+            scale = maximum(abs, λs)
+            thresh = rel_tol * scale
+            all_stable = true
+            n_unstab = 0
+            u1 = zero(eltype(λs))
+            u2 = zero(eltype(λs))
+            for λ in λs
+                if !(real(λ) < thresh)
+                    all_stable = false
+                end
+                if real(λ) >= thresh
+                    n_unstab += 1
+                    if n_unstab == 1
+                        u1 = λ
+                    elseif n_unstab == 2
+                        u2 = λ
+                    end
+                end
+            end
+            st_idx[b] = all_stable
+            hp_idx[b] = n_unstab == 2 && abs(conj(u1) - u2) < im_tol
+        end
+    end
+    return nothing
+end
+
+function _classify_stability_and_hopf!(
+    result::Result{D,S}; rel_tol::Float64=1e-10
+) where {D,S}
     spectrum = stability_spectrum(result)
     phys_cls = result.classes["physical"]
     stable_cls = _similar(BitVector, result)
@@ -377,61 +452,46 @@ function _classify_stability_and_hopf!(result::Result{D,S}; rel_tol=1e-10) where
     n_vars = length(get_variables(result))
     n_pars = length(pars)
     n_branches = branch_count(result)
+    n_pts = length(result.solutions)
+    im_tol::Float64 = IM_TOL
+    nt = min(Threads.nthreads(), n_pts)
 
-    batches = collect(
-        Iterators.partition(
-            CartesianIndices(result.solutions),
-            max(1, ceil(Int, length(result.solutions) / Threads.nthreads())),
-        ),
-    )
-    Threads.@threads for batch in batches
-        _vals = Vector{ComplexF64}(undef, n_vars + n_pars)
-        for idx in batch
-            @inbounds for i in 1:n_pars
-                _vals[n_vars + i] = pars[i][idx[i]]
-            end
-            sols_idx = result.solutions[idx]
-            ph_idx = phys_cls[idx]
-            st_idx = stable_cls[idx]
-            hp_idx = hopf_cls[idx]
-            for b in 1:n_branches
-                if !ph_idx[b]
-                    st_idx[b] = false
-                    hp_idx[b] = false
-                    continue
-                end
-                sol_b = sols_idx[b]
-                @inbounds for j in 1:n_vars
-                    _vals[j] = real(sol_b[j])
-                end
-                λs = spectrum(_vals)
-                if isempty(λs)
-                    st_idx[b] = false
-                    hp_idx[b] = false
-                    continue
-                end
-                scale = maximum(abs, λs)
-                thresh = rel_tol * scale
-                all_stable = true
-                n_unstab = 0
-                u1 = zero(eltype(λs))
-                u2 = zero(eltype(λs))
-                for λ in λs
-                    if !(real(λ) < thresh)
-                        all_stable = false
-                    end
-                    if real(λ) >= thresh
-                        n_unstab += 1
-                        if n_unstab == 1
-                            u1 = λ
-                        elseif n_unstab == 2
-                            u2 = λ
-                        end
-                    end
-                end
-                st_idx[b] = all_stable
-                hp_idx[b] = n_unstab == 2 && abs(conj(u1) - u2) < IM_TOL
-            end
+    if nt <= 1
+        _classify_stability_chunk!(
+            stable_cls,
+            hopf_cls,
+            result.solutions,
+            phys_cls,
+            spectrum,
+            pars,
+            n_vars,
+            n_pars,
+            n_branches,
+            rel_tol,
+            im_tol,
+            1,
+            n_pts,
+        )
+    else
+        chunk = cld(n_pts, nt)
+        Threads.@threads for tid in 1:nt
+            lo = (tid - 1) * chunk + 1
+            hi = min(tid * chunk, n_pts)
+            lo <= hi && _classify_stability_chunk!(
+                stable_cls,
+                hopf_cls,
+                result.solutions,
+                phys_cls,
+                spectrum,
+                pars,
+                n_vars,
+                n_pars,
+                n_branches,
+                rel_tol,
+                im_tol,
+                lo,
+                hi,
+            )
         end
     end
     result.classes["stable"] = stable_cls

@@ -30,12 +30,8 @@ system at each steady state. Pass `jacobian_backend=AutoForwardDiff()` (from
 equations numerically instead. The symbolic rearranged Jacobian stored in `eom` is
 not compiled by this constructor.
 """
-mutable struct HomotopyContinuationProblem{
-    ParType<:Number,
-    Jac<:JacobianFunction(ComplexF64), # HC.jl only supports Float64
-    Source,
-    Spectrum,
-} <: SteadyStateProblem
+mutable struct HomotopyContinuationProblem{ParType<:Number,Jac,Source,Spectrum} <:
+               SteadyStateProblem
     "The harmonic variables to be solved for."
     variables::Vector{Num}
     "All symbols which are not the harmonic variables."
@@ -115,20 +111,15 @@ function HomotopyContinuationProblem(
     )
 end
 
-"Constructor for the type `HomotopyContinuationProblem` (to be solved by HomotopyContinuation)
-from a `HarmonicEquation`."
-function HomotopyContinuationProblem(
+function _build_problem(
     eom::HarmonicEquation,
-    swept::AbstractDict,
-    fixed::AbstractDict;
-    compile_jacobian=true,
-    jacobian_backend=nothing,
-)
+    swept::OrderedDict{Num,Vector{T}},
+    fixed::OrderedDict{Num,T},
+    compile_jacobian::Bool,
+    jacobian_backend,
+) where {T<:Number}
     S = HomotopyContinuation.System(eom)
     vars_new = declare_variables(eom)
-
-    swept, fixed = promote_types(swept, fixed)
-    # check_fixed_and_sweep(eom, swept, fixed) # check later in `solve_homotopy`
 
     if compile_jacobian
         jac = _compile_Jacobian(eom, ComplexF64, swept, fixed; backend=jacobian_backend)
@@ -139,6 +130,19 @@ function HomotopyContinuationProblem(
     else
         return HomotopyContinuationProblem(vars_new, eom.parameters, swept, fixed, S)
     end
+end
+
+"Constructor for the type `HomotopyContinuationProblem` (to be solved by HomotopyContinuation)
+from a `HarmonicEquation`."
+function HomotopyContinuationProblem(
+    eom::HarmonicEquation,
+    @nospecialize(swept::AbstractDict),
+    @nospecialize(fixed::AbstractDict);
+    compile_jacobian::Bool=true,
+    jacobian_backend=nothing,
+)
+    swept_p, fixed_p = promote_types(_to_ordered_dict(swept), _to_ordered_dict(fixed))
+    return _build_problem(eom, swept_p, fixed_p, compile_jacobian, jacobian_backend)
 end # Probably should merge both constructors
 
 "A constructor for HomotopyContinuationProblem from explicitly entered equations, variables and parameters."

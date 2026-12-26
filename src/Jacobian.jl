@@ -28,49 +28,33 @@ function _compile_Jacobian(
     swept::OrderedDict,
     fixed::OrderedDict;
     backend=nothing,
-)::JacobianFunction(soltype)
+)
     sym_order = _free_symbols(eom, swept)
-    compiled_J = if any(hv -> hv.kind == LimitCycleFrequency, eom.variables)
-        eom.jacobian # already a compiled gauge-fixed function, see LimitCycles
+    if any(hv -> hv.kind == LimitCycleFrequency, eom.variables)
+        return JacobianFunction(soltype)(eom.jacobian) # already a compiled gauge-fixed function, see LimitCycles
     elseif isnothing(backend)
-        get_implicit_Jacobian(eom; sym_order, rules=fixed)
+        return get_implicit_Jacobian(eom; sym_order, rules=fixed)
     else
-        get_ad_Jacobian(eom; sym_order, rules=fixed, backend)
+        return JacobianFunction(soltype)(
+            get_ad_Jacobian(eom; sym_order, rules=fixed, backend)
+        )
     end
-    return JacobianFunction(soltype)(compiled_J)
 end
 
 """
 Take a matrix containing symbolic variables `variables` and keys of `fixed_parameters`.
-Substitute the values according to `fixed_parameters` and compile into a function that takes
-numerical arguments in the order set in `variables`.
+Substitute the values according to `fixed_parameters` and build a zero-LLVM-compile
+`StraightLinePrograms` evaluator taking numerical arguments in the order set in `variables`.
 """
-function compile_matrix(
-    mat::Matrix{Num}, variables::Vector{Num}; rules=Dict()
-)::RuntimeGeneratedFunction
-    J = substitute_all.(mat, Ref(rules)) # Ref makes sure only mat is broadcasted
-    # `cse` shares repeated subexpressions across the whole matrix, which is what the entries
-    # of a Jacobian mostly are. It cuts the LLVM compile on the first call by 2-3x on larger
-    # systems and the per-call cost by about a tenth, to the last bit of the same result.
-    jacfunc = Symbolics.build_function(J, variables; expression=Val(false), cse=true)
-    return jacfunc isa Tuple ? jacfunc[1] : jacfunc
-end
-
-function _compile_matrix_iip(mat::Matrix{Num}, variables::Vector{Num}; rules=Dict())
-    J = substitute_all.(mat, Ref(rules))
-    _, f! = Symbolics.build_function(J, variables; expression=Val(false), cse=true)
-    return f!, size(mat)
+function compile_matrix(mat::Matrix{Num}, variables::Vector{Num}; rules=Dict())::_SLPMatrix
+    return _build_slp_matrix(mat, variables; rules)
 end
 
 function _compile_matrix_wrapped(
     mat::Matrix{Num}, variables::Vector{Num}; rules=Dict()
 )::JacobianFunction(ComplexF64)
-    f!, (nr, nc) = _compile_matrix_iip(mat, variables; rules)
-    return JacobianFunction(ComplexF64)(function (vals::Vector{ComplexF64})
-        out = Matrix{ComplexF64}(undef, nr, nc)
-        f!(out, vals)
-        return out
-    end)
+    m = _build_slp_matrix(mat, variables; rules)
+    return JacobianFunction(ComplexF64)(m)
 end
 
 function compute_and_compile_Jacobian(
@@ -79,20 +63,12 @@ function compute_and_compile_Jacobian(
     soltype::DataType,
     swept::AbstractDict,
     fixed::AbstractDict,
-)::JacobianFunction(soltype)
-    subs = Num[variables..., keys(swept)...]
-    jac = get_Jacobian(equations, variables)
-    f!, (nr, nc) = _compile_matrix_iip(jac, subs; rules=fixed)
-    jacfunc = function (vals::Vector)
-        out = Matrix{soltype}(undef, nr, nc)
-        f!(out, vals)
-        return out
-    end
-    return JacobianFunction(soltype)(jacfunc)
+)
+    return _build_slp_direct_jacobian(equations, variables, swept, fixed)
 end
 
 function _free_symbols(eom::HarmonicEquation, swept::OrderedDict)::Vector{Num}
-    return cat(declare_variables(eom), collect(keys(swept)); dims=1)
+    return vcat(declare_variables(eom), collect(keys(swept)))
 end
 
 """
@@ -114,27 +90,7 @@ avoiding huge symbolic operations.
 Returns a function `f(soln::OrderedDict{Num,T})::Matrix{T}`.
 """
 function get_implicit_Jacobian(eom::HarmonicEquation; sym_order, rules=Dict())
-    J0!, (nr, nc) = _compile_matrix_iip(_get_J_matrix(eom; order=0), sym_order; rules)
-    J1!, _ = _compile_matrix_iip(_get_J_matrix(eom; order=1), sym_order; rules)
-    function jacfunc(vals::Vector)
-        T = promote_type(eltype(vals), ComplexF64)
-        J0 = Matrix{T}(undef, nr, nc)
-        J1_c = Matrix{T}(undef, nr, nc)
-        J0!(J0, vals)
-        J1!(J1_c, vals)
-        J1 = Matrix{Float64}(undef, nr, nc)
-        @inbounds for i in eachindex(J1, J1_c)
-            J1[i] = real(J1_c[i])
-        end
-        # `check=false` to match `inv`/`\`: solution arrays are NaN-padded, and a Jacobian
-        # at a padded entry has to come back NaN rather than throw.
-        ldiv!(lu!(J1; check=false), J0)
-        @inbounds for i in eachindex(J0)
-            J0[i] = -J0[i]
-        end
-        return J0
-    end
-    return jacfunc
+    return _build_slp_implicit_jacobian(eom, sym_order, rules)
 end
 
 "Compile the harmonic equations as `f([u..., u̇..., swept...])`, the residual the Jacobian blocks are the derivatives of."
@@ -143,7 +99,12 @@ function _compile_residual(eom::HarmonicEquation, sym_order::Vector{Num}; rules=
     vars = get_variables(eom)
     n = length(vars)
     dsyms = [declare_variable("__du" * string(i)) for i in 1:n]
-    subs = merge(Dict(d(vars, T, 1) .=> dsyms), Dict(vars .=> remove_brackets.(vars)))
+    subs = Dict{Num,Num}()
+    for i in 1:n
+        v = vars[i]
+        subs[d(v, T, 1)] = dsyms[i]
+        subs[v] = remove_brackets(v)
+    end
     R = Num[
         substitute_all(Symbolics.expand_derivatives(eq.lhs - eq.rhs), subs) for
         eq in eom.equations
@@ -189,7 +150,7 @@ function get_ad_Jacobian(eom::HarmonicEquation; sym_order, rules=Dict(), backend
         )
         M1 = DifferentiationInterface.jacobian(gd, backend, zeros(n), Constant((u, rest)))
         J0 = complex.(M0[1:n, :], M0[(n + 1):(2n), :])
-        J1 = M1[1:n, :] # real part: the mass matrix has no imaginary component
+        J1 = complex.(M1[1:n, :], M1[(n + 1):(2n), :])
         # `check=false` to match the implicit route: solution arrays are NaN-padded, and a
         # Jacobian at a padded entry has to come back NaN rather than throw.
         ldiv!(lu!(J1; check=false), J0)
@@ -215,7 +176,34 @@ struct FirstOrderSpectrum{F}
     jacobian::F
 end
 
-(s::FirstOrderSpectrum)(vals::Vector) = eigvals(real.(s.jacobian(vals)))
+(s::FirstOrderSpectrum)(vals::Vector) = eigvals!(real.(s.jacobian(vals)))
+
+struct _FirstOrderSpectrumWorkspace
+    jac_ws::_ImplicitJacobianWorkspace
+    J_real::Matrix{Float64}
+end
+
+function _spectrum_workspace(s::FirstOrderSpectrum{_SLPImplicitJacobian})
+    n = s.jacobian.n
+    return _FirstOrderSpectrumWorkspace(
+        _ImplicitJacobianWorkspace(s.jacobian), Matrix{Float64}(undef, n, n)
+    )
+end
+_spectrum_workspace(::Any) = nothing
+
+function _eval_spectrum(
+    ws::_FirstOrderSpectrumWorkspace,
+    s::FirstOrderSpectrum{_SLPImplicitJacobian},
+    vals::Vector{ComplexF64},
+)
+    J0 = _eval_implicit_jacobian!(ws.jac_ws.J0, ws.jac_ws, s.jacobian, vals)
+    J_real = ws.J_real
+    @inbounds for i in eachindex(J_real, J0)
+        J_real[i] = real(J0[i])
+    end
+    return eigvals!(J_real)
+end
+_eval_spectrum(::Nothing, s, vals::Vector{ComplexF64}) = s(vals)
 
 """
 $(TYPEDSIGNATURES)

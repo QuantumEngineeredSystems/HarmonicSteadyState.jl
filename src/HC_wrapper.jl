@@ -108,7 +108,7 @@ function _symbolic_to_hc_expr(expr, sym_map::Dict{Symbol,HC.Expression})::HC.Exp
 end
 
 function HomotopyContinuation.System(eom::HarmonicEquation)
-    eqs = expand_derivatives.(remove_brackets(eom))
+    eqs = Num[expand_derivatives(eq) for eq in remove_brackets(eom)]
     vars = get_variables(eom)
     pars = eom.parameters
     return HC.System(eqs, vars, pars)

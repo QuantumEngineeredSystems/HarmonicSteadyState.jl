@@ -51,45 +51,117 @@ function get_variable_solutions(
     return vcat(sol, swept_params)
 end
 
-function _transform_solutions_kernel!(
-    transformed,
-    res::Result{D,S},
-    func,
-    pars,
+function _transform_solutions_chunk!(
+    transformed::Array{VT,D},
+    solutions::Array{Vector{Vector{S}},D},
+    func::F,
+    pars::Vector{Vector{P}},
     n_vars::Int,
     n_pars::Int,
     branches,
     realify::Bool,
-) where {D,S}
-    batches = collect(
-        Iterators.partition(
-            CartesianIndices(res.solutions),
-            max(1, ceil(Int, length(res.solutions) / Threads.nthreads())),
-        ),
-    )
-    Threads.@threads for batch in batches
-        _vals = Vector{S}(undef, n_vars + n_pars)
-        _rvals = realify ? Vector{real(S)}(undef, n_vars + n_pars) : nothing
-        for idx in batch
+    lo::Int,
+    hi::Int,
+) where {VT,D,S,F,P}
+    cart = CartesianIndices(solutions)
+    _vals = Vector{S}(undef, n_vars + n_pars)
+    _rvals = realify ? Vector{real(S)}(undef, n_vars + n_pars) : nothing
+    if func isa _SLPScalar
+        ET = if !isnothing(_rvals)
+            func.is_complex ? ComplexF64 : Float64
+        else
+            (func.is_complex || S <: Complex) ? ComplexF64 : Float64
+        end
+        interp = SLP.Interpreter(Vector{ET}, func.seq)
+        out_buf = Vector{ET}(undef, 1)
+        eval_buf = Vector{ET}(undef, func.nvars)
+        for lin in lo:hi
+            idx = cart[lin]
             @inbounds for i in 1:n_pars
                 _vals[n_vars + i] = pars[i][idx[i]]
             end
-            sols_idx = res.solutions[idx]
-            tr_idx = transformed[idx]
+            sols_idx = solutions[lin]
+            tr_idx = transformed[lin]
             for (k, branch) in enumerate(branches)
                 sol_b = sols_idx[branch]
                 @inbounds for j in 1:n_vars
                     _vals[j] = sol_b[j]
                 end
-                if !isnothing(_rvals)
-                    @inbounds for j in eachindex(_vals)
-                        _rvals[j] = real(_vals[j])
+                if func.nvars > 0
+                    if !isnothing(_rvals)
+                        @inbounds for j in eachindex(_vals)
+                            eval_buf[j] = ET(real(_vals[j]))
+                        end
+                    else
+                        @inbounds for j in eachindex(_vals)
+                            eval_buf[j] = ET(_vals[j])
+                        end
                     end
-                    tr_idx[k] = func(_rvals)
-                else
-                    tr_idx[k] = func(_vals)
                 end
+                SLP.execute!(out_buf, interp, eval_buf)
+                tr_idx[k] = out_buf[1]
             end
+        end
+        return nothing
+    end
+    for lin in lo:hi
+        idx = cart[lin]
+        @inbounds for i in 1:n_pars
+            _vals[n_vars + i] = pars[i][idx[i]]
+        end
+        sols_idx = solutions[lin]
+        tr_idx = transformed[lin]
+        for (k, branch) in enumerate(branches)
+            sol_b = sols_idx[branch]
+            @inbounds for j in 1:n_vars
+                _vals[j] = sol_b[j]
+            end
+            if !isnothing(_rvals)
+                @inbounds for j in eachindex(_vals)
+                    _rvals[j] = real(_vals[j])
+                end
+                tr_idx[k] = func(_rvals)
+            else
+                tr_idx[k] = func(_vals)
+            end
+        end
+    end
+    return nothing
+end
+
+function _transform_solutions_kernel!(
+    transformed::Array{VT,D},
+    solutions::Array{Vector{Vector{S}},D},
+    func::F,
+    pars::Vector{Vector{P}},
+    n_vars::Int,
+    n_pars::Int,
+    branches,
+    realify::Bool,
+) where {VT,D,S,F,P}
+    n_pts = length(solutions)
+    nt = min(Threads.nthreads(), n_pts)
+    if nt <= 1
+        _transform_solutions_chunk!(
+            transformed, solutions, func, pars, n_vars, n_pars, branches, realify, 1, n_pts
+        )
+    else
+        chunk = cld(n_pts, nt)
+        Threads.@threads for tid in 1:nt
+            lo = (tid - 1) * chunk + 1
+            hi = min(tid * chunk, n_pts)
+            lo <= hi && _transform_solutions_chunk!(
+                transformed,
+                solutions,
+                func,
+                pars,
+                n_vars,
+                n_pars,
+                branches,
+                realify,
+                lo,
+                hi,
+            )
         end
     end
     return transformed
@@ -108,19 +180,11 @@ function transform_solutions(
     pars = collect(values(res.swept_parameters))
     n_vars = length(get_variables(res))
     n_pars = length(pars)
-    probe = Base.invokelatest(func, rand(Float64, n_vars + n_pars))
+    probe = func(rand(Float64, n_vars + n_pars))
     vtype = isa(probe, Bool) ? BitVector : Vector{S}
     transformed = _similar(vtype, res; branches)
-    return Base.invokelatest(
-        _transform_solutions_kernel!,
-        transformed,
-        res,
-        func,
-        pars,
-        n_vars,
-        n_pars,
-        branches,
-        realify,
+    return _transform_solutions_kernel!(
+        transformed, res.solutions, func, pars, n_vars, n_pars, branches, realify
     )
 end
 
@@ -156,11 +220,17 @@ end
 """ Parse `expr` into a Symbolics.jl expression, substitute with `rules` and build a function taking free_symbols """
 function _build_substituted(expr::String, rules, free_symbols)
     declare_variable.(string.(free_symbols))
-    expr = _parse_expression(expr)
-    subbed = substitute_all(expr, rules)
-    comp_func = Symbolics.build_function(subbed, free_symbols)
-
-    return eval(comp_func)
+    parsed = _parse_expression(expr)
+    sym_map, slp_vars, _ = _build_slp_sym_map(free_symbols, Num[], rules)
+    slp_expr = _try_symbolic_to_slp(parsed, sym_map)
+    if !isnothing(slp_expr)
+        spec = SLP.SystemSpec(SLP.Expression[slp_expr], slp_vars, SLP.Expression[])
+        is_cplx = _rules_has_complex(rules) || _expr_has_complex(parsed)
+        return _SLPScalar(spec.eval_sequence, length(free_symbols), is_cplx)
+    end
+    subbed = substitute_all(parsed, rules)
+    fn = Symbolics.build_function(subbed, free_symbols; expression=Val(false))
+    return fn isa Tuple ? fn[1] : fn
 end
 
 """ Parse `expr` into a Symbolics.jl expression, substituting the fixed parameters of `res`

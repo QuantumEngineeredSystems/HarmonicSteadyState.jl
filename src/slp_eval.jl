@@ -1,0 +1,443 @@
+# Zero-LLVM-compile numerical evaluation of symbolic expressions and Jacobians backed by
+# `StraightLinePrograms.SystemSpec` and `StraightLinePrograms.Interpreter`.
+
+const SLP = StraightLinePrograms
+
+function _slp_var_symbol(x)::Symbol
+    u = unwrap(x)
+    return if SymbolicUtils.isterm(u)
+        Symbol(SymbolicUtils.operation(u))
+    else
+        Symbol(var_name(Num(u)))
+    end
+end
+
+function _number_to_slp(x::Number)::SLP.Expression
+    x isa Irrational && return SLP.Expression(Float64(x))
+    return SLP.Expression(x)
+end
+
+function _build_slp_sym_map(vars::AbstractVector{Num}, params::AbstractVector{Num}, rules)
+    sym_map = Dict{Symbol,SLP.Expression}()
+    # Fold scalar rules first; variables/parameters override if present
+    for (k, v) in pairs(rules)
+        sk = _slp_var_symbol(k)
+        uv = unwrap(v)
+        if uv isa Number
+            sym_map[sk] = _number_to_slp(uv)
+        elseif SymbolicUtils.isconst(uv)
+            sym_map[sk] = _number_to_slp(SymbolicUtils.unwrap_const(uv))
+        end
+    end
+    slp_vars = Vector{SLP.Expression}(undef, length(vars))
+    for (i, v) in enumerate(vars)
+        s = _slp_var_symbol(v)
+        sv = SLP.variable(s)
+        slp_vars[i] = sv
+        sym_map[s] = sv
+    end
+    slp_params = Vector{SLP.Expression}(undef, length(params))
+    for (i, p) in enumerate(params)
+        s = _slp_var_symbol(p)
+        sp = SLP.variable(s)
+        slp_params[i] = sp
+        sym_map[s] = sp
+    end
+    return sym_map, slp_vars, slp_params
+end
+
+function _try_symbolic_to_slp(
+    expr,
+    sym_map::Dict{Symbol,SLP.Expression},
+    deriv_map::Union{Nothing,Dict{Any,SLP.Expression}}=nothing,
+)::Union{Nothing,SLP.Expression}
+    val = unwrap(expr)
+    val isa Number && return _number_to_slp(val)
+    if SymbolicUtils.isconst(val)
+        return _number_to_slp(SymbolicUtils.unwrap_const(val))
+    end
+    if !isnothing(deriv_map) && haskey(deriv_map, val)
+        return deriv_map[val]
+    end
+    if !SymbolicUtils.iscall(val)
+        s = Symbol(val)
+        return get(sym_map, s) do
+            return SLP.variable(s)
+        end
+    end
+
+    op = SymbolicUtils.operation(val)
+    args = SymbolicUtils.arguments(val)
+
+    if op isa Symbolics.Differential
+        # Derivative not in deriv_map (e.g. higher-order slow-time derivative at steady state)
+        return SLP.Expression(0)
+    elseif op === (+)
+        acc = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        isnothing(acc) && return nothing
+        for i in 2:length(args)
+            t = _try_symbolic_to_slp(args[i], sym_map, deriv_map)
+            isnothing(t) && return nothing
+            acc = acc + t
+        end
+        return acc
+    elseif op === (*)
+        acc = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        isnothing(acc) && return nothing
+        for i in 2:length(args)
+            t = _try_symbolic_to_slp(args[i], sym_map, deriv_map)
+            isnothing(t) && return nothing
+            acc = acc * t
+        end
+        return acc
+    elseif op === (-)
+        a1 = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        isnothing(a1) && return nothing
+        if length(args) == 1
+            return -a1
+        end
+        a2 = _try_symbolic_to_slp(args[2], sym_map, deriv_map)
+        isnothing(a2) && return nothing
+        return a1 - a2
+    elseif op === (/)
+        a1 = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        a2 = _try_symbolic_to_slp(args[2], sym_map, deriv_map)
+        (isnothing(a1) || isnothing(a2)) && return nothing
+        return a1 / a2
+    elseif op === (^)
+        base = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        isnothing(base) && return nothing
+        expo_val = unwrap(args[2])
+        if expo_val isa Integer
+            return base^Int(expo_val)
+        elseif SymbolicUtils.isconst(expo_val)
+            c = SymbolicUtils.unwrap_const(expo_val)
+            if c isa Integer || (c isa Real && isinteger(c))
+                return base^Int(c)
+            end
+        end
+        e = _try_symbolic_to_slp(expo_val, sym_map, deriv_map)
+        isnothing(e) && return nothing
+        return base^e
+    elseif op === sin
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : sin(a)
+    elseif op === cos
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : cos(a)
+    elseif op === tan
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : tan(a)
+    elseif op === asin
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : asin(a)
+    elseif op === acos
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : acos(a)
+    elseif op === atan && length(args) == 1
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : atan(a)
+    elseif op === exp
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : exp(a)
+    elseif op === log
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : log(a)
+    elseif op === sqrt
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : sqrt(a)
+    elseif op === sinh
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : sinh(a)
+    elseif op === cosh
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : cosh(a)
+    elseif op === tanh
+        a = _try_symbolic_to_slp(args[1], sym_map, deriv_map)
+        return isnothing(a) ? nothing : tanh(a)
+    end
+
+    # Time-dependent symbolic variable such as u1(T)
+    s = Symbol(op)
+    haskey(sym_map, s) && return sym_map[s]
+    return nothing
+end
+
+function _symbolic_to_slp(
+    expr,
+    sym_map::Dict{Symbol,SLP.Expression},
+    deriv_map::Union{Nothing,Dict{Any,SLP.Expression}}=nothing,
+)::SLP.Expression
+    res = _try_symbolic_to_slp(expr, sym_map, deriv_map)
+    isnothing(res) && throw(
+        ArgumentError("Unsupported symbolic expression `$expr` for StraightLinePrograms."),
+    )
+    return res
+end
+
+function _expr_has_complex(expr)::Bool
+    val = unwrap(expr)
+    if val isa Complex
+        return !iszero(imag(val))
+    elseif SymbolicUtils.isconst(val)
+        c = SymbolicUtils.unwrap_const(val)
+        return c isa Complex && !iszero(imag(c))
+    elseif SymbolicUtils.iscall(val)
+        for a in SymbolicUtils.arguments(val)
+            _expr_has_complex(a) && return true
+        end
+    end
+    return false
+end
+
+function _rules_has_complex(rules)::Bool
+    for (_, v) in pairs(rules)
+        _expr_has_complex(v) && return true
+    end
+    return false
+end
+
+"""
+Zero-LLVM-compile matrix evaluator backed by a `StraightLinePrograms.InstructionSequence`.
+Thread-safe on direct calls; supports zero-allocation in-place evaluation with a per-task
+`SLP.Interpreter`.
+"""
+struct _SLPMatrix
+    seq::SLP.InstructionSequence
+    nr::Int
+    nc::Int
+    nvars::Int
+    is_complex::Bool
+end
+
+function _build_slp_matrix(
+    mat::AbstractMatrix{Num}, variables::Vector{Num}; rules=Dict()
+)::_SLPMatrix
+    sym_map, slp_vars, _ = _build_slp_sym_map(variables, Num[], rules)
+    exprs = SLP.Expression[_symbolic_to_slp(e, sym_map) for e in vec(mat)]
+    spec = SLP.SystemSpec(exprs, slp_vars, SLP.Expression[])
+    is_cplx = _rules_has_complex(rules) || any(_expr_has_complex, mat)
+    return _SLPMatrix(
+        spec.eval_sequence, size(mat, 1), size(mat, 2), length(variables), is_cplx
+    )
+end
+
+function (m::_SLPMatrix)(vals::AbstractVector{T}) where {T<:Number}
+    ET = (m.is_complex || T <: Complex) ? ComplexF64 : Float64
+    out = Matrix{ET}(undef, m.nr, m.nc)
+    interp = SLP.Interpreter(Vector{ET}, m.seq)
+    if m.nvars == 0
+        SLP.execute!(vec(out), interp, ET[])
+    else
+        v = vals isa Vector{ET} ? vals : ET[ET(x) for x in vals]
+        SLP.execute!(vec(out), interp, v)
+    end
+    return out
+end
+
+"""
+Zero-LLVM-compile evaluator for a scalar expression backed by `StraightLinePrograms`.
+"""
+struct _SLPScalar
+    seq::SLP.InstructionSequence
+    nvars::Int
+    is_complex::Bool
+end
+
+function (s::_SLPScalar)(vals::AbstractVector{T}) where {T<:Number}
+    ET = (s.is_complex || T <: Complex) ? ComplexF64 : Float64
+    out = Vector{ET}(undef, 1)
+    interp = SLP.Interpreter(Vector{ET}, s.seq)
+    if s.nvars == 0
+        SLP.execute!(out, interp, ET[])
+    else
+        v = vals isa Vector{ET} ? vals : ET[ET(x) for x in vals]
+        SLP.execute!(out, interp, v)
+    end
+    return out[1]
+end
+
+"""
+Zero-LLVM-compile implicit Jacobian evaluator `vals -> -J1(vals) \\ J0(vals)` for a
+`HarmonicEquation`, computing both `J0 = ∂R/∂u` and `J1 = ∂R/∂(du/dT)` at `du = 0` in one
+`StraightLinePrograms.SystemSpec` Jacobian pass.
+"""
+struct _SLPImplicitJacobian
+    seq::SLP.InstructionSequence
+    n::Int
+    # Maps each harmonic variable `1:n` to its index in `vals` (0 if fixed by `rules`, e.g. gauge-fixed LC)
+    var_idx::Vector{Int}
+    var_const::Vector{ComplexF64}
+    # Maps each parameter of `seq` to its index in `vals`
+    param_idx::Vector{Int}
+end
+
+struct _ImplicitJacobianWorkspace
+    interp::SLP.Interpreter{Vector{ComplexF64}}
+    x_buf::Vector{ComplexF64}
+    p_buf::Vector{ComplexF64}
+    r_buf::Vector{ComplexF64}
+    J_all::Matrix{ComplexF64}
+    J0::Matrix{ComplexF64}
+    J1::Matrix{ComplexF64}
+end
+
+function _ImplicitJacobianWorkspace(j::_SLPImplicitJacobian)
+    n = j.n
+    return _ImplicitJacobianWorkspace(
+        SLP.Interpreter(Vector{ComplexF64}, j.seq),
+        zeros(ComplexF64, 2n),
+        Vector{ComplexF64}(undef, length(j.param_idx)),
+        Vector{ComplexF64}(undef, n),
+        Matrix{ComplexF64}(undef, n, 2n),
+        Matrix{ComplexF64}(undef, n, n),
+        Matrix{ComplexF64}(undef, n, n),
+    )
+end
+
+function _eval_implicit_jacobian!(
+    J_out::Matrix{ComplexF64},
+    ws::_ImplicitJacobianWorkspace,
+    j::_SLPImplicitJacobian,
+    vals::AbstractVector,
+)
+    n = j.n
+    x_buf = ws.x_buf
+    @inbounds for i in 1:n
+        idx = j.var_idx[i]
+        x_buf[i] = idx > 0 ? ComplexF64(vals[idx]) : j.var_const[i]
+        x_buf[n + i] = zero(ComplexF64)
+    end
+    p_buf = ws.p_buf
+    @inbounds for i in eachindex(j.param_idx)
+        p_buf[i] = ComplexF64(vals[j.param_idx[i]])
+    end
+    if isempty(p_buf)
+        SLP.execute!(ws.r_buf, ws.J_all, ws.interp, x_buf)
+    else
+        SLP.execute!(ws.r_buf, ws.J_all, ws.interp, x_buf, p_buf)
+    end
+    J_all = ws.J_all
+    J1 = ws.J1
+    @inbounds for col in 1:n, row in 1:n
+        J_out[row, col] = J_all[row, col]
+        J1[row, col] = J_all[row, n + col]
+    end
+    ldiv!(lu!(J1; check=false), J_out)
+    @inbounds for k in eachindex(J_out)
+        J_out[k] = -J_out[k]
+    end
+    return J_out
+end
+
+function (j::_SLPImplicitJacobian)(vals::AbstractVector)
+    ws = _ImplicitJacobianWorkspace(j)
+    return _eval_implicit_jacobian!(ws.J0, ws, j, vals)
+end
+
+function _build_slp_implicit_jacobian(
+    eom::HarmonicEquation, sym_order::Vector{Num}, rules
+)::_SLPImplicitJacobian
+    T = get_independent_variables(eom)[1]
+    vars = get_variables(eom)
+    n = length(vars)
+
+    # Index lookup for `sym_order`
+    order_idx = Dict{Symbol,Int}()
+    for (i, s) in enumerate(sym_order)
+        order_idx[_slp_var_symbol(s)] = i
+    end
+
+    # Fixed scalar rules map
+    fixed_vals = Dict{Symbol,ComplexF64}()
+    for (k, v) in pairs(rules)
+        sk = _slp_var_symbol(k)
+        uv = unwrap(v)
+        if uv isa Number
+            fixed_vals[sk] = ComplexF64(uv)
+        elseif SymbolicUtils.isconst(uv)
+            fixed_vals[sk] = ComplexF64(SymbolicUtils.unwrap_const(uv))
+        end
+    end
+
+    # Build SLP variables [u_1..u_n, du_1..du_n] and parameters (symbols in sym_order not in u)
+    sym_map = Dict{Symbol,SLP.Expression}()
+    for (sk, val) in fixed_vals
+        sym_map[sk] = _number_to_slp(iszero(imag(val)) ? real(val) : val)
+    end
+
+    slp_vars = Vector{SLP.Expression}(undef, 2n)
+    var_idx = Vector{Int}(undef, n)
+    var_const = zeros(ComplexF64, n)
+    var_syms = Set{Symbol}()
+    deriv_map = Dict{Any,SLP.Expression}()
+
+    for (i, v) in enumerate(vars)
+        sv = _slp_var_symbol(v)
+        push!(var_syms, sv)
+        u_expr = SLP.variable(sv)
+        du_expr = SLP.variable(Symbol("__slp_du_", i))
+        slp_vars[i] = u_expr
+        slp_vars[n + i] = du_expr
+        sym_map[sv] = u_expr
+        deriv_map[unwrap(d(v, T, 1))] = du_expr
+        idx = get(order_idx, sv, 0)
+        var_idx[i] = idx
+        if idx == 0
+            var_const[i] = get(fixed_vals, sv, zero(ComplexF64))
+        end
+    end
+
+    slp_params = SLP.Expression[]
+    param_idx = Int[]
+    for (i, s) in enumerate(sym_order)
+        sp = _slp_var_symbol(s)
+        sp in var_syms && continue
+        p_expr = SLP.variable(sp)
+        push!(slp_params, p_expr)
+        push!(param_idx, i)
+        sym_map[sp] = p_expr
+    end
+
+    R_slp = SLP.Expression[
+        _symbolic_to_slp(Symbolics.expand_derivatives(eq.lhs - eq.rhs), sym_map, deriv_map)
+        for eq in eom.equations
+    ]
+    spec = SLP.SystemSpec(R_slp, slp_vars, slp_params)
+    return _SLPImplicitJacobian(spec.jacobian_sequence, n, var_idx, var_const, param_idx)
+end
+
+"""
+Zero-LLVM-compile direct Jacobian evaluator `vals -> ∂eqs/∂vars` for explicitly entered
+symbolic systems (replaces `compute_and_compile_Jacobian` RGF compilation).
+"""
+struct _SLPDirectJacobian
+    seq::SLP.InstructionSequence
+    n::Int
+    n_swept::Int
+end
+
+function (j::_SLPDirectJacobian)(vals::AbstractVector)
+    n = j.n
+    interp = SLP.Interpreter(Vector{ComplexF64}, j.seq)
+    r_buf = Vector{ComplexF64}(undef, n)
+    J_out = Matrix{ComplexF64}(undef, n, n)
+    x_buf = ComplexF64[ComplexF64(vals[i]) for i in 1:n]
+    if j.n_swept == 0
+        SLP.execute!(r_buf, J_out, interp, x_buf)
+    else
+        p_buf = ComplexF64[ComplexF64(vals[n + i]) for i in 1:j.n_swept]
+        SLP.execute!(r_buf, J_out, interp, x_buf, p_buf)
+    end
+    return J_out
+end
+
+function _build_slp_direct_jacobian(
+    equations::Vector{Num}, variables::Vector{Num}, swept::AbstractDict, fixed::AbstractDict
+)::_SLPDirectJacobian
+    swept_syms = collect(keys(swept))
+    sym_map, slp_vars, slp_params = _build_slp_sym_map(variables, swept_syms, fixed)
+    eqs_slp = SLP.Expression[_symbolic_to_slp(e, sym_map) for e in equations]
+    spec = SLP.SystemSpec(eqs_slp, slp_vars, slp_params)
+    return _SLPDirectJacobian(spec.jacobian_sequence, length(variables), length(swept_syms))
+end
