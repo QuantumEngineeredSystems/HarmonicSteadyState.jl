@@ -25,28 +25,28 @@
                 raw_fixed::OrderedDict{Num,Any},
                 prob::_Prob1,
                 input_1d::Vector{Vector{Float64}},
+                sols_1d::Vector{Vector{Vector{ComplexF64}}},
+                classes_1d::Dict{String,Vector{BitVector}},
                 res::_Res1,
                 slp_scalar::_SLPScalar,
+                sym_map_slp::Dict{Symbol,SLP.Expression},
                 sym::Num,
+                ex::Expr,
+                s::Symbol,
             ) -> begin
                 raw_swept[sym] = range(0.0, 1.0, 2)
                 raw_fixed[sym] = 1.0
-                Vector{Float64}(range(0.0, 1.0, 2))
-                promote_types(raw_swept, raw_fixed)
-                HC.System(eom)
+                swept[sym] = Vector{Float64}(range(0.0, 1.0, 2))
+                fixed[sym] = 1.0
+                collect(keys(swept))
+                collect(keys(fixed))
+                _build_parameter_grid(swept, fixed, Int[1])
+                HC_wrapper._number_to_hc_expr(1)
+                HC_wrapper._number_to_hc_expr(1.0)
                 HC_wrapper._number_to_hc_expr(1 // 2)
+                _number_to_slp(1)
+                _number_to_slp(1.0)
                 _number_to_slp(1 // 2)
-                _build_problem(eom, swept, fixed, true, nothing)
-                HomotopyContinuationProblem(
-                    prob.variables,
-                    prob.parameters,
-                    swept,
-                    fixed,
-                    prob.system,
-                    prob.jacobian,
-                    eom,
-                )
-                get_steady_states(eom, raw_swept, raw_fixed)
                 get_steady_states(eom, raw_swept, raw_fixed; show_progress=false)
                 get_steady_states(
                     eom,
@@ -62,19 +62,6 @@
                     executor=HC.ThreadedExecutor(),
                     seed=DEFAULT_SEED,
                     show_progress=false,
-                )
-                _solve_eom_steady_states(
-                    eom,
-                    WarmUp(),
-                    swept,
-                    fixed,
-                    nothing,
-                    run,
-                    HC.CompileMode.INTERPRETED,
-                    AUTO_COORDINATES,
-                    :nearest,
-                    true,
-                    false,
                 )
                 _get_steady_states(
                     prob,
@@ -94,31 +81,29 @@
                     HC.CompileMode.INTERPRETED,
                     AUTO_COORDINATES,
                 )
-                get_solutions(
+                r0 = Result(
+                    sols_1d,
+                    swept,
+                    fixed,
                     prob,
-                    WarmUp(TotalDegree()),
-                    input_1d,
-                    run,
-                    HC.CompileMode.INTERPRETED,
-                    AUTO_COORDINATES,
-                )
-                get_solutions(
-                    prob,
-                    WarmUp(Monodromy()),
-                    input_1d,
-                    run,
-                    HC.CompileMode.INTERPRETED,
-                    AUTO_COORDINATES,
+                    classes_1d,
+                    zeros(Int64, 1),
+                    prob.jacobian,
+                    DEFAULT_SEED,
                 )
                 _sort_solutions!(res, :nearest, false)
                 _classify_default!(res)
                 transform_solutions(res, _is_physical; branches=1:1, realify=false)
+                _try_ast_to_slp(ex, sym_map_slp)
+                _try_ast_to_slp(s, sym_map_slp)
+                _ast_has_complex(ex)
+                _ast_has_complex(s)
+                transform_solutions(res, "sqrt(u1^2 + v1^2)")
+                transform_solutions(res, slp_scalar)
                 transform_solutions(res, slp_scalar; branches=1:1, realify=false)
-                transform_solutions(res, "u1")
-                certify_solutions!(res)
-                show(IOBuffer(), res)
-                eigvals!(Matrix{Float64}(undef, 2, 2))
-                return res
+                transform_solutions(res, slp_scalar; branches=1:1, realify=true)
+                show(IOBuffer(), r0)
+                return r0
             end
 
         ok = precompile(
@@ -131,12 +116,16 @@
                 OrderedDict{Num,Any},
                 _Prob1,
                 Vector{Vector{Float64}},
+                Vector{Vector{Vector{ComplexF64}}},
+                Dict{String,Vector{BitVector}},
                 _Res1,
                 _SLPScalar,
+                Dict{Symbol,SLP.Expression},
                 Num,
+                Expr,
+                Symbol,
             ),
         )
         ok || @warn "cannot precompile steady_state_pipeline"
-        precompile(Tuple{typeof(Symbolics.substitute_in_deriv),Num,Dict{Num,Float64}})
     end
 end

@@ -74,30 +74,117 @@ function _base_frequency(freqs::Vector{Float64}; tol=1e-9, max_den=1000)
     return ref * float(g)
 end
 
+function _try_eval_const(expr, rules_vals::Dict{Symbol,Float64})::Union{Nothing,Float64}
+    val = unwrap(expr)
+    val isa Number && return Float64(real(val))
+    if SymbolicUtils.isconst(val)
+        c = SymbolicUtils.unwrap_const(val)
+        return c isa Number ? Float64(real(c)) : nothing
+    end
+    if !SymbolicUtils.iscall(val)
+        s = Symbol(val)
+        return haskey(rules_vals, s) ? rules_vals[s] : nothing
+    end
+    op = SymbolicUtils.operation(val)
+    args = SymbolicUtils.arguments(val)
+    if op === (+)
+        acc = 0.0
+        for a in args
+            v = _try_eval_const(a, rules_vals)
+            isnothing(v) && return nothing
+            acc += v
+        end
+        return acc
+    elseif op === (*)
+        acc = 1.0
+        for a in args
+            v = _try_eval_const(a, rules_vals)
+            isnothing(v) && return nothing
+            acc *= v
+        end
+        return acc
+    elseif op === (-)
+        a1 = _try_eval_const(args[1], rules_vals)
+        isnothing(a1) && return nothing
+        length(args) == 1 && return -a1
+        a2 = _try_eval_const(args[2], rules_vals)
+        isnothing(a2) && return nothing
+        return a1 - a2
+    elseif op === (/)
+        a1 = _try_eval_const(args[1], rules_vals)
+        a2 = _try_eval_const(args[2], rules_vals)
+        (isnothing(a1) || isnothing(a2)) && return nothing
+        return a1 / a2
+    elseif op === (^)
+        a1 = _try_eval_const(args[1], rules_vals)
+        a2 = _try_eval_const(args[2], rules_vals)
+        (isnothing(a1) || isnothing(a2)) && return nothing
+        return a1^a2
+    elseif op === sin
+        a1 = _try_eval_const(args[1], rules_vals)
+        return isnothing(a1) ? nothing : sin(a1)
+    elseif op === cos
+        a1 = _try_eval_const(args[1], rules_vals)
+        return isnothing(a1) ? nothing : cos(a1)
+    elseif op === tan
+        a1 = _try_eval_const(args[1], rules_vals)
+        return isnothing(a1) ? nothing : tan(a1)
+    elseif op === exp
+        a1 = _try_eval_const(args[1], rules_vals)
+        return isnothing(a1) ? nothing : exp(a1)
+    elseif op === log
+        a1 = _try_eval_const(args[1], rules_vals)
+        return isnothing(a1) ? nothing : log(a1)
+    elseif op === sqrt
+        a1 = _try_eval_const(args[1], rules_vals)
+        return isnothing(a1) ? nothing : sqrt(a1)
+    elseif op === sinh
+        a1 = _try_eval_const(args[1], rules_vals)
+        return isnothing(a1) ? nothing : sinh(a1)
+    elseif op === cosh
+        a1 = _try_eval_const(args[1], rules_vals)
+        return isnothing(a1) ? nothing : cosh(a1)
+    elseif op === tanh
+        a1 = _try_eval_const(args[1], rules_vals)
+        return isnothing(a1) ? nothing : tanh(a1)
+    end
+    return nothing
+end
+
 function _extract_monomial_exprs(
-    expr::Num, X::Vector{Num}, DX::Vector{Num}, t_sym::Num, rules
+    expr::Num, X::Vector{Num}, DX::Vector{Num}, t_sym::Num, rules_vals::Dict{Symbol,Float64}
 )
-    expanded = Symbolics.expand(substitute_all(expr, rules))
-    state_set = Set(unwrap.(vcat(X, DX)))
-    dx_set = Set(unwrap.(DX))
+    expanded = Symbolics.expand(expr)
+    n = length(X)
+    state_idx = Dict{Any,Int}()
+    for i in 1:n
+        state_idx[unwrap(X[i])] = i
+        state_idx[unwrap(DX[i])] = n + i
+    end
     t_unwrapped = unwrap(t_sym)
 
-    degs = Int[]
-    has_vels = Bool[]
-    time_deps = Bool[]
-    coeffs = Num[]
+    # Group terms by state-monomial signature so canceling terms (e.g. a*x^3 - b*x^3) combine
+    sig_map = Dict{Vector{Pair{Int,Int}},Int}()
+    group_degs = Int[]
+    group_vels = Bool[]
+    group_coeffs = Num[]
+    sig_buf = Pair{Int,Int}[]
 
     for term in QuestBase.expanded_terms(unwrap(expanded))
         deg = 0
         has_dx = false
         coeff = Num(1)
+        empty!(sig_buf)
         for factor in term.factors
-            if factor in state_set
+            sidx = get(state_idx, factor, 0)
+            if sidx > 0
                 deg += 1
-                factor in dx_set && (has_dx = true)
+                sidx > n && (has_dx = true)
+                push!(sig_buf, sidx => 1)
             elseif SymbolicUtils.iscall(factor) && SymbolicUtils.operation(factor) === (^)
                 base, expo = SymbolicUtils.arguments(factor)
-                if base in state_set
+                bidx = get(state_idx, base, 0)
+                if bidx > 0
                     c_exp = SymbolicUtils.unwrap_const(expo)
                     (c_exp isa Integer || (c_exp isa Real && isinteger(c_exp))) || throw(
                         ArgumentError(
@@ -111,7 +198,8 @@ function _extract_monomial_exprs(
                         ),
                     )
                     deg += p
-                    base in dx_set && (has_dx = true)
+                    bidx > n && (has_dx = true)
+                    push!(sig_buf, bidx => p)
                 else
                     coeff *= Num(factor)
                 end
@@ -120,22 +208,54 @@ function _extract_monomial_exprs(
             end
         end
         if deg >= 2
-            c_vars = Symbolics.get_variables(coeff)
-            any(v -> unwrap(v) in state_set, c_vars) && throw(
-                ArgumentError(
-                    "certify_solutions! requires polynomial nonlinearities in the state variables.",
-                ),
-            )
-            push!(degs, deg)
-            push!(has_vels, has_dx)
-            push!(time_deps, any(v -> isequal(unwrap(v), t_unwrapped), c_vars))
-            push!(coeffs, coeff)
-        elseif any(v -> unwrap(v) in state_set, Symbolics.get_variables(coeff))
+            cval = _try_eval_const(coeff, rules_vals)
+            if isnothing(cval)
+                c_vars = Symbolics.get_variables(coeff)
+                any(v -> haskey(state_idx, unwrap(v)), c_vars) && throw(
+                    ArgumentError(
+                        "certify_solutions! requires polynomial nonlinearities in the state variables.",
+                    ),
+                )
+            end
+            sort!(sig_buf; by=first)
+            gi = get(sig_map, sig_buf, 0)
+            if gi == 0
+                push!(group_degs, deg)
+                push!(group_vels, has_dx)
+                push!(group_coeffs, coeff)
+                sig_map[copy(sig_buf)] = length(group_degs)
+            else
+                group_coeffs[gi] = group_coeffs[gi] + coeff
+            end
+        elseif isnothing(_try_eval_const(coeff, rules_vals)) &&
+            any(v -> haskey(state_idx, unwrap(v)), Symbolics.get_variables(coeff))
             throw(
                 ArgumentError(
                     "certify_solutions! requires polynomial nonlinearities in the state variables.",
                 ),
             )
+        end
+    end
+
+    degs = Int[]
+    has_vels = Bool[]
+    time_deps = Bool[]
+    coeffs = Num[]
+    for gi in eachindex(group_degs)
+        coeff = group_coeffs[gi]
+        cval = _try_eval_const(coeff, rules_vals)
+        if !isnothing(cval)
+            iszero(cval) && continue
+            push!(degs, group_degs[gi])
+            push!(has_vels, group_vels[gi])
+            push!(time_deps, false)
+            push!(coeffs, coeff)
+        else
+            c_vars = Symbolics.get_variables(coeff)
+            push!(degs, group_degs[gi])
+            push!(has_vels, group_vels[gi])
+            push!(time_deps, any(v -> isequal(unwrap(v), t_unwrapped), c_vars))
+            push!(coeffs, coeff)
         end
     end
     return degs, has_vels, time_deps, coeffs
@@ -175,6 +295,16 @@ function _build_ode_verifier(res::Result)
     end
 
     rules = res.fixed_parameters
+    rules_vals = Dict{Symbol,Float64}()
+    for (k, v) in pairs(rules)
+        sk = _slp_var_symbol(k)
+        uv = unwrap(v)
+        if uv isa Number
+            rules_vals[sk] = Float64(real(uv))
+        elseif SymbolicUtils.isconst(uv)
+            rules_vals[sk] = Float64(real(SymbolicUtils.unwrap_const(uv)))
+        end
+    end
     swept_syms = collect(keys(res.swept_parameters))
     free_syms = _free_symbols(res)
 
@@ -192,40 +322,56 @@ function _build_ode_verifier(res::Result)
     for i in 1:n, j in 1:n
         M_mat[i, j] = Symbolics.expand_derivatives(d(E_syms[i], DDX[j]))
     end
-    state_set = Set(unwrap(x) for x in X)
+    state_set = Set{Any}(unwrap(x) for x in X)
     for x in DX
         push!(state_set, unwrap(x))
     end
     for x in DDX
         push!(state_set, unwrap(x))
     end
-    swept_set = Set(unwrap(x) for x in swept_syms)
+    swept_set = Set{Any}(unwrap(x) for x in swept_syms)
     M_is_const = true
     M_const = zeros(Float64, n, n)
+    M_const_direct_ok = true
     for i in 1:n, j in 1:n
-        m_sub = substitute_all(M_mat[i, j], rules)
-        m_vars = Symbolics.get_variables(m_sub)
+        m_entry = M_mat[i, j]
+        cval = _try_eval_const(m_entry, rules_vals)
+        if !isnothing(cval)
+            M_const[i, j] = cval
+            continue
+        end
+        M_const_direct_ok = false
+        m_vars = Symbolics.get_variables(m_entry)
         for v in m_vars
             uv = unwrap(v)
-            uv in state_set && throw(
-                ArgumentError(
-                    "certify_solutions! requires a state-independent mass matrix."
-                ),
-            )
-            uv in swept_set && (M_is_const = false)
+            if uv in state_set
+                m_sub = substitute_all(m_entry, rules)
+                any(w -> unwrap(w) in state_set, Symbolics.get_variables(m_sub)) && throw(
+                    ArgumentError(
+                        "certify_solutions! requires a state-independent mass matrix."
+                    ),
+                )
+            elseif uv in swept_set
+                M_is_const = false
+            end
         end
     end
 
-    sym_map_M, slp_swept_M, _ = _build_slp_sym_map(swept_syms, Num[], rules)
-    M_exprs = SLP.Expression[_symbolic_to_slp(e, sym_map_M) for e in vec(M_mat)]
-    M_seq = SLP.SystemSpec(M_exprs, slp_swept_M, SLP.Expression[]).eval_sequence
-    if M_is_const
-        m_interp = SLP.Interpreter(Vector{Float64}, M_seq)
-        SLP.execute!(vec(M_const), m_interp, zeros(Float64, length(swept_syms)))
+    M_seq = if M_is_const && M_const_direct_ok
+        SLP.SystemSpec(SLP.Expression[SLP.Expression(0.0)], SLP.Expression[], SLP.Expression[]).eval_sequence
+    else
+        sym_map_M, slp_swept_M, _ = _build_slp_sym_map(swept_syms, Num[], rules)
+        M_exprs = SLP.Expression[_symbolic_to_slp(e, sym_map_M) for e in vec(M_mat)]
+        seq = SLP.SystemSpec(M_exprs, slp_swept_M, SLP.Expression[]).eval_sequence
+        if M_is_const
+            m_interp = SLP.Interpreter(Vector{Float64}, seq)
+            SLP.execute!(vec(M_const), m_interp, zeros(Float64, length(swept_syms)))
+        end
+        seq
     end
 
     # Remaining part N = E - M * DDX (evaluated at DDX = 0)
-    zero_ddx = Dict{Num,Int}(x => 0 for x in DDX)
+    zero_ddx = Dict{Num,Num}(x => Num(0) for x in DDX)
     N_syms = Num[substitute_all(e, zero_ddx) for e in E_syms]
 
     # Single SLP SystemSpec for N, ∂N/∂X, ∂N/∂DX as functions of vars=[X..., DX...], params=[t, swept...]
@@ -241,7 +387,7 @@ function _build_ode_verifier(res::Result)
     monomial_coeffs = Num[]
     has_vel_nl = false
     for i in 1:n
-        degs, hvs, tds, cs = _extract_monomial_exprs(N_syms[i], X, DX, t_sym, rules)
+        degs, hvs, tds, cs = _extract_monomial_exprs(N_syms[i], X, DX, t_sym, rules_vals)
         append!(monomial_deg, degs)
         append!(monomial_time_dep, tds)
         append!(monomial_coeffs, cs)
@@ -249,7 +395,7 @@ function _build_ode_verifier(res::Result)
     end
     max_deg = maximum(monomial_deg; init=1)
 
-    sym_map_mon, slp_tp_mon, _ = _build_slp_sym_map(tp_params, Num[], Dict())
+    sym_map_mon, slp_tp_mon, _ = _build_slp_sym_map(tp_params, Num[], rules)
     mon_exprs = if isempty(monomial_coeffs)
         SLP.Expression[SLP.Expression(0.0)]
     else
@@ -323,6 +469,7 @@ mutable struct _CertWorkspace
     mon_buf::Vector{Float64}
     Lk_buf::Matrix{ComplexF64}
     rhs_n::Vector{ComplexF64}
+    tail_L_inv_mats::Array{ComplexF64,3}
     # Dynamic buffers resized lazily when (N_fft, Kmax, M_cert) grows
     grid_buf::Matrix{Float64}
     hat_re::Matrix{Float64}
@@ -330,13 +477,16 @@ mutable struct _CertWorkspace
     F_hat::Matrix{ComplexF64}
     Q_x::Array{ComplexF64,3}
     Q_dx::Array{ComplexF64,3}
-    F_M_vec::Vector{ComplexF64}
-    DF_M::Matrix{ComplexF64}
-    DF_work::Matrix{ComplexF64}
-    da_buf::Vector{ComplexF64}
-    A_M::Matrix{ComplexF64}
-    col_vec::Vector{ComplexF64}
-    mapped_vec::Vector{ComplexF64}
+    F_R_vec::Vector{Float64}
+    DF_R::Matrix{Float64}
+    DF_work::Matrix{Float64}
+    da_buf::Vector{Float64}
+    A_R::Matrix{Float64}
+    col_vec::Vector{Float64}
+    mapped_vec::Vector{Float64}
+    U_t2f::Matrix{Float64}
+    W_t2f::Matrix{Float64}
+    t2f_wl::Vector{Float64}
     tail_idx::Vector{Int}
     a_bar::Matrix{ComplexF64}
     a_cur::Matrix{ComplexF64}
@@ -368,19 +518,23 @@ function _CertWorkspace(v::_ODEVerifier)
         Vector{Float64}(undef, n_mon),
         Matrix{ComplexF64}(undef, n, n),
         Vector{ComplexF64}(undef, n),
+        Array{ComplexF64,3}(undef, 0, 0, 0),
         Matrix{Float64}(undef, 0, 0),
         Matrix{Float64}(undef, 0, 0),
         Matrix{Float64}(undef, 0, 0),
         Matrix{ComplexF64}(undef, 0, 0),
         Array{ComplexF64,3}(undef, 0, 0, 0),
         Array{ComplexF64,3}(undef, 0, 0, 0),
-        Vector{ComplexF64}(undef, 0),
-        Matrix{ComplexF64}(undef, 0, 0),
-        Matrix{ComplexF64}(undef, 0, 0),
-        Vector{ComplexF64}(undef, 0),
-        Matrix{ComplexF64}(undef, 0, 0),
-        Vector{ComplexF64}(undef, 0),
-        Vector{ComplexF64}(undef, 0),
+        Vector{Float64}(undef, 0),
+        Matrix{Float64}(undef, 0, 0),
+        Matrix{Float64}(undef, 0, 0),
+        Vector{Float64}(undef, 0),
+        Matrix{Float64}(undef, 0, 0),
+        Vector{Float64}(undef, 0),
+        Vector{Float64}(undef, 0),
+        Matrix{Float64}(undef, 0, 0),
+        Matrix{Float64}(undef, 0, 0),
+        Vector{Float64}(undef, 0),
         Int[],
         Matrix{ComplexF64}(undef, 0, 0),
         Matrix{ComplexF64}(undef, 0, 0),
@@ -394,6 +548,12 @@ function _ensure_cert_buffers!(
 )
     ncols = n + 2 * n * n
     N_fin = n * (2 * M_cert + 1)
+    if n >= 2
+        n_tail = Kmax - M_cert
+        if size(ws.tail_L_inv_mats) != (n, n, n_tail)
+            ws.tail_L_inv_mats = Array{ComplexF64,3}(undef, n, n, n_tail)
+        end
+    end
     if size(ws.grid_buf) != (N_fft, ncols)
         ws.grid_buf = Matrix{Float64}(undef, N_fft, ncols)
     end
@@ -406,14 +566,14 @@ function _ensure_cert_buffers!(
         ws.Q_x = Array{ComplexF64,3}(undef, Kmax + 1, n, n)
         ws.Q_dx = Array{ComplexF64,3}(undef, Kmax + 1, n, n)
     end
-    if length(ws.F_M_vec) != N_fin
-        ws.F_M_vec = Vector{ComplexF64}(undef, N_fin)
-        ws.DF_M = Matrix{ComplexF64}(undef, N_fin, N_fin)
-        ws.DF_work = Matrix{ComplexF64}(undef, N_fin, N_fin)
-        ws.da_buf = Vector{ComplexF64}(undef, N_fin)
-        ws.A_M = Matrix{ComplexF64}(undef, N_fin, N_fin)
-        ws.col_vec = Vector{ComplexF64}(undef, N_fin)
-        ws.mapped_vec = Vector{ComplexF64}(undef, N_fin)
+    if length(ws.F_R_vec) != N_fin
+        ws.F_R_vec = Vector{Float64}(undef, N_fin)
+        ws.DF_R = Matrix{Float64}(undef, N_fin, N_fin)
+        ws.DF_work = Matrix{Float64}(undef, N_fin, N_fin)
+        ws.da_buf = Vector{Float64}(undef, N_fin)
+        ws.A_R = Matrix{Float64}(undef, N_fin, N_fin)
+        ws.col_vec = Vector{Float64}(undef, N_fin)
+        ws.mapped_vec = Vector{Float64}(undef, N_fin)
     end
     if size(ws.a_bar) != (M_cert + 1, n)
         ws.a_bar = Matrix{ComplexF64}(undef, M_cert + 1, n)
@@ -684,6 +844,34 @@ function _prepare_point_context(
         ws.M_mat, ws.C_avg, ws.K_avg, ω, M_cert; weight_vel=v.has_velocity_nonlinearity
     )
 
+    # Precompute L(k)^{-1} for k = (M_cert+1):Kmax once per parameter point when n >= 2
+    if n >= 2 && isfinite(tail_L_inv)
+        Lk_buf = ws.Lk_buf
+        M_mat = ws.M_mat
+        C_avg = ws.C_avg
+        K_avg = ws.K_avg
+        L_inv_mats = ws.tail_L_inv_mats
+        @inbounds for idx in 1:(Kmax - M_cert)
+            k = M_cert + idx
+            kw = k * ω
+            kw2 = -(kw * kw)
+            for j in 1:n, i in 1:n
+                Lk_buf[i, j] = kw2 * M_mat[i, j] + K_avg[i, j] + im * (kw * C_avg[i, j])
+            end
+            L_lu = lu!(Lk_buf; check=false)
+            if !LinearAlgebra.issuccess(L_lu)
+                tail_L_inv = Inf
+                break
+            end
+            L_inv = view(L_inv_mats, :, :, idx)
+            fill!(L_inv, 0.0im)
+            for i in 1:n
+                L_inv[i, i] = 1.0 + 0.0im
+            end
+            ldiv!(L_lu, L_inv)
+        end
+    end
+
     # Compute monomial coefficient l1 bounds once per parameter point
     deg_coeffs = Pair{Int,Float64}[]
     n_mon = length(v.monomial_deg)
@@ -735,12 +923,59 @@ function _prepare_point_context(
     )
 end
 
+const _SQRT2 = sqrt(2.0)
+const _INV_SQRT2 = 1.0 / sqrt(2.0)
+
+function _compute_dft_range!(
+    ws::_CertWorkspace, ctx::_CertPointContext, n::Int, k_lo::Int, k_hi::Int
+)
+    k_lo <= k_hi || return nothing
+    rows = (k_lo + 1):(k_hi + 1)
+    hat_re = ws.hat_re
+    hat_im = ws.hat_im
+    mul!(view(hat_re, rows, :), view(ctx.E_dft_re, rows, :), ws.grid_buf)
+    mul!(view(hat_im, rows, :), view(ctx.E_dft_im, rows, :), ws.grid_buf)
+    F_hat = ws.F_hat
+    Q_x = ws.Q_x
+    Q_dx = ws.Q_dx
+    k_start = k_lo == 0 ? 1 : k_lo
+    if k_lo == 0
+        @inbounds for i in 1:n
+            v0 = complex(hat_re[1, i], hat_im[1, i])
+            F_hat[1, i] = abs(v0) > 1e-15 ? complex(real(v0)) : 0.0im
+        end
+    end
+    @inbounds for i in 1:n, k in k_start:k_hi
+        vk = complex(hat_re[k + 1, i], hat_im[k + 1, i])
+        F_hat[k + 1, i] = abs(vk) > 1e-15 ? vk : 0.0im
+    end
+    col_x = n
+    col_dx = n + n * n
+    @inbounds for j in 1:n, i in 1:n
+        off = (j - 1) * n + i
+        if k_lo == 0
+            vx0 = complex(hat_re[1, col_x + off], hat_im[1, col_x + off])
+            Q_x[1, i, j] = abs(vx0) > 1e-15 ? complex(real(vx0)) : 0.0im
+            vdx0 = complex(hat_re[1, col_dx + off], hat_im[1, col_dx + off])
+            Q_dx[1, i, j] = abs(vdx0) > 1e-15 ? complex(real(vdx0)) : 0.0im
+        end
+        for k in k_start:k_hi
+            vxk = complex(hat_re[k + 1, col_x + off], hat_im[k + 1, col_x + off])
+            Q_x[k + 1, i, j] = abs(vxk) > 1e-15 ? vxk : 0.0im
+            vdxk = complex(hat_re[k + 1, col_dx + off], hat_im[k + 1, col_dx + off])
+            Q_dx[k + 1, i, j] = abs(vdxk) > 1e-15 ? vdxk : 0.0im
+        end
+    end
+    return nothing
+end
+
 function _assemble_fourier_system!(
     v::_ODEVerifier,
     ws::_CertWorkspace,
     a_cur::Matrix{ComplexF64},
     ctx::_CertPointContext,
-    swept_vals::Vector{Float64},
+    swept_vals::Vector{Float64};
+    full_dft::Bool=true,
 )
     n = v.n
     ω = ctx.ω
@@ -817,63 +1052,94 @@ function _assemble_fourier_system!(
         end
     end
 
-    # Two real BLAS dgemms compute all n + 2n^2 DFTs directly on Float64 grids
-    hat_re = ws.hat_re
-    hat_im = ws.hat_im
-    mul!(hat_re, E_dft_re, grid_buf)
-    mul!(hat_im, E_dft_im, grid_buf)
+    K_hi = full_dft ? Kmax : min(Kmax, 2 * M_cert)
+    _compute_dft_range!(ws, ctx, n, 0, K_hi)
+
     F_hat = ws.F_hat
     Q_x = ws.Q_x
     Q_dx = ws.Q_dx
+    F_R_vec = ws.F_R_vec
+    DF_R = ws.DF_R
 
+    # Real unitary Fourier basis: [a_0, sqrt(2)*Re(a_1), sqrt(2)*Im(a_1), ...]
     @inbounds for i in 1:n
-        v0 = complex(hat_re[1, i], hat_im[1, i])
-        F_hat[1, i] = abs(v0) > 1e-15 ? complex(real(v0)) : 0.0im
-        for k in 1:Kmax
-            vk = complex(hat_re[k + 1, i], hat_im[k + 1, i])
-            F_hat[k + 1, i] = abs(vk) > 1e-15 ? vk : 0.0im
-        end
+        F_R_vec[i] = real(F_hat[1, i])
     end
-    col_x = n
-    col_dx = n + n * n
-    @inbounds for j in 1:n, i in 1:n
-        off = (j - 1) * n + i
-        vx0 = complex(hat_re[1, col_x + off], hat_im[1, col_x + off])
-        Q_x[1, i, j] = abs(vx0) > 1e-15 ? complex(real(vx0)) : 0.0im
-        vdx0 = complex(hat_re[1, col_dx + off], hat_im[1, col_dx + off])
-        Q_dx[1, i, j] = abs(vdx0) > 1e-15 ? complex(real(vdx0)) : 0.0im
-        for k in 1:Kmax
-            vxk = complex(hat_re[k + 1, col_x + off], hat_im[k + 1, col_x + off])
-            Q_x[k + 1, i, j] = abs(vxk) > 1e-15 ? vxk : 0.0im
-            vdxk = complex(hat_re[k + 1, col_dx + off], hat_im[k + 1, col_dx + off])
-            Q_dx[k + 1, i, j] = abs(vdxk) > 1e-15 ? vdxk : 0.0im
+    @inbounds for k in 1:M_cert
+        rc = (2 * k - 1) * n
+        rs = 2 * k * n
+        for i in 1:n
+            fk = F_hat[k + 1, i]
+            F_R_vec[rc + i] = _SQRT2 * real(fk)
+            F_R_vec[rs + i] = _SQRT2 * imag(fk)
         end
     end
 
-    F_M_vec = ws.F_M_vec
-    DF_M = ws.DF_M
-    fill!(DF_M, 0.0im)
-    @inbounds for k in (-M_cert):M_cert
-        row_base = (k + M_cert) * n
-        kw = k * ω
-        kw2 = -(kw * kw)
+    # Assemble DF_R = U^* DF_M U in column-major order
+    # Column l = 0
+    @inbounds for j in 1:n
         for i in 1:n
-            F_M_vec[row_base + i] = _hmode(F_hat, k, i)
-            for j in 1:n
-                DF_M[row_base + i, row_base + j] +=
-                    kw2 * M_mat[i, j] + K_avg[i, j] + im * (kw * C_avg[i, j])
+            DF_R[i, j] = K_avg[i, j] + real(Q_x[1, i, j])
+        end
+        for k in 1:M_cert
+            rc = (2 * k - 1) * n
+            rs = 2 * k * n
+            for i in 1:n
+                p = Q_x[k + 1, i, j]
+                DF_R[rc + i, j] = _SQRT2 * real(p)
+                DF_R[rs + i, j] = _SQRT2 * imag(p)
             end
         end
-        for l in (-M_cert):M_cert
-            dk = k - l
-            abs(dk) <= Kmax || continue
-            col_base = (l + M_cert) * n
-            lw = l * ω
-            for j in 1:n, i in 1:n
-                cx = _hmode3(Q_x, dk, i, j)
-                cdx = _hmode3(Q_dx, dk, i, j)
-                if !iszero(cx) || !iszero(cdx)
-                    DF_M[row_base + i, col_base + j] += cx + (im * lw) * cdx
+    end
+
+    # Columns l = 1:M_cert
+    @inbounds for l in 1:M_cert
+        cc = (2 * l - 1) * n
+        cs = 2 * l * n
+        lw = l * ω
+        lw2 = -(lw * lw)
+        for j in 1:n
+            # Row k = 0: D(0, +l) = conj(Q_x[l]) + i*lw*conj(Q_dx[l])
+            for i in 1:n
+                px = Q_x[l + 1, i, j]
+                pdx = Q_dx[l + 1, i, j]
+                d_re = real(px) + lw * imag(pdx)
+                d_im = -imag(px) + lw * real(pdx)
+                DF_R[i, cc + j] = _SQRT2 * d_re
+                DF_R[i, cs + j] = -_SQRT2 * d_im
+            end
+            # Rows k = 1:M_cert
+            for k in 1:M_cert
+                rc = (2 * k - 1) * n
+                rs = 2 * k * n
+                dk_p = k - l
+                dk_n = k + l
+                has_n = dk_n <= K_hi
+                is_diag = k == l
+                for i in 1:n
+                    # P = D(+k, +l)
+                    qx_p = _hmode3(Q_x, dk_p, i, j)
+                    qdx_p = _hmode3(Q_dx, dk_p, i, j)
+                    pr = real(qx_p) - lw * imag(qdx_p)
+                    pi_ = imag(qx_p) + lw * real(qdx_p)
+                    if is_diag
+                        pr += lw2 * M_mat[i, j] + K_avg[i, j]
+                        pi_ += lw * C_avg[i, j]
+                    end
+                    # N = D(+k, -l) = Q_x[k+l] - i*lw*Q_dx[k+l]
+                    if has_n
+                        qx_n = Q_x[dk_n + 1, i, j]
+                        qdx_n = Q_dx[dk_n + 1, i, j]
+                        nr = real(qx_n) + lw * imag(qdx_n)
+                        ni = imag(qx_n) - lw * real(qdx_n)
+                    else
+                        nr = 0.0
+                        ni = 0.0
+                    end
+                    DF_R[rc + i, cc + j] = pr + nr
+                    DF_R[rs + i, cc + j] = pi_ + ni
+                    DF_R[rc + i, cs + j] = -pi_ + ni
+                    DF_R[rs + i, cs + j] = pr - nr
                 end
             end
         end
@@ -884,21 +1150,22 @@ end
 function _apply_newton_step!(
     a_dst::Matrix{ComplexF64},
     a_src::Matrix{ComplexF64},
-    da::Vector{ComplexF64},
+    da::Vector{Float64},
     step::Float64,
     n::Int,
     M_cert::Int,
 )
+    s_inv2 = step * _INV_SQRT2
     @inbounds for j in 1:n
-        idx0 = M_cert * n + j
-        val0 = real(a_src[1, j] - step * da[idx0])
+        val0 = real(a_src[1, j]) - step * da[j]
         a_dst[1, j] = abs(val0) > 1e-15 ? complex(val0) : 0.0im
         for k in 1:M_cert
-            idxp = (k + M_cert) * n + j
-            idxm = (-k + M_cert) * n + j
-            vp = a_src[k + 1, j] - step * da[idxp]
-            vm = conj(a_src[k + 1, j]) - step * da[idxm]
-            avg = 0.5 * (vp + conj(vm))
+            rc = (2 * k - 1) * n + j
+            rs = 2 * k * n + j
+            ak = a_src[k + 1, j]
+            vr = real(ak) - s_inv2 * da[rc]
+            vi = imag(ak) - s_inv2 * da[rs]
+            avg = complex(vr, vi)
             a_dst[k + 1, j] = abs(avg) > 1e-15 ? avg : 0.0im
         end
     end
@@ -914,16 +1181,27 @@ function _fourier_newton_refine!(
 )::Bool
     n = v.n
     M_cert = ctx.M_cert
-    N_fin = n * (2 * M_cert + 1)
+    Kmax = ctx.Kmax
+    K_newton = min(Kmax, 2 * M_cert)
 
     copyto!(ws.a_cur, ws.a_bar)
-    _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals)
+    _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals; full_dft=false)
 
-    # Stage 1a: Lyapunov-Schmidt tail warm-start (2 frozen-kept steps)
+    # Stage 1a: Lyapunov-Schmidt tail warm-start (2 frozen-kept steps) in real Fourier basis
     tail_idx = ws.tail_idx
     empty!(tail_idx)
-    @inbounds for k in (-M_cert):M_cert, j in 1:n
-        ws.kept_modes[abs(k) + 1, j] || push!(tail_idx, (k + M_cert) * n + j)
+    @inbounds for j in 1:n
+        ws.kept_modes[1, j] || push!(tail_idx, j)
+    end
+    @inbounds for k in 1:M_cert
+        rc = (2 * k - 1) * n
+        rs = 2 * k * n
+        for j in 1:n
+            if !ws.kept_modes[k + 1, j]
+                push!(tail_idx, rc + j)
+                push!(tail_idx, rs + j)
+            end
+        end
     end
     da = ws.da_buf
     DF_work = ws.DF_work
@@ -934,16 +1212,16 @@ function _fourier_newton_refine!(
         for _ in 1:2
             tail_sq = 0.0
             @inbounds for (ti, idx) in enumerate(tail_idx)
-                v_i = ws.F_M_vec[idx]
+                v_i = ws.F_R_vec[idx]
                 F_tail[ti] = v_i
-                tail_sq += abs2(v_i)
+                tail_sq += v_i * v_i
             end
             tail_norm = sqrt(tail_sq)
             tail_norm < 1e-10 && break
             @inbounds for (cj, idx_j) in enumerate(tail_idx),
                 (ci, idx_i) in enumerate(tail_idx)
 
-                DF_tail[ci, cj] = ws.DF_M[idx_i, idx_j]
+                DF_tail[ci, cj] = ws.DF_R[idx_i, idx_j]
             end
             DF_tail_lu = lu!(DF_tail; check=false)
             LinearAlgebra.issuccess(DF_tail_lu) || break
@@ -951,40 +1229,40 @@ function _fourier_newton_refine!(
             all(isfinite, F_tail) || break
             da_norm = sqrt(sum(abs2, F_tail))
             step = da_norm > 1.0 ? 1.0 / da_norm : 1.0
-            fill!(da, 0.0im)
+            fill!(da, 0.0)
             @inbounds for (ti, idx) in enumerate(tail_idx)
                 da[idx] = F_tail[ti]
             end
             _apply_newton_step!(ws.a_next, ws.a_cur, da, step, n, M_cert)
-            _assemble_fourier_system!(v, ws, ws.a_next, ctx, swept_vals)
-            new_tail_norm = sqrt(sum(idx -> abs2(ws.F_M_vec[idx]), tail_idx))
+            _assemble_fourier_system!(v, ws, ws.a_next, ctx, swept_vals; full_dft=false)
+            new_tail_norm = sqrt(sum(idx -> abs2(ws.F_R_vec[idx]), tail_idx))
             if new_tail_norm < tail_norm
                 copyto!(ws.a_cur, ws.a_next)
             else
-                _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals)
+                _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals; full_dft=false)
                 break
             end
         end
     end
 
     for _ in 1:maxiter
-        res_norm = sqrt(sum(abs2, ws.F_M_vec))
+        res_norm = sqrt(sum(abs2, ws.F_R_vec))
         res_norm < 1e-10 && break
-        copyto!(DF_work, ws.DF_M)
+        copyto!(DF_work, ws.DF_R)
         F_lu = lu!(DF_work; check=false)
         LinearAlgebra.issuccess(F_lu) || return false
-        copyto!(da, ws.F_M_vec)
+        copyto!(da, ws.F_R_vec)
         ldiv!(F_lu, da)
         all(isfinite, da) || return false
         da_norm = sqrt(sum(abs2, da))
         step = da_norm > 1.0 ? 1.0 / da_norm : 1.0
 
         _apply_newton_step!(ws.a_next, ws.a_cur, da, step, n, M_cert)
-        _assemble_fourier_system!(v, ws, ws.a_next, ctx, swept_vals)
-        if sqrt(sum(abs2, ws.F_M_vec)) > 5.0 * res_norm + 1e-8
+        _assemble_fourier_system!(v, ws, ws.a_next, ctx, swept_vals; full_dft=false)
+        if sqrt(sum(abs2, ws.F_R_vec)) > 5.0 * res_norm + 1e-8
             step *= 0.5
             _apply_newton_step!(ws.a_next, ws.a_cur, da, step, n, M_cert)
-            _assemble_fourier_system!(v, ws, ws.a_next, ctx, swept_vals)
+            _assemble_fourier_system!(v, ws, ws.a_next, ctx, swept_vals; full_dft=false)
         end
         copyto!(ws.a_cur, ws.a_next)
         # Divergence guard: sum of |a_k| over k in -M_cert:M_cert
@@ -997,7 +1275,12 @@ function _fourier_newton_refine!(
         end
     end
 
-    return sqrt(sum(abs2, ws.F_M_vec)) < 1e-8
+    sqrt(sum(abs2, ws.F_R_vec)) < 1e-8 || return false
+    # Finish high-frequency DFT rows (K_newton+1):Kmax directly from cached ws.grid_buf
+    if K_newton < Kmax
+        _compute_dft_range!(ws, ctx, n, K_newton + 1, Kmax)
+    end
+    return true
 end
 
 function _orbit_distance(a1::Matrix{ComplexF64}, a2::Matrix{ComplexF64})
@@ -1080,16 +1363,16 @@ function _certify_branch!(
         _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals)
     end
 
-    # 3. Invert DF_M via LU into ws.A_M
-    F_lu = lu!(ws.DF_M; check=false)
+    # 3. Invert real DF_R via Float64 LU into ws.A_R
+    F_lu = lu!(ws.DF_R; check=false)
     LinearAlgebra.issuccess(F_lu) || return (false, Inf, Inf)
-    A_M = ws.A_M
-    fill!(A_M, 0.0im)
+    A_R = ws.A_R
+    fill!(A_R, 0.0)
     @inbounds for i in 1:N_fin
-        A_M[i, i] = 1.0 + 0.0im
+        A_R[i, i] = 1.0
     end
-    ldiv!(F_lu, A_M)
-    all(isfinite, A_M) || return (false, Inf, Inf)
+    ldiv!(F_lu, A_R)
+    all(isfinite, A_R) || return (false, Inf, Inf)
 
     has_vel = v.has_velocity_nonlinearity
     M_mat = ws.M_mat
@@ -1099,16 +1382,39 @@ function _certify_branch!(
     Q_x = ws.Q_x
     Q_dx = ws.Q_dx
 
-    # 4. Y0 = ||A F(a_cert)||
-    AF_fin = ws.mapped_vec
-    mul!(AF_fin, A_M, ws.F_M_vec)
-    Y0_fin = 0.0
-    @inbounds for k in (-M_cert):M_cert
-        wk = has_vel ? max(1.0, abs(k) * ω) : 1.0
-        base = (k + M_cert) * n
-        for i in 1:n
-            Y0_fin += wk * abs(AF_fin[base + i])
+    # Actual nonzero bandwidth of Q_x / Q_dx (all modes above max_q_nz_k are exact 0)
+    max_q_nz_k = -1
+    @inbounds for k in Kmax:-1:0
+        found = false
+        for j in 1:n, i in 1:n
+            if !iszero(Q_x[k + 1, i, j]) || !iszero(Q_dx[k + 1, i, j])
+                found = true
+                break
+            end
         end
+        if found
+            max_q_nz_k = k
+            break
+        end
+    end
+
+    # 4. Y0 = ||A F(a_cert)|| using A_R * F_R_vec directly
+    AF_R = ws.mapped_vec
+    mul!(AF_R, A_R, ws.F_R_vec)
+    Y0_fin = 0.0
+    @inbounds for i in 1:n
+        Y0_fin += abs(AF_R[i])
+    end
+    @inbounds for k in 1:M_cert
+        wk = has_vel ? max(1.0, k * ω) : 1.0
+        rc = (2 * k - 1) * n
+        rs = 2 * k * n
+        s = 0.0
+        for i in 1:n
+            s += hypot(AF_R[rc + i], AF_R[rs + i])
+        end
+        # Both +k and -k have modulus hypot(y_c, y_s) / sqrt(2), so sum is sqrt(2) * hypot
+        Y0_fin += _SQRT2 * wk * s
     end
 
     Y0_tail = 0.0
@@ -1126,173 +1432,322 @@ function _certify_branch!(
             Y0_tail += 2.0 * wk * (abs(fk) / al)
         end
     else
-        Lk_buf = ws.Lk_buf
-        rhs_n = ws.rhs_n
-        @inbounds for k in (-Kmax):Kmax
-            abs(k) <= M_cert && continue
+        L_inv_mats = ws.tail_L_inv_mats
+        @inbounds for k in (M_cert + 1):Kmax
             nz = false
             for i in 1:n
-                fi = _hmode(F_hat, k, i)
-                rhs_n[i] = fi
-                nz |= !iszero(fi)
+                nz |= !iszero(F_hat[k + 1, i])
             end
             nz || continue
-            kw = k * ω
-            kw2 = -(kw * kw)
-            for j in 1:n, i in 1:n
-                Lk_buf[i, j] = kw2 * M_mat[i, j] + K_avg[i, j] + im * (kw * C_avg[i, j])
-            end
-            L_lu = lu!(Lk_buf; check=false)
-            LinearAlgebra.issuccess(L_lu) || return (false, Inf, Inf)
-            ldiv!(L_lu, rhs_n)
-            wk = has_vel ? max(1.0, abs(k) * ω) : 1.0
+            idx = k - M_cert
             s = 0.0
             for i in 1:n
-                s += abs(rhs_n[i])
+                acc = 0.0im
+                for j in 1:n
+                    acc += L_inv_mats[i, j, idx] * F_hat[k + 1, j]
+                end
+                s += abs(acc)
             end
-            Y0_tail += wk * s
+            wk = has_vel ? max(1.0, k * ω) : 1.0
+            # Both +k and -k contribute equally by conjugate symmetry
+            Y0_tail += 2.0 * wk * s
         end
     end
     Y0 = Y0_fin + Y0_tail
 
     # 5. Z1 = max(Z1_f2t, Z1_t2f + Z1_t2t)
+    # By exact conjugate symmetry, col_norm(-l, j) == col_norm(+l, j), so only l >= 0 is needed.
     Z1_f2t = 0.0
-    if n == 1
-        m11, c11, k11 = M_mat[1, 1], C_avg[1, 1], K_avg[1, 1]
-        @inbounds for l in (-M_cert):M_cert
-            col_norm = 0.0
-            wl = has_vel ? max(1.0, abs(l) * ω) : 1.0
-            lw = l * ω
-            for k in (-Kmax):Kmax
-                abs(k) <= M_cert && continue
-                dk = k - l
-                abs(dk) <= Kmax || continue
-                c = _hmode3(Q_x, dk, 1, 1) + (im * lw) * _hmode3(Q_dx, dk, 1, 1)
-                iszero(c) && continue
-                kw = k * ω
-                lk = complex(-(kw * kw) * m11 + k11, kw * c11)
-                wk = has_vel ? max(1.0, abs(k) * ω) : 1.0
-                col_norm += wk * (abs(c) / abs(lk)) / wl
-            end
-            col_norm > Z1_f2t && (Z1_f2t = col_norm)
-        end
-    else
-        Lk_buf = ws.Lk_buf
-        rhs_n = ws.rhs_n
-        @inbounds for l in (-M_cert):M_cert
-            wl = has_vel ? max(1.0, abs(l) * ω) : 1.0
-            lw = l * ω
-            for j in 1:n
+    if max_q_nz_k >= 0
+        if n == 1
+            m11, c11, k11 = M_mat[1, 1], C_avg[1, 1], K_avg[1, 1]
+            @inbounds for l in 0:M_cert
+                k_pos_hi = min(Kmax, l + max_q_nz_k)
+                k_neg_lo = max(-Kmax, l - max_q_nz_k)
+                (k_pos_hi <= M_cert && k_neg_lo >= -M_cert) && continue
                 col_norm = 0.0
-                for k in (-Kmax):Kmax
-                    abs(k) <= M_cert && continue
+                wl = has_vel ? max(1.0, l * ω) : 1.0
+                lw = l * ω
+                # Positive tail: k in (M_cert+1):k_pos_hi, dk = k - l > 0
+                for k in (M_cert + 1):k_pos_hi
                     dk = k - l
-                    abs(dk) <= Kmax || continue
-                    nz = false
-                    for i in 1:n
-                        val = _hmode3(Q_x, dk, i, j) + (im * lw) * _hmode3(Q_dx, dk, i, j)
-                        rhs_n[i] = val
-                        nz |= !iszero(val)
-                    end
-                    nz || continue
+                    c = Q_x[dk + 1, 1, 1] + (im * lw) * Q_dx[dk + 1, 1, 1]
+                    iszero(c) && continue
                     kw = k * ω
-                    kw2 = -(kw * kw)
-                    for jj in 1:n, ii in 1:n
-                        Lk_buf[ii, jj] =
-                            kw2 * M_mat[ii, jj] + K_avg[ii, jj] + im * (kw * C_avg[ii, jj])
-                    end
-                    L_lu = lu!(Lk_buf; check=false)
-                    LinearAlgebra.issuccess(L_lu) || return (false, Inf, Inf)
-                    ldiv!(L_lu, rhs_n)
-                    wk = has_vel ? max(1.0, abs(k) * ω) : 1.0
-                    s = 0.0
-                    for i in 1:n
-                        s += abs(rhs_n[i])
-                    end
-                    col_norm += wk * s / wl
+                    lk = complex(-(kw * kw) * m11 + k11, kw * c11)
+                    wk = has_vel ? max(1.0, kw) : 1.0
+                    col_norm += wk * (abs(c) / abs(lk)) / wl
+                end
+                # Negative tail: kp = -k in (M_cert+1):(-k_neg_lo), dk = -(kp + l) < 0
+                for kp in (M_cert + 1):(-k_neg_lo)
+                    adk = kp + l
+                    c = conj(Q_x[adk + 1, 1, 1]) + (im * lw) * conj(Q_dx[adk + 1, 1, 1])
+                    iszero(c) && continue
+                    kw = kp * ω
+                    lk = complex(-(kw * kw) * m11 + k11, -kw * c11)
+                    wk = has_vel ? max(1.0, kw) : 1.0
+                    col_norm += wk * (abs(c) / abs(lk)) / wl
                 end
                 col_norm > Z1_f2t && (Z1_f2t = col_norm)
+            end
+        else
+            L_inv_mats = ws.tail_L_inv_mats
+            rhs_n = ws.rhs_n
+            @inbounds for l in 0:M_cert
+                k_pos_hi = min(Kmax, l + max_q_nz_k)
+                k_neg_lo = max(-Kmax, l - max_q_nz_k)
+                (k_pos_hi <= M_cert && k_neg_lo >= -M_cert) && continue
+                wl = has_vel ? max(1.0, l * ω) : 1.0
+                inv_wl = 1.0 / wl
+                lw = l * ω
+                for j in 1:n
+                    col_norm = 0.0
+                    # Positive tail: k in (M_cert+1):k_pos_hi
+                    for k in (M_cert + 1):k_pos_hi
+                        dk = k - l
+                        nz = false
+                        for ii in 1:n
+                            val = Q_x[dk + 1, ii, j] + (im * lw) * Q_dx[dk + 1, ii, j]
+                            rhs_n[ii] = val
+                            nz |= !iszero(val)
+                        end
+                        nz || continue
+                        idx = k - M_cert
+                        s = 0.0
+                        for ii in 1:n
+                            acc = 0.0im
+                            for jj in 1:n
+                                acc += L_inv_mats[ii, jj, idx] * rhs_n[jj]
+                            end
+                            s += abs(acc)
+                        end
+                        wk = has_vel ? max(1.0, k * ω) : 1.0
+                        col_norm += wk * s * inv_wl
+                    end
+                    # Negative tail: kp = -k, |L(-kp)^{-1} v| == |L(kp)^{-1} conj(v)|
+                    for kp in (M_cert + 1):(-k_neg_lo)
+                        adk = kp + l
+                        nz = false
+                        for ii in 1:n
+                            val = Q_x[adk + 1, ii, j] - (im * lw) * Q_dx[adk + 1, ii, j]
+                            rhs_n[ii] = val
+                            nz |= !iszero(val)
+                        end
+                        nz || continue
+                        idx = kp - M_cert
+                        s = 0.0
+                        for ii in 1:n
+                            acc = 0.0im
+                            for jj in 1:n
+                                acc += L_inv_mats[ii, jj, idx] * rhs_n[jj]
+                            end
+                            s += abs(acc)
+                        end
+                        wk = has_vel ? max(1.0, kp * ω) : 1.0
+                        col_norm += wk * s * inv_wl
+                    end
+                    col_norm > Z1_f2t && (Z1_f2t = col_norm)
+                end
             end
         end
     end
 
+    # Z1_t2f: by conjugate symmetry only l in (M_cert+1):min(M_cert+Kmax, M_cert+max_q_nz_k).
+    # Pack active columns in real unitary basis U^* v = u_re + i u_im and run one real dgemm!
     Z1_t2f = 0.0
-    col_vec = ws.col_vec
-    mapped = ws.mapped_vec
-    L_lim = M_cert + Kmax
-    @inbounds for l in (-L_lim):L_lim
-        abs(l) <= M_cert && continue
-        wl = has_vel ? max(1.0, abs(l) * ω) : 1.0
-        lw = l * ω
-        for j in 1:n
-            fill!(col_vec, 0.0im)
-            has_nz = false
-            for k in (-M_cert):M_cert
-                dk = k - l
-                abs(dk) <= Kmax || continue
-                base = (k + M_cert) * n
-                for i in 1:n
-                    c = _hmode3(Q_x, dk, i, j) + (im * lw) * _hmode3(Q_dx, dk, i, j)
-                    if !iszero(c)
-                        col_vec[base + i] = c
-                        has_nz = true
+    if max_q_nz_k >= 0
+        l_hi = min(M_cert + Kmax, M_cert + max_q_nz_k)
+        max_active = (l_hi - M_cert) * n
+        if max_active > 0
+            need_cols = 2 * max_active
+            if size(ws.U_t2f, 1) != N_fin || size(ws.U_t2f, 2) < need_cols
+                ws.U_t2f = Matrix{Float64}(undef, N_fin, need_cols)
+                ws.W_t2f = Matrix{Float64}(undef, N_fin, need_cols)
+            end
+            if length(ws.t2f_wl) < max_active
+                resize!(ws.t2f_wl, max_active)
+            end
+            U_t2f = ws.U_t2f
+            t2f_wl = ws.t2f_wl
+            ncol = 0
+            @inbounds for l in (M_cert + 1):l_hi
+                wl = has_vel ? max(1.0, l * ω) : 1.0
+                lw = l * ω
+                for j in 1:n
+                    c_re = 2 * ncol + 1
+                    c_im = c_re + 1
+                    for r in 1:N_fin
+                        U_t2f[r, c_re] = 0.0
+                        U_t2f[r, c_im] = 0.0
+                    end
+                    has_nz = false
+                    # Mode k = 0: dk = -l (adk = l)
+                    if l <= max_q_nz_k
+                        for i in 1:n
+                            qx = Q_x[l + 1, i, j]
+                            qdx = Q_dx[l + 1, i, j]
+                            if !iszero(qx) || !iszero(qdx)
+                                # v0 = conj(qx) + i*lw*conj(qdx)
+                                U_t2f[i, c_re] = real(qx) + lw * imag(qdx)
+                                U_t2f[i, c_im] = -imag(qx) + lw * real(qdx)
+                                has_nz = true
+                            end
+                        end
+                    end
+                    # Modes k = 1:M_cert: +k has adk_p = l - k; -k has adk_m = l + k
+                    for k in 1:M_cert
+                        adk_p = l - k
+                        adk_m = l + k
+                        has_p = adk_p <= max_q_nz_k
+                        has_m = adk_m <= max_q_nz_k
+                        (has_p || has_m) || continue
+                        rc = (2 * k - 1) * n
+                        rs = 2 * k * n
+                        for i in 1:n
+                            if has_p
+                                qxp = Q_x[adk_p + 1, i, j]
+                                qdxp = Q_dx[adk_p + 1, i, j]
+                                vpr = real(qxp) + lw * imag(qdxp)
+                                vpi = -imag(qxp) + lw * real(qdxp)
+                            else
+                                vpr = 0.0
+                                vpi = 0.0
+                            end
+                            if has_m
+                                qxm = Q_x[adk_m + 1, i, j]
+                                qdxm = Q_dx[adk_m + 1, i, j]
+                                vmr = real(qxm) + lw * imag(qdxm)
+                                vmi = -imag(qxm) + lw * real(qdxm)
+                            else
+                                vmr = 0.0
+                                vmi = 0.0
+                            end
+                            if vpr != 0.0 || vpi != 0.0 || vmr != 0.0 || vmi != 0.0
+                                has_nz = true
+                                U_t2f[rc + i, c_re] = (vpr + vmr) * _INV_SQRT2
+                                U_t2f[rc + i, c_im] = (vpi + vmi) * _INV_SQRT2
+                                U_t2f[rs + i, c_re] = (vpi - vmi) * _INV_SQRT2
+                                U_t2f[rs + i, c_im] = (vmr - vpr) * _INV_SQRT2
+                            end
+                        end
+                    end
+                    if has_nz
+                        ncol += 1
+                        t2f_wl[ncol] = wl
                     end
                 end
             end
-            has_nz || continue
-            mul!(mapped, A_M, col_vec)
-            s = 0.0
-            for k in (-M_cert):M_cert
-                wk = has_vel ? max(1.0, abs(k) * ω) : 1.0
-                base = (k + M_cert) * n
-                for i in 1:n
-                    s += wk * abs(mapped[base + i]) / wl
+            if ncol > 0
+                W_t2f = ws.W_t2f
+                mul!(view(W_t2f, :, 1:(2 * ncol)), A_R, view(U_t2f, :, 1:(2 * ncol)))
+                @inbounds for c in 1:ncol
+                    c_re = 2 * c - 1
+                    c_im = c_re + 1
+                    s = 0.0
+                    for i in 1:n
+                        s += hypot(W_t2f[i, c_re], W_t2f[i, c_im])
+                    end
+                    for k in 1:M_cert
+                        wk = has_vel ? max(1.0, k * ω) : 1.0
+                        rc = (2 * k - 1) * n
+                        rs = 2 * k * n
+                        sk = 0.0
+                        for i in 1:n
+                            wcr = W_t2f[rc + i, c_re]
+                            wci = W_t2f[rc + i, c_im]
+                            wsr = W_t2f[rs + i, c_re]
+                            wsi = W_t2f[rs + i, c_im]
+                            sk += hypot(wcr - wsi, wci + wsr) + hypot(wcr + wsi, wci - wsr)
+                        end
+                        s += wk * _INV_SQRT2 * sk
+                    end
+                    val = s / t2f_wl[c]
+                    val > Z1_t2f && (Z1_t2f = val)
                 end
             end
-            s > Z1_t2f && (Z1_t2f = s)
         end
     end
 
     Q_norm = 0.0
-    @inbounds for j in 1:n
-        s = 0.0
-        for i in 1:n
-            s += abs(Q_x[1, i, j])
-            for k in 1:Kmax
-                s += 2.0 * abs(Q_x[k + 1, i, j])
+    if max_q_nz_k >= 0
+        @inbounds for j in 1:n
+            s = 0.0
+            for i in 1:n
+                s += abs(Q_x[1, i, j])
+                for k in 1:max_q_nz_k
+                    s += 2.0 * abs(Q_x[k + 1, i, j])
+                end
+                if has_vel
+                    s += abs(Q_dx[1, i, j])
+                    for k in 1:max_q_nz_k
+                        s += 2.0 * abs(Q_dx[k + 1, i, j])
+                    end
+                else
+                    # Check if Q_dx has any nonzero entry
+                    if !iszero(Q_dx[1, i, j])
+                        return (false, Inf, Inf)
+                    end
+                    for k in 1:max_q_nz_k
+                        iszero(Q_dx[k + 1, i, j]) || return (false, Inf, Inf)
+                    end
+                end
             end
-            if has_vel
-                s += abs(Q_dx[1, i, j])
-                for k in 1:Kmax
-                    s += 2.0 * abs(Q_dx[k + 1, i, j])
-                end
-            else
-                # Check if Q_dx has any nonzero entry
-                if !iszero(Q_dx[1, i, j])
-                    return (false, Inf, Inf)
-                end
-                for k in 1:Kmax
-                    iszero(Q_dx[k + 1, i, j]) || return (false, Inf, Inf)
-                end
-            end
+            s > Q_norm && (Q_norm = s)
         end
-        s > Q_norm && (Q_norm = s)
     end
     Z1_t2t = ctx.tail_L_inv * Q_norm
     Z1 = max(Z1_f2t, Z1_t2f + Z1_t2t)
 
-    # 6. ||A|| in weighted l^1 -> unweighted l^1
+    # 6. ||A|| in weighted l^1 -> unweighted l^1, directly from real A_R for l in 0:M_cert
     A_M_norm = 0.0
-    @inbounds for col in 1:N_fin
+    # Columns l = 0
+    @inbounds for j in 1:n
         s = 0.0
-        for k in (-M_cert):M_cert
-            wk = has_vel ? max(1.0, abs(k) * ω) : 1.0
-            base = (k + M_cert) * n
+        for i in 1:n
+            s += abs(A_R[i, j])
+        end
+        for k in 1:M_cert
+            wk = has_vel ? max(1.0, k * ω) : 1.0
+            rc = (2 * k - 1) * n
+            rs = 2 * k * n
+            sk = 0.0
             for i in 1:n
-                s += wk * abs(A_M[base + i, col])
+                sk += hypot(A_R[rc + i, j], A_R[rs + i, j])
             end
+            s += _SQRT2 * wk * sk
         end
         s > A_M_norm && (A_M_norm = s)
+    end
+    # Columns l = 1:M_cert (by conjugate symmetry, col(-l, j) has identical norm to col(+l, j))
+    @inbounds for l in 1:M_cert
+        cc = (2 * l - 1) * n
+        cs = 2 * l * n
+        for j in 1:n
+            col_c = cc + j
+            col_s = cs + j
+            s = 0.0
+            for i in 1:n
+                s += hypot(A_R[i, col_c], A_R[i, col_s])
+            end
+            s *= _INV_SQRT2
+            for k in 1:M_cert
+                wk = has_vel ? max(1.0, k * ω) : 1.0
+                rc = (2 * k - 1) * n
+                rs = 2 * k * n
+                sk = 0.0
+                for i in 1:n
+                    acc_c = A_R[rc + i, col_c]
+                    acs_c = A_R[rs + i, col_c]
+                    acc_s = A_R[rc + i, col_s]
+                    acs_s = A_R[rs + i, col_s]
+                    sk +=
+                        hypot(acc_c + acs_s, acs_c - acc_s) +
+                        hypot(acc_c - acs_s, acs_c + acc_s)
+                end
+                s += 0.5 * wk * sk
+            end
+            s > A_M_norm && (A_M_norm = s)
+        end
     end
     A_norm = max(A_M_norm, ctx.tail_L_inv)
 

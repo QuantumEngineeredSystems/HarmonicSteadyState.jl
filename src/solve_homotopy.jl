@@ -141,21 +141,56 @@ function get_steady_states(
     classify_default::Bool=true,
     verbose::Bool=false,
 )
-    swept_p, fixed_p = promote_types(_to_ordered_dict(swept), _to_ordered_dict(fixed))
+    raw_sw = _to_ordered_dict(swept)
+    raw_fx = _to_ordered_dict(fixed)
+    T = parameter_type(raw_sw, raw_fx)
     run = HC.RunSettings(; executor, seed, show_progress)
-    return _solve_eom_steady_states(
-        eom,
-        method,
-        swept_p,
-        fixed_p,
-        jacobian_backend,
-        run,
-        compile,
-        coordinates,
-        sorting,
-        classify_default,
-        verbose,
-    )
+    if T === Float64
+        swept_p, fixed_p = _promote_types_typed(Float64, raw_sw, raw_fx)
+        return _solve_eom_steady_states(
+            eom,
+            method,
+            swept_p,
+            fixed_p,
+            jacobian_backend,
+            run,
+            compile,
+            coordinates,
+            sorting,
+            classify_default,
+            verbose,
+        )
+    elseif T === ComplexF64
+        swept_p, fixed_p = _promote_types_typed(ComplexF64, raw_sw, raw_fx)
+        return _solve_eom_steady_states(
+            eom,
+            method,
+            swept_p,
+            fixed_p,
+            jacobian_backend,
+            run,
+            compile,
+            coordinates,
+            sorting,
+            classify_default,
+            verbose,
+        )
+    else
+        swept_p, fixed_p = _promote_types_typed(T, raw_sw, raw_fx)
+        return _solve_eom_steady_states(
+            eom,
+            method,
+            swept_p,
+            fixed_p,
+            jacobian_backend,
+            run,
+            compile,
+            coordinates,
+            sorting,
+            classify_default,
+            verbose,
+        )
+    end
 end
 function get_steady_states(eom::HarmonicEquation, pairs::Union{Dict,OrderedDict}; kwargs...)
     swept = filter(x -> length(x[2]) > 1, pairs)
@@ -186,17 +221,17 @@ function get_steady_states(
     classify_default::Bool=true,
     verbose::Bool=false,
 )
-    swept_p, fixed_p = promote_types(_to_ordered_dict(swept), _to_ordered_dict(fixed))
-    run = HC.RunSettings(; executor, seed, show_progress)
-    return _solve_eom_steady_states(
+    return get_steady_states(
         eom,
         WarmUp(),
-        swept_p,
-        fixed_p,
+        swept,
+        fixed;
         jacobian_backend,
-        run,
+        executor,
+        seed,
         compile,
         coordinates,
+        show_progress,
         sorting,
         classify_default,
         verbose,

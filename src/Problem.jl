@@ -119,7 +119,7 @@ function _build_problem(
     jacobian_backend,
 ) where {T<:Number}
     S = HomotopyContinuation.System(eom)
-    vars_new = declare_variables(eom)
+    vars_new = _declare_eom_variables(eom)
 
     if compile_jacobian
         jac = _compile_Jacobian(eom, ComplexF64, swept, fixed; backend=jacobian_backend)
@@ -141,8 +141,19 @@ function HomotopyContinuationProblem(
     compile_jacobian::Bool=true,
     jacobian_backend=nothing,
 )
-    swept_p, fixed_p = promote_types(_to_ordered_dict(swept), _to_ordered_dict(fixed))
-    return _build_problem(eom, swept_p, fixed_p, compile_jacobian, jacobian_backend)
+    raw_sw = _to_ordered_dict(swept)
+    raw_fx = _to_ordered_dict(fixed)
+    T = parameter_type(raw_sw, raw_fx)
+    if T === Float64
+        swept_p, fixed_p = _promote_types_typed(Float64, raw_sw, raw_fx)
+        return _build_problem(eom, swept_p, fixed_p, compile_jacobian, jacobian_backend)
+    elseif T === ComplexF64
+        swept_p, fixed_p = _promote_types_typed(ComplexF64, raw_sw, raw_fx)
+        return _build_problem(eom, swept_p, fixed_p, compile_jacobian, jacobian_backend)
+    else
+        swept_p, fixed_p = _promote_types_typed(T, raw_sw, raw_fx)
+        return _build_problem(eom, swept_p, fixed_p, compile_jacobian, jacobian_backend)
+    end
 end # Probably should merge both constructors
 
 "A constructor for HomotopyContinuationProblem from explicitly entered equations, variables and parameters."
@@ -228,7 +239,17 @@ function _free_symbols(p::HomotopyContinuationProblem)::Vector{Num}
 end
 
 function QuestBase.declare_variables(p::HomotopyContinuationProblem)
-    return declare_variable.(string.(cat(p.parameters, p.variables; dims=1)))
+    out = Vector{Num}(undef, length(p.parameters) + length(p.variables))
+    k = 0
+    for x in p.parameters
+        k += 1
+        out[k] = declare_variable(string(x))
+    end
+    for x in p.variables
+        k += 1
+        out[k] = declare_variable(string(x))
+    end
+    return out
 end
 
 function check_fixed_and_sweep(

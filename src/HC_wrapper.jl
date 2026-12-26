@@ -1,11 +1,9 @@
 module HC_wrapper
 using QuestBase: var_name, HarmonicEquation
 
-using Symbolics: Num, expand_derivatives, get_variables
+using Symbolics: Differential, Num, get_variables
 using SymbolicUtils:
     SymbolicUtils, arguments, iscall, isconst, isterm, operation, unwrap, unwrap_const
-
-using QuestBase: remove_brackets
 
 using HomotopyContinuation: HomotopyContinuation
 const HC = HomotopyContinuation
@@ -34,15 +32,15 @@ function _symbolic_to_hc_expr(expr, sym_map::Dict{Symbol,HC.Expression})::HC.Exp
     end
     if !iscall(val)
         s = Symbol(val)
-        return get(sym_map, s) do
-            return HC.variable(s)
-        end
+        return haskey(sym_map, s) ? sym_map[s] : HC.variable(s)
     end
 
     op = operation(val)
     args = arguments(val)
 
-    if op === (+)
+    if op isa Differential
+        return HC.Expression(0)
+    elseif op === (+)
         acc = _symbolic_to_hc_expr(args[1], sym_map)
         for i in 2:length(args)
             acc = acc + _symbolic_to_hc_expr(args[i], sym_map)
@@ -107,15 +105,9 @@ function _symbolic_to_hc_expr(expr, sym_map::Dict{Symbol,HC.Expression})::HC.Exp
     )
 end
 
-function HomotopyContinuation.System(eom::HarmonicEquation)
-    eqs = Num[expand_derivatives(eq) for eq in remove_brackets(eom)]
-    vars = get_variables(eom)
-    pars = eom.parameters
-    return HC.System(eqs, vars, pars)
-end
-
-function HomotopyContinuation.System(eqs, vars, pars)
+function _build_hc_sym_map(vars, pars)
     sym_map = Dict{Symbol,HC.Expression}()
+    sizehint!(sym_map, length(vars) + length(pars))
     conv_vars = Vector{HC.Expression}(undef, length(vars))
     for (i, v) in enumerate(vars)
         s = _var_symbol(v)
@@ -130,6 +122,34 @@ function HomotopyContinuation.System(eqs, vars, pars)
         conv_para[i] = hp
         sym_map[s] = hp
     end
+    return sym_map, conv_vars, conv_para
+end
+
+function HomotopyContinuation.System(eom::HarmonicEquation)
+    vars = get_variables(eom)
+    pars = eom.parameters
+    sym_map, conv_vars, conv_para = _build_hc_sym_map(vars, pars)
+    eqs = eom.equations
+    hc_eqs = Vector{HC.Expression}(undef, length(eqs))
+    for i in eachindex(eqs)
+        eq = eqs[i]
+        hc_lhs = _symbolic_to_hc_expr(eq.lhs, sym_map)
+        rhs_u = unwrap(eq.rhs)
+        if (rhs_u isa Number && iszero(rhs_u)) || (isconst(rhs_u) && (
+            let c = unwrap_const(rhs_u)
+                c isa Number && iszero(c)
+            end
+        ))
+            hc_eqs[i] = hc_lhs
+        else
+            hc_eqs[i] = hc_lhs - _symbolic_to_hc_expr(eq.rhs, sym_map)
+        end
+    end
+    return HC.System(hc_eqs; variables=conv_vars, parameters=conv_para)
+end
+
+function HomotopyContinuation.System(eqs, vars, pars)
+    sym_map, conv_vars, conv_para = _build_hc_sym_map(vars, pars)
     hc_eqs = HC.Expression[_symbolic_to_hc_expr(eq, sym_map) for eq in eqs]
     return HC.System(hc_eqs; variables=conv_vars, parameters=conv_para)
 end

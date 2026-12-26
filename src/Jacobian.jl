@@ -67,8 +67,17 @@ function compute_and_compile_Jacobian(
     return _build_slp_direct_jacobian(equations, variables, swept, fixed)
 end
 
+function _declare_eom_variables(eom::HarmonicEquation)::Vector{Num}
+    vars = get_variables(eom)
+    out = Vector{Num}(undef, length(vars))
+    for i in eachindex(vars)
+        out[i] = declare_variable(var_name(vars[i]))
+    end
+    return out
+end
+
 function _free_symbols(eom::HarmonicEquation, swept::OrderedDict)::Vector{Num}
-    return vcat(declare_variables(eom), collect(keys(swept)))
+    return vcat(_declare_eom_variables(eom), collect(keys(swept)))
 end
 
 """
@@ -190,6 +199,23 @@ function _spectrum_workspace(s::FirstOrderSpectrum{_SLPImplicitJacobian})
     )
 end
 _spectrum_workspace(::Any) = nothing
+
+@inline function _eigvals_2x2_real(
+    a::Float64, b::Float64, c::Float64, d::Float64
+)::Tuple{ComplexF64,ComplexF64}
+    m = 0.5 * (a + d)
+    dm = 0.5 * (a - d)
+    disc = muladd(dm, dm, b * c)
+    if disc >= 0.0
+        s = sqrt(disc)
+        return (complex(m + s, 0.0), complex(m - s, 0.0))
+    elseif disc < 0.0
+        s = sqrt(-disc)
+        return (complex(m, s), complex(m, -s))
+    else
+        return (complex(NaN, NaN), complex(NaN, NaN))
+    end
+end
 
 function _eval_spectrum(
     ws::_FirstOrderSpectrumWorkspace,

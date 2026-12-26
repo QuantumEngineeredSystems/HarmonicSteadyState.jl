@@ -268,16 +268,16 @@ function _pack_real_matrix(sols::Vector{SteadyState(T)}, idxs::Vector{Int}) wher
     return M
 end
 
-function _align_kdtree!(
+@noinline Base.@nospecializeinfer function _align_kdtree!(
     order::Vector{Int},
-    refs::Vector{Vector{SteadyState(T)}},
-    to_sort::Vector{SteadyState(T)},
+    @nospecialize(refs),
+    @nospecialize(to_sort),
     best_col::Vector{Int},
     best_val::Vector{Float64},
     row_perm::Vector{Int},
     matched::BitVector,
     matched_ref::BitVector,
-) where {T}
+)::Vector{Int}
     n = length(to_sort)
     fin_to = Int[k for k in 1:n if all(isfinite, to_sort[k])]
     if isempty(fin_to)

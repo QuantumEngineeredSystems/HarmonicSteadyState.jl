@@ -44,6 +44,33 @@ mutable struct Result{
 end
 
 function Result(
+    solutions::Array{Vector{Vector{SolType}},D},
+    swept_parameters::OrderedDict{Num,Vector{ParType}},
+    fixed_parameters::OrderedDict{Num,ParType},
+    problem::Prob,
+    classes::Dict{String,Array{BitVector,D}},
+    binary_labels::Array{Int64,D},
+    jacobian::F,
+    seed::UInt32,
+) where {D,SolType<:Number,ParType<:Number,F,Prob<:HomotopyContinuationProblem}
+    Source = source_type(problem)
+    spectrum =
+        jacobian === problem.jacobian ? problem.spectrum : FirstOrderSpectrum(jacobian)
+
+    return Result{D,SolType,ParType,F,Source,typeof(spectrum),Prob}(
+        solutions,
+        swept_parameters,
+        fixed_parameters,
+        problem,
+        classes,
+        binary_labels,
+        jacobian,
+        spectrum,
+        seed,
+    )
+end
+
+function Result(
     solutions,
     swept_parameters,
     fixed_parameters,

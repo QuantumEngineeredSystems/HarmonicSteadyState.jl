@@ -96,9 +96,9 @@ function _is_physical(res::Result)
     return classify_solutions(res, _is_physical_predicate(res); physical=false)
 end
 
-function _last_order_jacobian(res::Result)
-    eom = source(res)
-    eom isa HarmonicEquation && !isempty(eom.last_order) || return nothing
+@noinline Base.@nospecializeinfer function _build_last_order_jacobian(
+    @nospecialize(eom::HarmonicEquation), @nospecialize(res::Result)
+)::_SLPMatrix
     vars = get_variables(eom)
     subs = Dict{Num,Num}(v => remove_brackets(v) for v in vars)
     J = Symbolics.expand_derivatives.(
@@ -107,7 +107,18 @@ function _last_order_jacobian(res::Result)
     return compile_matrix(J, _free_symbols(res); rules=res.fixed_parameters)
 end
 
-function _is_asymptotically_valid(soln, jacobian, Dg_N, ::Type{S}) where {S}
+function _last_order_jacobian(res::Result)
+    eom = source(res)
+    eom isa HarmonicEquation && !isempty(eom.last_order) || return nothing
+    return _build_last_order_jacobian(eom, res)
+end
+
+@noinline Base.@nospecializeinfer function _is_asymptotically_valid(
+    @nospecialize(soln),
+    @nospecialize(jacobian),
+    @nospecialize(Dg_N),
+    @nospecialize(S::Type)
+)::Bool
     v = convert(Vector{S}, soln)
     J_N = real.(jacobian(v))
     D_N = real.(Dg_N(real.(soln)))
@@ -144,18 +155,17 @@ stability_spectrum(res::Result) = res.spectrum
 The spectrum of the steady states of `eom` with the first-order `jacobian`, compiled as a
 function of `sym_order` with the `rules` substituted, e.g. the fixed parameters.
 """
-function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
-    hvs = eom.variables
-    natural = [hv.natural_variable for hv in hvs]
-    families = unique(natural)
-    own = Dict(x => findall(isequal(x), natural) for x in families)
+@noinline Base.@nospecializeinfer function _build_polynomial_spectrum(
+    @nospecialize(eom::HarmonicEquation),
+    @nospecialize(jacobian),
+    @nospecialize(sym_order),
+    @nospecialize(rules),
+    @nospecialize(hvs),
+    @nospecialize(natural),
+    @nospecialize(families),
+    @nospecialize(own),
+)
     rotated(x) = any(i -> !isequal(hvs[i].ω, 0), own[x])
-    # The counting rule: the `m` harmonic variables of a natural variable that keep its
-    # slow-time derivatives up to `slow` give `m slow` eigenvalues. Those of a variable that
-    # is not rotated are its Floquet exponents. A rotated one has the exponents of its
-    # natural equation of order `n`, `n` per real part, once its harmonic equations keep
-    # that order (Hill's method); the other eigenvalues are copies. The slow flow keeps less,
-    # and all its eigenvalues stand for exponents.
     function exponents(x, slow::Int)
         eigenvalues = length(own[x]) * slow
         rotated(x) || return eigenvalues
@@ -164,8 +174,6 @@ function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
         return slow >= n ? parts * n : eigenvalues
     end
     copies(slow) = any(x -> exponents(x, slow(x)) < length(own[x]) * slow(x), families)
-    # the eigenvalues of a first-order Jacobian without copies are the exponents
-    slow_order(eom) <= 1 && !copies(x -> 1) && return FirstOrderSpectrum(jacobian)
     # at the fixed parameters, a variable may lose its highest derivatives, e.g. a zero mass
     Js = [substitute_all(_get_J_matrix(eom; order), rules) for order in 0:slow_order(eom)]
     while length(Js) > 2 && all(iszero, last(Js))
@@ -213,6 +221,33 @@ function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
         unrotated,
         unrotated_exponents,
         rotated_exponents,
+    )
+end
+
+function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
+    hvs = eom.variables
+    natural = [hv.natural_variable for hv in hvs]
+    families = unique(natural)
+    own = Dict(x => findall(isequal(x), natural) for x in families)
+    rotated(x) = any(i -> !isequal(hvs[i].ω, 0), own[x])
+    # The counting rule: the `m` harmonic variables of a natural variable that keep its
+    # slow-time derivatives up to `slow` give `m slow` eigenvalues. Those of a variable that
+    # is not rotated are its Floquet exponents. A rotated one has the exponents of its
+    # natural equation of order `n`, `n` per real part, once its harmonic equations keep
+    # that order (Hill's method); the other eigenvalues are copies. The slow flow keeps less,
+    # and all its eigenvalues stand for exponents.
+    function exponents(x, slow::Int)
+        eigenvalues = length(own[x]) * slow
+        rotated(x) || return eigenvalues
+        n = natural_order(source(eom), x)
+        parts = any(i -> hvs[i].kind == RealPart, own[x]) ? 2 : 1
+        return slow >= n ? parts * n : eigenvalues
+    end
+    copies(slow) = any(x -> exponents(x, slow(x)) < length(own[x]) * slow(x), families)
+    # the eigenvalues of a first-order Jacobian without copies are the exponents
+    slow_order(eom) <= 1 && !copies(x -> 1) && return FirstOrderSpectrum(jacobian)
+    return _build_polynomial_spectrum(
+        eom, jacobian, sym_order, rules, hvs, natural, families, own
     )
 end
 
@@ -372,6 +407,130 @@ function filter_result!(res::Result, class::String)
     end
 end
 
+function _classify_stability_2x2_real_chunk!(
+    stable_cls::Array{BitVector,D},
+    hopf_cls::Array{BitVector,D},
+    solutions::Array{Vector{Vector{S}},D},
+    phys_cls::Array{BitVector,D},
+    jac::_SLPImplicitJacobian,
+    pars::Vector{Vector{P}},
+    n_vars::Int,
+    n_pars::Int,
+    n_branches::Int,
+    rel_tol::Float64,
+    im_tol::Float64,
+    lo::Int,
+    hi::Int,
+) where {D,S,P<:Real}
+    cart = CartesianIndices(solutions)
+    ws = _RealImplicitJacobianWorkspace(jac)
+    _vals = Vector{Float64}(undef, n_vars + n_pars)
+    J_out = ws.J0
+    for lin in lo:hi
+        idx = cart[lin]
+        @inbounds for i in 1:n_pars
+            _vals[n_vars + i] = Float64(pars[i][idx[i]])
+        end
+        sols_idx = solutions[lin]
+        ph_idx = phys_cls[lin]
+        st_idx = stable_cls[lin]
+        hp_idx = hopf_cls[lin]
+        for b in 1:n_branches
+            if !ph_idx[b]
+                st_idx[b] = false
+                hp_idx[b] = false
+                continue
+            end
+            sol_b = sols_idx[b]
+            @inbounds for j in 1:n_vars
+                _vals[j] = Float64(real(sol_b[j]))
+            end
+            _eval_implicit_jacobian!(J_out, ws, jac, _vals)
+            @inbounds λ1, λ2 = _eigvals_2x2_real(
+                J_out[1, 1], J_out[1, 2], J_out[2, 1], J_out[2, 2]
+            )
+            scale = max(abs(λ1), abs(λ2))
+            thresh = rel_tol * scale
+            r1 = real(λ1)
+            r2 = real(λ2)
+            st_idx[b] = (r1 < thresh) & (r2 < thresh)
+            hp_idx[b] = (r1 >= thresh) & (r2 >= thresh) & (abs(conj(λ1) - λ2) < im_tol)
+        end
+    end
+    return nothing
+end
+
+function _classify_stability_real_chunk!(
+    stable_cls::Array{BitVector,D},
+    hopf_cls::Array{BitVector,D},
+    solutions::Array{Vector{Vector{S}},D},
+    phys_cls::Array{BitVector,D},
+    jac::_SLPImplicitJacobian,
+    pars::Vector{Vector{P}},
+    n_vars::Int,
+    n_pars::Int,
+    n_branches::Int,
+    rel_tol::Float64,
+    im_tol::Float64,
+    lo::Int,
+    hi::Int,
+) where {D,S,P<:Real}
+    cart = CartesianIndices(solutions)
+    ws = _RealImplicitJacobianWorkspace(jac)
+    _vals = Vector{Float64}(undef, n_vars + n_pars)
+    J_out = ws.J0
+    for lin in lo:hi
+        idx = cart[lin]
+        @inbounds for i in 1:n_pars
+            _vals[n_vars + i] = Float64(pars[i][idx[i]])
+        end
+        sols_idx = solutions[lin]
+        ph_idx = phys_cls[lin]
+        st_idx = stable_cls[lin]
+        hp_idx = hopf_cls[lin]
+        for b in 1:n_branches
+            if !ph_idx[b]
+                st_idx[b] = false
+                hp_idx[b] = false
+                continue
+            end
+            sol_b = sols_idx[b]
+            @inbounds for j in 1:n_vars
+                _vals[j] = Float64(real(sol_b[j]))
+            end
+            _eval_implicit_jacobian!(J_out, ws, jac, _vals)
+            λs = eigvals!(J_out)
+            if isempty(λs)
+                st_idx[b] = false
+                hp_idx[b] = false
+                continue
+            end
+            scale = maximum(abs, λs)
+            thresh = rel_tol * scale
+            all_stable = true
+            n_unstab = 0
+            u1 = zero(eltype(λs))
+            u2 = zero(eltype(λs))
+            for λ in λs
+                if !(real(λ) < thresh)
+                    all_stable = false
+                end
+                if real(λ) >= thresh
+                    n_unstab += 1
+                    if n_unstab == 1
+                        u1 = λ
+                    elseif n_unstab == 2
+                        u2 = λ
+                    end
+                end
+            end
+            st_idx[b] = all_stable
+            hp_idx[b] = n_unstab == 2 && abs(conj(u1) - u2) < im_tol
+        end
+    end
+    return nothing
+end
+
 function _classify_stability_chunk!(
     stable_cls::Array{BitVector,D},
     hopf_cls::Array{BitVector,D},
@@ -387,6 +546,44 @@ function _classify_stability_chunk!(
     lo::Int,
     hi::Int,
 ) where {D,S,P,Spec}
+    if spectrum isa FirstOrderSpectrum{_SLPImplicitJacobian} &&
+        !spectrum.jacobian.is_complex &&
+        P <: Real
+        jac = spectrum.jacobian
+        if jac.n == 2
+            return _classify_stability_2x2_real_chunk!(
+                stable_cls,
+                hopf_cls,
+                solutions,
+                phys_cls,
+                jac,
+                pars,
+                n_vars,
+                n_pars,
+                n_branches,
+                rel_tol,
+                im_tol,
+                lo,
+                hi,
+            )
+        else
+            return _classify_stability_real_chunk!(
+                stable_cls,
+                hopf_cls,
+                solutions,
+                phys_cls,
+                jac,
+                pars,
+                n_vars,
+                n_pars,
+                n_branches,
+                rel_tol,
+                im_tol,
+                lo,
+                hi,
+            )
+        end
+    end
     cart = CartesianIndices(solutions)
     ws = _spectrum_workspace(spectrum)
     _vals = Vector{ComplexF64}(undef, n_vars + n_pars)
