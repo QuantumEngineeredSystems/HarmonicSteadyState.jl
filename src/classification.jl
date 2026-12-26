@@ -34,7 +34,7 @@ function classify_solutions(res::Result, func; physical=true)
     if physical
         if haskey(res.classes, "physical")
             phys = res.classes["physical"]
-            if f isa _SLPComparison
+            if f isa CompiledComparison
                 return _classify_slp_comparison_physical(res, f, phys)
             end
             f_comp = let fn = f
@@ -101,7 +101,7 @@ end
 
 @noinline Base.@nospecializeinfer function _build_last_order_jacobian(
     @nospecialize(eom::HarmonicEquation), @nospecialize(res::Result)
-)::_SLPMatrix
+)::CompiledMatrix
     vars = get_variables(eom)
     subs = Dict{Num,Num}(v => remove_brackets(v) for v in vars)
     J = Symbolics.expand_derivatives.(
@@ -140,124 +140,6 @@ function _is_physical_predicate(res::Result{D,S}) where {D,S}
         _is_physical(soln) || return false
         return _is_asymptotically_valid(soln, jac, Dg_N, S)
     end
-end
-
-"""
-$(TYPEDSIGNATURES)
-
-The spectrum deciding the stability of the steady states in `res`: a
-[`PolynomialSpectrum`](@ref) if the harmonic equations keep slow-time derivatives beyond the
-first, a [`FirstOrderSpectrum`](@ref) of `res.jacobian` otherwise. Limit cycles take it
-from their harmonic equations before gauge fixing, with the fixed variable at zero, and
-problems entered as explicit equations carry no harmonic equations to take the derivative
-blocks from.
-"""
-stability_spectrum(res::Result) = res.spectrum
-
-_is_family_rotated(hvs, indices) = any(i -> !isequal(hvs[i].ω, 0), indices)
-
-function _family_exponents(eom::HarmonicEquation, hvs, x, indices, slow::Int)
-    eigenvalues = length(indices) * slow
-    _is_family_rotated(hvs, indices) || return eigenvalues
-    n = natural_order(source(eom), x)
-    parts = any(i -> hvs[i].kind == RealPart, indices) ? 2 : 1
-    return slow >= n ? parts * n : eigenvalues
-end
-
-@noinline Base.@nospecializeinfer function _build_polynomial_spectrum(
-    @nospecialize(eom::HarmonicEquation),
-    @nospecialize(jacobian),
-    @nospecialize(sym_order),
-    @nospecialize(rules),
-    @nospecialize(hvs),
-    @nospecialize(natural),
-    @nospecialize(families),
-    @nospecialize(own),
-)
-    rotated(x) = _is_family_rotated(hvs, own[x])
-    exponents(x, slow::Int) = _family_exponents(eom, hvs, x, own[x], slow)
-    copies(slow) = any(x -> exponents(x, slow(x)) < length(own[x]) * slow(x), families)
-    # at the fixed parameters, a variable may lose its highest derivatives, e.g. a zero mass
-    Js = [substitute_all(_get_J_matrix(eom; order), rules) for order in 0:slow_order(eom)]
-    while length(Js) > 2 && all(iszero, last(Js))
-        pop!(Js)
-    end
-    function slow(x)
-        order = findlast(J -> any(!iszero, J[:, own[x]]), Js) - 1
-        order > 0 || throw(
-            ArgumentError(
-                "$x has no slow-time derivative at the fixed parameters, so its equation is algebraic and has no stability spectrum.",
-            ),
-        )
-        return order
-    end
-    length(Js) > 2 || copies(slow) || return FirstOrderSpectrum(jacobian)
-    unrotated = findall(i -> !rotated(natural[i]), eachindex(hvs))
-    total(xs) = sum(x -> exponents(x, slow(x)), xs; init=0)
-    unrotated_exponents = total(filter(!rotated, families))
-    rotated_exponents = total(filter(rotated, families))
-    harmonics = Num[hv.ω for hv in hvs]
-    reference, spacing = copy_spacing(substitute_all(harmonics, rules))
-    quadratures = map(findall(hv -> hv.kind == CosineQuadrature, hvs)) do c
-        q = findfirst(hvs) do hv
-            return hv.kind == SineQuadrature &&
-                   isequal(hv.natural_variable, hvs[c].natural_variable) &&
-                   isequal(hv.ω, hvs[c].ω)
-        end
-        isnothing(q) && throw(
-            ArgumentError("The cosine quadrature $(hvs[c].name) has no sine quadrature."),
-        )
-        return (c, q)
-    end
-    complex_pairs = [
-        (i, imaginary_partner(hvs, hvs[i])) for i in findall(hv -> hv.kind == RealPart, hvs)
-    ]
-    return PolynomialSpectrum(
-        _compile_matrix_wrapped(reduce(hcat, Js), sym_order; rules),
-        length(Js) - 1,
-        _compile_matrix_wrapped(reshape(harmonics, :, 1), sym_order; rules),
-        reference,
-        spacing,
-        quadratures,
-        complex_pairs,
-        findall(hv -> hv.kind == ZeroHarmonic, hvs),
-        unrotated,
-        unrotated_exponents,
-        rotated_exponents,
-    )
-end
-
-"""
-The spectrum of the steady states of `eom` with the first-order `jacobian`, compiled as a
-function of `sym_order` with the `rules` substituted, e.g. the fixed parameters.
-"""
-function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
-    hvs = eom.variables
-    natural = [hv.natural_variable for hv in hvs]
-    families = unique(natural)
-    own = Dict(x => findall(isequal(x), natural) for x in families)
-    # The counting rule: the `m` harmonic variables of a natural variable that keep its
-    # slow-time derivatives up to `slow` give `m slow` eigenvalues. Those of a variable that
-    # is not rotated are its Floquet exponents. A rotated one has the exponents of its
-    # natural equation of order `n`, `n` per real part, once its harmonic equations keep
-    # that order (Hill's method); the other eigenvalues are copies. The slow flow keeps less,
-    # and all its eigenvalues stand for exponents.
-    copies = any(x -> _family_exponents(eom, hvs, x, own[x], 1) < length(own[x]), families)
-    # the eigenvalues of a first-order Jacobian without copies are the exponents
-    slow_order(eom) <= 1 && !copies && return FirstOrderSpectrum(jacobian)
-    return _build_polynomial_spectrum(
-        eom, jacobian, sym_order, rules, hvs, natural, families, own
-    )
-end
-
-"The order of the natural equation of `x`, a variable or a complex variable of `diff_eq`."
-function natural_order(diff_eq::DifferentialEquation, x::Num)
-    return QuestBase.derivative_order(diff_eq, first(QuestBase.parts(diff_eq, x)))
-end
-
-"The order of the highest slow-time derivative of a harmonic variable in `eom`."
-function slow_order(eom::HarmonicEquation)
-    return maximum(values(QuestBase.derivative_orders(eom)); init=0)
 end
 
 """
@@ -374,27 +256,6 @@ end
 """
 $(TYPEDSIGNATURES)
 
-Removes unphysical solutions from the bitstrings in `res`.
-"""
-function clean_bitstrings(res::Result)
-    return [
-        [el for el in bit_string[phys_string]] for
-        (bit_string, phys_string) in zip(res.classes["stable"], res.classes["physical"])
-    ] #remove unphysical solutions from strings
-end; #remove unphysical solutions from strings
-
-"""
-$(TYPEDSIGNATURES)
-
-Converts a bit array to an integer.
-"""
-function bitarr_to_int(arr)
-    return sum(arr .* (2 .^ collect((length(arr) - 1):-1:0)))
-end
-
-"""
-$(TYPEDSIGNATURES)
-
 Removes all solution branches from `res` where NONE of the solution falls into `class`.
 Typically used to filter out unphysical solutions to prevent huge file sizes.
 """
@@ -437,7 +298,7 @@ function _classify_stability_2x2_real_chunk!(
     hopf_cls::Array{BitVector,D},
     solutions::Array{Vector{Vector{S}},D},
     phys_cls::Array{BitVector,D},
-    jac::_SLPImplicitJacobian,
+    jac::ImplicitJacobian,
     pars::Vector{Vector{P}},
     n_vars::Int,
     n_pars::Int,
@@ -490,7 +351,7 @@ function _classify_stability_real_chunk!(
     hopf_cls::Array{BitVector,D},
     solutions::Array{Vector{Vector{S}},D},
     phys_cls::Array{BitVector,D},
-    jac::_SLPImplicitJacobian,
+    jac::ImplicitJacobian,
     pars::Vector{Vector{P}},
     n_vars::Int,
     n_pars::Int,
@@ -547,7 +408,7 @@ function _classify_stability_chunk!(
     lo::Int,
     hi::Int,
 ) where {D,S,P,Spec}
-    if spectrum isa FirstOrderSpectrum{_SLPImplicitJacobian} &&
+    if spectrum isa FirstOrderSpectrum{ImplicitJacobian} &&
         !spectrum.jacobian.is_complex &&
         P <: Real
         jac = spectrum.jacobian

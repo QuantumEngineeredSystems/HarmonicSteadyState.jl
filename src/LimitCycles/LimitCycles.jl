@@ -16,10 +16,11 @@ using QuestBase:
 
 using DocStringExtensions: TYPEDSIGNATURES
 
+using HomotopyContinuation: HomotopyContinuation
 using Symbolics: Symbolics, Num, expand_derivatives
 
-using HarmonicSteadyState
 using HarmonicSteadyState:
+    HarmonicSteadyState,
     WarmUp,
     _SteadyStateSolver,
     HomotopyContinuationProblem,
@@ -36,8 +37,6 @@ using HarmonicSteadyState:
     promote_types,
     filter_duplicate_parameters,
     stability_spectrum
-
-using HarmonicSteadyState: HarmonicSteadyState, Result, HomotopyContinuationProblem
 
 include("gauge_fixing.jl")
 include("analysis.jl")

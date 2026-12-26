@@ -15,10 +15,11 @@ using Latexify: Latexify
     @test all_concrete(HarmonicSteadyState.WarmUp{HarmonicSteadyState.Polyhedral})
     @test all_concrete(HarmonicSteadyState.TotalDegree)
     @test all_concrete(HarmonicSteadyState.Polyhedral)
-    @test all_concrete(HarmonicSteadyState._SLPMatrix)
-    @test all_concrete(HarmonicSteadyState._SLPScalar)
-    @test all_concrete(HarmonicSteadyState._SLPImplicitJacobian)
-    @test all_concrete(HarmonicSteadyState._SLPDirectJacobian)
+    @test all_concrete(HarmonicSteadyState.CompiledMatrix)
+    @test all_concrete(HarmonicSteadyState.CompiledScalar)
+    @test all_concrete(HarmonicSteadyState.CompiledComparison)
+    @test all_concrete(HarmonicSteadyState.ImplicitJacobian)
+    @test all_concrete(HarmonicSteadyState.DirectJacobian)
     @test all_concrete(HarmonicSteadyState._ODEVerifier)
 end
 

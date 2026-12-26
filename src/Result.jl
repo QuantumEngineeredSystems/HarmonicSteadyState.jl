@@ -8,7 +8,7 @@ $(TYPEDFIELDS)
 
 """
 mutable struct Result{
-    D,SolType<:Number,ParType<:Number,F,Source,Spectrum,Prob<:HomotopyContinuationProblem
+    D,SolType<:Number,ParType<:Number,F,Spectrum,Prob<:HomotopyContinuationProblem
 }
     "The variable values of steady-state solutions."
     solutions::Array{Vector{Vector{SolType}},D}
@@ -53,11 +53,10 @@ function Result(
     jacobian::F,
     seed::UInt32,
 ) where {D,SolType<:Number,ParType<:Number,F,Prob<:HomotopyContinuationProblem}
-    Source = source_type(problem)
     spectrum =
         jacobian === problem.jacobian ? problem.spectrum : FirstOrderSpectrum(jacobian)
 
-    return Result{D,SolType,ParType,F,Source,typeof(spectrum),Prob}(
+    return Result{D,SolType,ParType,F,typeof(spectrum),Prob}(
         solutions,
         swept_parameters,
         fixed_parameters,
@@ -83,13 +82,10 @@ function Result(
     soltype = solution_type(solutions)
     partype = parameter_type(swept_parameters, fixed_parameters)
     dim = ndims(solutions)
-    Source = source_type(problem)
     spectrum =
         jacobian === problem.jacobian ? problem.spectrum : FirstOrderSpectrum(jacobian)
 
-    return Result{
-        dim,soltype,partype,typeof(jacobian),Source,typeof(spectrum),typeof(problem)
-    }(
+    return Result{dim,soltype,partype,typeof(jacobian),typeof(spectrum),typeof(problem)}(
         solutions,
         swept_parameters,
         fixed_parameters,
@@ -118,7 +114,7 @@ $(TYPEDSIGNATURES)
 Return the type of the system the problem behind `res` was generated from, or `Nothing` if
 it carries no source system.
 """
-QuestBase.source_type(::Result{D,S,P,F,Source}) where {D,S,P,F,Source} = Source
+QuestBase.source_type(res::Result) = source_type(res.problem)
 
 function _harmonic_equation(res::Result, what::AbstractString)
     return _harmonic_equation(res.problem, what)
@@ -126,9 +122,14 @@ end
 
 function Base.show(io::IO, r::Result)
     println(io, "A steady state result for ", length(r.solutions), " parameter points")
-    println(io, "\nSolution branches:   ", length(r.solutions[1]))
-    println(io, "   of which real:    ", sum(push!(any.(get_class(r, "physical")), false)))
-    println(io, "   of which stable:  ", sum(push!(any.(get_class(r, "stable")), false)))
+    n_branches = isempty(r.solutions) ? 0 : length(first(r.solutions))
+    println(io, "\nSolution branches:   ", n_branches)
+    if haskey(r.classes, "physical")
+        println(io, "   of which real:    ", count(any, get_class(r, "physical")))
+    end
+    if haskey(r.classes, "stable")
+        println(io, "   of which stable:  ", count(any, get_class(r, "stable")))
+    end
     return println(io, "\nClasses: ", join(keys(r.classes), ", "))
 end
 
@@ -207,7 +208,8 @@ end
 function is_variable(res::Result, x::String)
     vars = res.problem.variables
     x_index = findfirst(sym -> string(sym) == x, vars)
-    return isnothing(x_index) && error("The variable $x is not a defined variable.")
+    isnothing(x_index) && error("The variable $x is not a defined variable.")
+    return true
 end
 
 function is_swept_parameter(res::Result, z::String)

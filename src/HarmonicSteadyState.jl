@@ -61,21 +61,24 @@ import FunctionWrappers: FunctionWrapper
 include("extension_functions.jl")
 
 include("slp_eval.jl")
-
-include("HC_wrapper.jl")
-using .HC_wrapper
-
 include("types.jl")
 include("utils.jl")
 include("Problem.jl")
 include("Jacobian.jl")
 include("Result.jl")
+include("spectrum.jl")
 include("methods.jl")
 
-include("solve_homotopy.jl")
+include("homotopy/wirtinger.jl")
+include("homotopy/monodromy.jl")
+include("homotopy/sweep.jl")
+include("homotopy/solve.jl")
 include("sorting.jl")
 include("classification.jl")
-include("certify.jl")
+include("Certification/verifier.jl")
+include("Certification/radii_polynomial.jl")
+include("Certification/fourier_newton.jl")
+include("Certification/api.jl")
 include("transform_solutions.jl")
 
 include("LinearResponse/LinearResponse.jl")
@@ -123,6 +126,19 @@ export HarmonicFrame, LabFrame, Harmonic
 public ResponseFrame
 export get_susceptibility, get_noise_spectrum
 
+# Public unexported core types and utilities
+public SteadyStateMethod,
+    HomotopyContinuationMethod,
+    SteadyStateProblem,
+    HomotopyContinuationProblem,
+    Result,
+    ImplicitJacobian,
+    DirectJacobian,
+    CompiledMatrix,
+    to_lab_frame,
+    sort_solutions!,
+    newton
+
 # plotting
 export plot_linear_response
 export plot_phase_diagram
@@ -138,19 +154,21 @@ export follow_branch
 # Error hint for extensions stubs
 function __init__()
     Base.Experimental.register_error_hint(
-        _error_hinter("OrdinaryDiffEq", :TimeEvolution, follow_branch), MethodError
-    )
-    Base.Experimental.register_error_hint(
-        _error_hinter("OrdinaryDiffEq", :TimeEvolution, plot_1D_solutions_branch),
-        MethodError,
+        _error_hinter("OrdinaryDiffEqTsit5", :TimeEvolution, follow_branch), MethodError
     )
     Base.Experimental.register_error_hint(
         _error_hinter("SteadyStateDiffEq", :SteadyStateDiffEqExt, steady_state_sweep),
         MethodError,
     )
-    for func in [plot_spaghetti, plot_eigenvalues, plot_phase_diagram, plot_linear_response]
+    for func in [
+        plot_spaghetti,
+        plot_eigenvalues,
+        plot_phase_diagram,
+        plot_linear_response,
+        plot_1D_solutions_branch,
+    ]
         Base.Experimental.register_error_hint(
-            _error_hinter("Plots", :PlotsExt, func), MethodError
+            _error_hinter("Plots and Latexify", :PlotsExt, func), MethodError
         )
     end
     return nothing

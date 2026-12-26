@@ -218,7 +218,7 @@ Zero-LLVM-compile matrix evaluator backed by a `StraightLinePrograms.Instruction
 Thread-safe on direct calls; supports zero-allocation in-place evaluation with a per-task
 `SLP.Interpreter`.
 """
-struct _SLPMatrix
+struct CompiledMatrix
     seq::SLP.InstructionSequence
     nr::Int
     nc::Int
@@ -243,7 +243,7 @@ end
 
 function _build_slp_matrix(
     mat::AbstractMatrix{Num}, variables::Vector{Num}; rules=Dict()
-)::_SLPMatrix
+)::CompiledMatrix
     mat_eff = _has_nonconst_rule(rules) ? substitute_all(mat, rules) : mat
     sym_map, slp_vars, _ = _build_slp_sym_map(variables, Num[], rules)
     exprs = SLP.Expression[_symbolic_to_slp(e, sym_map) for e in vec(mat_eff)]
@@ -251,17 +251,17 @@ function _build_slp_matrix(
         exprs, slp_vars, SLP.Expression[], false
     )
     is_cplx = _rules_has_complex(rules) || any(_expr_has_complex, mat_eff)
-    return _SLPMatrix(seq, size(mat, 1), size(mat, 2), length(variables), is_cplx)
+    return CompiledMatrix(seq, size(mat, 1), size(mat, 2), length(variables), is_cplx)
 end
 
-function _eval_slp_matrix(::Type{ET}, m::_SLPMatrix, vals::AbstractVector) where {ET}
+function _eval_slp_matrix(::Type{ET}, m::CompiledMatrix, vals::AbstractVector) where {ET}
     out = Matrix{ET}(undef, m.nr, m.nc)
     interp = SLP.Interpreter(Vector{ET}, m.seq)
     _execute_slp!(vec(out), interp, m.nvars, vals)
     return out
 end
 
-function (m::_SLPMatrix)(vals::AbstractVector{T}) where {T<:Number}
+function (m::CompiledMatrix)(vals::AbstractVector{T}) where {T<:Number}
     if m.is_complex || T <: Complex
         return _eval_slp_matrix(ComplexF64, m, vals)
     else
@@ -272,20 +272,20 @@ end
 """
 Zero-LLVM-compile evaluator for a scalar expression backed by `StraightLinePrograms`.
 """
-struct _SLPScalar
+struct CompiledScalar
     seq::SLP.InstructionSequence
     nvars::Int
     is_complex::Bool
 end
 
-function _eval_slp_scalar(::Type{ET}, s::_SLPScalar, vals::AbstractVector) where {ET}
+function _eval_slp_scalar(::Type{ET}, s::CompiledScalar, vals::AbstractVector) where {ET}
     out = Vector{ET}(undef, 1)
     interp = SLP.Interpreter(Vector{ET}, s.seq)
     _execute_slp!(out, interp, s.nvars, vals)
     return out[1]
 end
 
-function (s::_SLPScalar)(vals::AbstractVector{T}) where {T<:Number}
+function (s::CompiledScalar)(vals::AbstractVector{T}) where {T<:Number}
     if s.is_complex || T <: Complex
         return _eval_slp_scalar(ComplexF64, s, vals)
     else
@@ -293,7 +293,7 @@ function (s::_SLPScalar)(vals::AbstractVector{T}) where {T<:Number}
     end
 end
 
-struct _SLPComparison
+struct CompiledComparison
     seq::SLP.InstructionSequence
     nvars::Int
     is_complex::Bool
@@ -310,7 +310,7 @@ end
 end
 
 function _eval_slp_comparison(
-    ::Type{ET}, c::_SLPComparison, vals::AbstractVector
+    ::Type{ET}, c::CompiledComparison, vals::AbstractVector
 ) where {ET}
     out = Vector{ET}(undef, 2)
     interp = SLP.Interpreter(Vector{ET}, c.seq)
@@ -318,7 +318,7 @@ function _eval_slp_comparison(
     return _apply_slp_cmp(c.op, out[1], out[2])
 end
 
-function (c::_SLPComparison)(vals::AbstractVector{T}) where {T<:Number}
+function (c::CompiledComparison)(vals::AbstractVector{T}) where {T<:Number}
     if c.is_complex || T <: Complex
         return _eval_slp_comparison(ComplexF64, c, vals)
     else
@@ -331,7 +331,7 @@ Zero-LLVM-compile implicit Jacobian evaluator `vals -> -J1(vals) \\ J0(vals)` fo
 `HarmonicEquation`, computing both `J0 = ∂R/∂u` and `J1 = ∂R/∂(du/dT)` at `du = 0` in one
 `StraightLinePrograms.SystemSpec` Jacobian pass.
 """
-struct _SLPImplicitJacobian
+struct ImplicitJacobian
     seq::SLP.InstructionSequence
     n::Int
     # Maps each harmonic variable `1:n` to its index in `vals` (0 if fixed by `rules`, e.g. gauge-fixed LC)
@@ -354,7 +354,7 @@ struct _ImplicitJacobianWorkspace{T<:Union{Float64,ComplexF64}}
 end
 
 function _ImplicitJacobianWorkspace(
-    ::Type{T}, j::_SLPImplicitJacobian
+    ::Type{T}, j::ImplicitJacobian
 ) where {T<:Union{Float64,ComplexF64}}
     n = j.n
     return _ImplicitJacobianWorkspace{T}(
@@ -367,14 +367,14 @@ function _ImplicitJacobianWorkspace(
         Matrix{T}(undef, n, n),
     )
 end
-function _ImplicitJacobianWorkspace(j::_SLPImplicitJacobian)
+function _ImplicitJacobianWorkspace(j::ImplicitJacobian)
     return _ImplicitJacobianWorkspace(ComplexF64, j)
 end
 
 function _eval_implicit_jacobian!(
     J_out::Matrix{T},
     ws::_ImplicitJacobianWorkspace{T},
-    j::_SLPImplicitJacobian,
+    j::ImplicitJacobian,
     vals::AbstractVector,
 ) where {T<:Union{Float64,ComplexF64}}
     n = j.n
@@ -425,7 +425,7 @@ function _eval_implicit_jacobian!(
     return J_out
 end
 
-function (j::_SLPImplicitJacobian)(vals::AbstractVector)
+function (j::ImplicitJacobian)(vals::AbstractVector)
     ws = _ImplicitJacobianWorkspace(j)
     return _eval_implicit_jacobian!(ws.J0, ws, j, vals)
 end
@@ -452,7 +452,7 @@ end
 
 function _build_slp_implicit_jacobian(
     eom::HarmonicEquation, sym_order::Vector{Num}, rules
-)::_SLPImplicitJacobian
+)::ImplicitJacobian
     T = get_independent_variables(eom)[1]
     vars = get_variables(eom)
     n = length(vars)
@@ -547,7 +547,7 @@ function _build_slp_implicit_jacobian(
     jac_seq = SLP.build_instruction_sequence_from_expressions(
         R_slp, slp_vars, slp_params, true
     )
-    return _SLPImplicitJacobian(
+    return ImplicitJacobian(
         jac_seq, n, var_idx, var_const, var_const_real, param_idx, is_cplx
     )
 end
@@ -556,7 +556,7 @@ end
 Zero-LLVM-compile direct Jacobian evaluator `vals -> ∂eqs/∂vars` for explicitly entered
 symbolic systems (replaces `compute_and_compile_Jacobian` RGF compilation).
 """
-struct _SLPDirectJacobian
+struct DirectJacobian
     seq::SLP.InstructionSequence
     n::Int
     n_swept::Int
@@ -570,7 +570,7 @@ struct _DirectJacobianWorkspace
     J_out::Matrix{ComplexF64}
 end
 
-function _DirectJacobianWorkspace(j::_SLPDirectJacobian)
+function _DirectJacobianWorkspace(j::DirectJacobian)
     n = j.n
     return _DirectJacobianWorkspace(
         SLP.Interpreter(Vector{ComplexF64}, j.seq),
@@ -584,7 +584,7 @@ end
 function _eval_direct_jacobian!(
     J_out::Matrix{ComplexF64},
     ws::_DirectJacobianWorkspace,
-    j::_SLPDirectJacobian,
+    j::DirectJacobian,
     vals::AbstractVector,
 )
     n = j.n
@@ -604,14 +604,14 @@ function _eval_direct_jacobian!(
     return J_out
 end
 
-function (j::_SLPDirectJacobian)(vals::AbstractVector)
+function (j::DirectJacobian)(vals::AbstractVector)
     ws = _DirectJacobianWorkspace(j)
     return _eval_direct_jacobian!(ws.J_out, ws, j, vals)
 end
 
 function _build_slp_direct_jacobian(
     equations::Vector{Num}, variables::Vector{Num}, swept::AbstractDict, fixed::AbstractDict
-)::_SLPDirectJacobian
+)::DirectJacobian
     swept_syms = collect(keys(swept))
     eqs_eff = _has_nonconst_rule(fixed) ? substitute_all(equations, fixed) : equations
     sym_map, slp_vars, slp_params = _build_slp_sym_map(variables, swept_syms, fixed)
@@ -619,5 +619,34 @@ function _build_slp_direct_jacobian(
     jac_seq = SLP.build_instruction_sequence_from_expressions(
         eqs_slp, slp_vars, slp_params, true
     )
-    return _SLPDirectJacobian(jac_seq, length(variables), length(swept_syms))
+    return DirectJacobian(jac_seq, length(variables), length(swept_syms))
+end
+
+# HomotopyContinuation.System constructors built directly on StraightLinePrograms.Expression
+# (HC.Expression === SLP.Expression) without `@eval`.
+function HomotopyContinuation.System(eom::HarmonicEquation)
+    vars = get_variables(eom)
+    pars = eom.parameters
+    sym_map, conv_vars, conv_para = _build_slp_sym_map(vars, pars)
+    eqs = eom.equations
+    hc_eqs = Vector{HC.Expression}(undef, length(eqs))
+    for i in eachindex(eqs)
+        eq = eqs[i]
+        hc_lhs = _symbolic_to_slp(eq.lhs, sym_map)
+        hc_eqs[i] =
+            _is_symbolic_zero(eq.rhs) ? hc_lhs : hc_lhs - _symbolic_to_slp(eq.rhs, sym_map)
+    end
+    return HC.System(hc_eqs; variables=conv_vars, parameters=conv_para)
+end
+
+const _SymbolicExpr = Union{Num,SymbolicUtils.BasicSymbolic}
+
+function HomotopyContinuation.System(
+    eqs::AbstractVector{<:_SymbolicExpr},
+    vars::AbstractVector{<:_SymbolicExpr},
+    pars::AbstractVector,
+)
+    sym_map, conv_vars, conv_para = _build_slp_sym_map(vars, pars)
+    hc_eqs = HC.Expression[_symbolic_to_slp(eq, sym_map) for eq in eqs]
+    return HC.System(hc_eqs; variables=conv_vars, parameters=conv_para)
 end

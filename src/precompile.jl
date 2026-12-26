@@ -21,17 +21,16 @@
 
         _Prob1 = HomotopyContinuationProblem{
             Float64,
-            _SLPImplicitJacobian,
+            ImplicitJacobian,
             HarmonicEquation{DifferentialEquation},
-            FirstOrderSpectrum{_SLPImplicitJacobian},
+            FirstOrderSpectrum{ImplicitJacobian},
         }
         _Res1 = Result{
             1,
             ComplexF64,
             Float64,
-            _SLPImplicitJacobian,
-            HarmonicEquation{DifferentialEquation},
-            FirstOrderSpectrum{_SLPImplicitJacobian},
+            ImplicitJacobian,
+            FirstOrderSpectrum{ImplicitJacobian},
             _Prob1,
         }
 
@@ -47,7 +46,7 @@
                 sols_1d::Vector{Vector{Vector{ComplexF64}}},
                 classes_1d::Dict{String,Vector{BitVector}},
                 res::_Res1,
-                slp_scalar::_SLPScalar,
+                slp_scalar::CompiledScalar,
                 sym_map_slp::Dict{Symbol,SLP.Expression},
                 ex::Expr,
                 s::Symbol,
@@ -81,7 +80,7 @@
                     true,
                     false,
                 )
-                get_solutions(
+                _solve_solutions(
                     prob,
                     WarmUp(),
                     input_1d,
@@ -126,7 +125,7 @@
                 Vector{Vector{Vector{ComplexF64}}},
                 Dict{String,Vector{BitVector}},
                 _Res1,
-                _SLPScalar,
+                CompiledScalar,
                 Dict{Symbol,SLP.Expression},
                 Expr,
                 Symbol,

@@ -87,17 +87,17 @@ struct Monodromy{GA<:Tuple,PS,DC} <: HomotopyContinuationMethod
     duplicate_check::DC
 end
 
-function Monodromy(;
-    group_actions=(),
-    equivalence_classes::Bool=true,
-    target_solutions_count::Int=typemax(Int),
-    max_loops_no_progress::Int=(
-        target_solutions_count == typemax(Int) ? 100 : typemax(Int)
-    ),
-    parameter_sampler::PS=HC.weighted_normal,
-    monodromy_options::HC.MonodromyOptions=HC.MonodromyOptions(),
-    tracker_options::HC.TrackerOptions=HC.TrackerOptions(),
-    duplicate_check::DC=HC.HeuristicDuplicates(),
+function _build_monodromy(
+    start_solutions::Vector{Vector{ComplexF64}},
+    start_parameters::Vector{ComplexF64},
+    group_actions,
+    equivalence_classes::Bool,
+    target_solutions_count::Int,
+    max_loops_no_progress::Int,
+    parameter_sampler::PS,
+    monodromy_options::HC.MonodromyOptions,
+    tracker_options::HC.TrackerOptions,
+    duplicate_check::DC,
 ) where {PS,DC}
     ga = _normalize_actions(group_actions)
     target_solutions_count >= 1 ||
@@ -105,10 +105,36 @@ function Monodromy(;
     max_loops_no_progress >= 0 ||
         throw(ArgumentError("`max_loops_no_progress` must be >= 0."))
     return Monodromy{typeof(ga),PS,DC}(
-        Vector{ComplexF64}[],
-        ComplexF64[],
+        start_solutions,
+        start_parameters,
         ga,
         equivalence_classes & !isempty(ga),
+        target_solutions_count,
+        max_loops_no_progress,
+        parameter_sampler,
+        monodromy_options,
+        tracker_options,
+        duplicate_check,
+    )
+end
+
+function Monodromy(;
+    group_actions=(),
+    equivalence_classes::Bool=true,
+    target_solutions_count::Int=typemax(Int),
+    max_loops_no_progress::Int=(
+        target_solutions_count == typemax(Int) ? 100 : typemax(Int)
+    ),
+    parameter_sampler=HC.weighted_normal,
+    monodromy_options::HC.MonodromyOptions=HC.MonodromyOptions(),
+    tracker_options::HC.TrackerOptions=HC.TrackerOptions(),
+    duplicate_check=HC.HeuristicDuplicates(),
+)
+    return _build_monodromy(
+        Vector{ComplexF64}[],
+        ComplexF64[],
+        group_actions,
+        equivalence_classes,
         target_solutions_count,
         max_loops_no_progress,
         parameter_sampler,
@@ -127,25 +153,20 @@ function Monodromy(
     max_loops_no_progress::Int=(
         target_solutions_count == typemax(Int) ? 100 : typemax(Int)
     ),
-    parameter_sampler::PS=HC.weighted_normal,
+    parameter_sampler=HC.weighted_normal,
     monodromy_options::HC.MonodromyOptions=HC.MonodromyOptions(),
     tracker_options::HC.TrackerOptions=HC.TrackerOptions(),
-    duplicate_check::DC=HC.HeuristicDuplicates(),
-) where {PS,DC}
+    duplicate_check=HC.HeuristicDuplicates(),
+)
     isempty(start_solutions) &&
         throw(ArgumentError("`start_solutions` must be non-empty when supplied."))
     isempty(start_parameters) &&
         throw(ArgumentError("`start_parameters` must be non-empty when supplied."))
-    ga = _normalize_actions(group_actions)
-    target_solutions_count >= 1 ||
-        throw(ArgumentError("`target_solutions_count` must be >= 1."))
-    max_loops_no_progress >= 0 ||
-        throw(ArgumentError("`max_loops_no_progress` must be >= 0."))
-    return Monodromy{typeof(ga),PS,DC}(
+    return _build_monodromy(
         Vector{ComplexF64}[ComplexF64.(s) for s in start_solutions],
         ComplexF64[ComplexF64(p) for p in start_parameters],
-        ga,
-        equivalence_classes & !isempty(ga),
+        group_actions,
+        equivalence_classes,
         target_solutions_count,
         max_loops_no_progress,
         parameter_sampler,
@@ -183,8 +204,9 @@ end
            tracker_options=HC.TrackerOptions(), endgame_options=HC.EndgameOptions())
     WarmUp(; warm_up_method=Polyhedral(), ...)
 
-Solve one generic fiber with `warm_up_method` (`Polyhedral()` or `TotalDegree()`), then
-track all target sweep points via `HomotopyContinuation.ParameterSweep`.
+Solve one generic fiber with `warm_up_method` (`Polyhedral()`, `TotalDegree()`, or
+`Monodromy()`), then track all target sweep points via
+`HomotopyContinuation.ParameterSweep`.
 
 Without explicit `start_parameters`, each non-zero parameter is drawn as a random complex
 number scaled to the largest magnitude it takes across the sweep, while parameters that are
