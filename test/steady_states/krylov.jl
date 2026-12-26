@@ -111,3 +111,44 @@ res2 = get_steady_states(harmonic_eq2, varied, fixed; show_progress=false);
         end
     end
 end
+
+@testset "filter spurious higher-order Krylov-Bogoliubov roots" begin
+    using LinearAlgebra: norm
+
+    @variables t x(t) ω ω0 γ α F λp
+    diff_eq = DifferentialEquation(
+        d(x, t, 2) + γ * d(x, t) + ω0^2 * x + α * x^3 ~ F * cos(ω * t), x
+    )
+    add_harmonic!(diff_eq, x, ω)
+    fixed_duff = Dict(γ => 0.01, ω0 => 1.0, α => 1.0, F => 0.05)
+
+    for ord in (2, 4)
+        eom = get_krylov_equations(diff_eq; order=ord)
+        res = get_steady_states(eom, Dict(ω => [1.3]), fixed_duff; show_progress=false)
+        @test sum(res.classes["physical"][1]) == 3
+        @test sum(res.classes["stable"][1]) == 2
+        @test all(res.classes["physical"][1][res.classes["stable"][1]])
+        for (b, is_p) in enumerate(res.classes["physical"][1])
+            is_p && @test norm(real.(res.solutions[1][b])) < 1.1
+        end
+        for b in eachindex(res.solutions[1])
+            sd = HarmonicSteadyState.get_single_solution(res; branch=b, index=1)
+            @test HarmonicSteadyState.is_physical(sd, res) == res.classes["physical"][1][b]
+        end
+    end
+
+    # Parametric oscillator near tongue edge: keep true roots, drop spurious ones
+    diff_param = DifferentialEquation(
+        d(x, t, 2) + γ * d(x, t) + (ω0^2 - λp * cos(2 * ω * t)) * x + α * x^3 ~ 0, x
+    )
+    add_harmonic!(diff_param, x, ω)
+    eom_p2 = get_krylov_equations(diff_param; order=2)
+    fixed_param = Dict(γ => 0.01, ω0 => 1.0, α => 1.0, λp => 0.1)
+    res_p = get_steady_states(eom_p2, Dict(ω => [0.976]), fixed_param; show_progress=false)
+    phys_p = [
+        norm(real.(res_p.solutions[1][b])) for
+        (b, p) in enumerate(res_p.classes["physical"][1]) if p
+    ]
+    @test length(phys_p) == 3
+    @test all(a -> a < 0.2, phys_p)
+end
