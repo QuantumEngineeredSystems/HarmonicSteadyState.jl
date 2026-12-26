@@ -25,13 +25,21 @@ end
 """
 The mean-field `equations` of the averages `ops_av` as a `DifferentialEquation` in `iv`: a
 complex variable for a complex average such as ``\\langle a \\rangle``, a real one for a
-real average such as ``\\langle a^\\dagger a \\rangle``. Also returns the variable, operator
+real average such as ``\\langle a^\\dagger a \\rangle``, with the real and imaginary
+parts of the complex parameters replaced by `parts`. Also returns the variable, operator
 index, name and realness of each average.
 """
-function mean_field_equation(equations, ops_av, conjugate_pairs, iv)
+function mean_field_equation(equations, ops_av, conjugate_pairs, iv, parts)
     variables = Union{Num,Complex{Num}}[]
     averages = Tuple{Int,String,Bool}[] # operator, name and realness of each average
     values = Dict{Any,Union{Num,Complex{Num}}}()
+    # a complex parameter `η` becomes `ηᵣ + i ηᵢ`, also within terms such as `real(-η)`
+    for (k, v) in parts
+        x = Symbolics.unwrap(k)
+        SymbolicUtils.operation(x) === real || continue
+        η = only(SymbolicUtils.arguments(x))
+        values[η] = v + im * parts[imag(Symbolics.wrap(η))]
+    end
     for (i, j) in conjugate_pairs
         name = replace(
             string(ops_av[i]),
@@ -79,7 +87,7 @@ function complex_value(expr, values)
     return SymbolicUtils.operation(x)(arguments...)
 end
 
-function compute_real_equations(eqs::MeanfieldEquations)
+function compute_real_equations(eqs::MeanfieldEquations, parts)
     ops = union(eqs.operators, [c' for c in eqs.operators])
     ops_av = average.(ops)
     conjugate_pairs = find_conjugate_pairs(ops)
@@ -90,7 +98,9 @@ function compute_real_equations(eqs::MeanfieldEquations)
         isnothing(k) && error("The mean-field equations have no equation for $(ops[i]).")
         return eqs.equations[k].rhs
     end
-    diff_eq, averages = mean_field_equation(equations, ops_av, conjugate_pairs, eqs.iv)
+    diff_eq, averages = mean_field_equation(
+        equations, ops_av, conjugate_pairs, eqs.iv, parts
+    )
     # the real part of each equation, then the imaginary part unless the average is real
     vars = collect(keys(diff_eq.equations))
     eqs_real = Num[expand(diff_eq.equations[x].rhs) for x in vars]
@@ -100,14 +110,78 @@ end
 # the mean-field equations are of first order
 HarmonicSteadyState.natural_order(::MeanfieldEquations, x::Num) = 1
 
+"""
+Whether the parameter `p` is complex: declared `::Number`, which SecondQuantizedAlgebra
+recommends for a complex amplitude and which Symbolics leaves unwrapped, or `::Complex`,
+which declares its real and imaginary parts. A real parameter in a vector with complex ones is promoted to a complex one with a
+vanishing imaginary part.
+"""
+function is_complex(p::Union{Num,SymbolicUtils.BasicSymbolic})
+    return !(SymbolicUtils.symtype(Symbolics.unwrap(p)) <: Real)
+end
+is_complex(p::Complex{Num}) = !iszero(imag(p))
+
+"""
+The real parameters among `parameters`, with each complex parameter `η` split into the real
+parameters `ηᵣ` and `ηᵢ`, and the rules `real(η) => ηᵣ` and `imag(η) => ηᵢ`. A vector that
+mixes real and complex parameters promotes the real ones to complex; they stay real.
+"""
+function real_parameters(parameters)
+    reals = Num[]
+    parts = Dict{Num,Num}()
+    for p in parameters
+        if !is_complex(p)
+            push!(reals, real(p))
+            continue
+        end
+        name = nameof(only(SymbolicUtils.arguments(Symbolics.unwrap(real(p)))))
+        r, i = Symbolics.variable(Symbol(name, "ᵣ")), Symbolics.variable(Symbol(name, "ᵢ"))
+        push!(reals, r, i)
+        parts[real(p)] = r
+        parts[imag(p)] = i
+    end
+    return reals, parts
+end
+
+"""
+The parameter values `pairs` for the real parameters with the rules `parts` of
+[`real_parameters`](@ref): a complex parameter `η => z` gives `ηᵣ => real(z)` and
+`ηᵢ => imag(z)`, and `real(η)` and `imag(η)` stand for `ηᵣ` and `ηᵢ`. A swept complex
+parameter would give a grid, so a sweep takes its real or imaginary part.
+"""
+function real_parameter_values(pairs, parts; swept::Bool)
+    values = OrderedDict{Num,Any}()
+    for (k, v) in pairs
+        if is_complex(k)
+            swept && throw(
+                ArgumentError(
+                    "The complex parameter $k cannot be swept as a whole; sweep real($k) \
+                    or imag($k).",
+                ),
+            )
+            values[parts[real(k)]] = real(v)
+            values[parts[imag(k)]] = imag(v)
+        else
+            values[get(parts, real(k), real(k))] = v
+        end
+    end
+    return values
+end
+
+# a single sweep
+function real_parameter_values(pair::Pair, parts; swept::Bool)
+    return real_parameter_values((pair,), parts; swept)
+end
+
 function HarmonicSteadyState.HomotopyContinuationProblem(
     MFeqs::MeanfieldEquations, parameters, swept, fixed; frequencies=Dict()
 )
+    _, parts = real_parameters(parameters)
     # through the harmonic equations, so the problem retains the quadratures of the averages
     return HarmonicSteadyState.HomotopyContinuationProblem(
         QuestBase.HarmonicEquation(MFeqs, parameters; frequencies),
-        OrderedDict(swept),
-        OrderedDict(fixed),
+        real_parameter_values(swept, parts; swept=true),
+        real_parameter_values(fixed, parts; swept=false),
     )
 end
 
@@ -124,6 +198,9 @@ averages are written in the frame of `eqs`, whose frequency is unknown unless gi
 frequencies of its operators, with a minus sign for adjoints, which may vanish, as for
 ``\\langle a^\\dagger b \\rangle`` of two modes in the same frame. A complex average whose
 frequencies are not all given has an unknown frame, so its response has no lab frame.
+A complex parameter `η` becomes the real parameters `ηᵣ` and `ηᵢ` of the harmonic equations;
+`HomotopyContinuationProblem` takes `η => z` among the fixed parameters and sweeps
+`real(η)` or `imag(η)`.
 
 Each average ``\\langle O \\rangle`` is probed by the perturbation of the Hamiltonian that
 couples to it, ``i(\\xi O^\\dagger - \\xi^* O)`` if it is complex and ``-f O`` if it is
@@ -133,16 +210,9 @@ real. For a mode ``c``, this is the input of input-output theory,
 function QuestBase.HarmonicEquation(
     MFeqs::MeanfieldEquations, parameters; frequencies=Dict()
 )
-    eqs_real, vars, ops, averages = compute_real_equations(MFeqs)
+    parameters, rules = real_parameters(parameters)
+    eqs_real, vars, ops, averages = compute_real_equations(MFeqs, rules)
     check_frequencies(frequencies, ops, parameters)
-    for p in parameters
-        p isa Complex{Num} && throw(
-            ArgumentError(
-                "The parameter $p is complex, but harmonic equations take real parameters: \
-                write it with real ones, such as `ηᵣ + im * ηᵢ`.",
-            ),
-        )
-    end
     @assert length(eqs_real) == length(vars) "After conversion to real equations, the number of equations and variables are not the same. Please report an issue with a minimal working example."
 
     eqs_jac, vars_jac = QuestBase.remove_brackets(eqs_real, vars)
@@ -176,14 +246,14 @@ function QuestBase.HarmonicEquation(
         return dvar ~ eqs_real[idx] # derivatives on the left, as in HarmonicBalance
     end
 
-    probe = input_probe(MFeqs, averages, ops, eqs_real, vars, Num.(parameters))
+    probe = input_probe(MFeqs, averages, ops, eqs_real, vars, parameters, rules)
     # retain `MFeqs` as the source system, such that downstream code can tell the harmonic
     # equations did not come from a second order `DifferentialEquation` in the lab frame
     # the probe of an average enters its equations, not the ansatz
     ansatz = QuestBase.harmonic_ansatz(hvars)
     ansatz_probe = QuestBase.unprobed_ansatz(ansatz, length(hvars))
     return QuestBase.HarmonicEquation(
-        equations_lhs, hvars, Num.(parameters), jac, probe, ansatz, ansatz_probe, MFeqs
+        equations_lhs, hvars, parameters, jac, probe, ansatz, ansatz_probe, MFeqs
     )
 end
 
@@ -197,7 +267,7 @@ for a real one. For a mode ``c`` the former is the input of input-output theory,
 ``\\dot c = \\dots + \\xi``. The perturbation drives the other averages too, such as the
 higher moments ``d\\langle c c \\rangle/dt = \\dots + 2\\xi \\langle c \\rangle``.
 """
-function input_probe(MFeqs, averages, ops, eqs_real, vars, parameters)
+function input_probe(MFeqs, averages, ops, eqs_real, vars, parameters, parts)
     H = MFeqs.hamiltonian
     # the probes of the averages, in the order of their variables
     probes = Num[]
@@ -224,7 +294,7 @@ function input_probe(MFeqs, averages, ops, eqs_real, vars, parameters)
         order=MFeqs.order,
         iv=MFeqs.iv,
     )
-    probed_real = first(compute_real_equations(probed))
+    probed_real = first(compute_real_equations(probed, parts))
     unprobed = Dict(p => 0 for p in probes)
     reproduced = map(probed_real, eqs_real) do probed_eq, eq
         return iszero(expand(QuestBase.substitute_all(probed_eq, unprobed) - eq))
