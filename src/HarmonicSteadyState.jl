@@ -68,6 +68,7 @@ include("LimitCycles/LimitCycles.jl")
 using .LimitCycles
 
 # Equation
+export DifferentialEquation # for Meanfield equations
 export HarmonicEquation # for Meanfield equations
 
 # methods
