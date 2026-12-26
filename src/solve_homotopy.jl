@@ -178,9 +178,11 @@ function _prepare_input_params(
 end
 
 """
-Random complex start parameters for the warm-up, on the scale of the targets: a standard
-complex normal draw per non-zero parameter times the largest magnitude it takes in
-`parameter_values`. Parameters that are identically zero across the sweep stay zero so
+Random complex start parameters for the warm-up, sampled in a full-dimensional complex
+neighborhood around the sweep midpoint: each non-zero parameter is perturbed by a random
+complex offset of relative magnitude `0.125` to `0.25`. This avoids every real discriminant
+hypersurface with probability 1 while keeping the start fiber well-conditioned and close to
+the target sweep. Parameters that are identically zero across the sweep stay zero so
 homotopies remain on the exact subspace and avoid unnecessary paths to infinity.
 """
 function random_start_parameters(
@@ -190,9 +192,15 @@ function random_start_parameters(
     example = first(parameter_values)
     T = complex(eltype(example))
     out = Vector{T}(undef, length(example))
+    mid = parameter_values[cld(length(parameter_values), 2)]
     for i in eachindex(example)
         magnitude = maximum(p -> abs(p[i]), parameter_values)
-        out[i] = iszero(magnitude) ? zero(T) : randn(rng, T) * magnitude
+        if iszero(magnitude)
+            out[i] = zero(T)
+        else
+            base = abs(mid[i]) < 0.1 * magnitude ? T(magnitude) : T(mid[i])
+            out[i] = base * (1 + 0.25 * cis(2π * rand(rng)) * (0.5 + 0.5 * rand(rng)))
+        end
     end
     return out
 end
