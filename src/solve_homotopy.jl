@@ -211,6 +211,7 @@ function _get_raw_solution(
     problem::HomotopyContinuationProblem, method::WarmUp, parameter_values; show_progress
 )
     warm_up_method = method.warm_up_method
+    sys = _hc_system(problem, method)
 
     start_parameters = if isempty(method.start_parameters)
         random_start_parameters(parameter_values)
@@ -219,33 +220,32 @@ function _get_raw_solution(
     end
 
     warmup_solution = HC.solve(
-        problem.system;
-        start_system=method_symbol(warm_up_method),
-        target_parameters=start_parameters,
+        HC.fix_parameters(sys, start_parameters),
+        _hc_algorithm(warm_up_method);
         show_progress,
         alg_default_options(warm_up_method)...,
-        alg_specific_options(warm_up_method)...,
     )
 
-    result_full = HC.solve(
-        problem.system,
-        HC.solutions(warmup_solution);
-        start_parameters=start_parameters,
-        target_parameters=parameter_values,
-        show_progress,
-        alg_default_options(method)...,
+    targets_vec = vec(parameter_values)
+    sweep_alg = HC.ParameterSweep(
+        HC.solutions(warmup_solution),
+        start_parameters => targets_vec;
+        transform_result=(r, _) -> HC.solutions(r),
+        tracker_options=tracker(method),
+        endgame_options=endgame(method),
     )
+    raw_vec = HC.solve(sys, sweep_alg; show_progress, alg_default_options(method)...)
+    raw_solutions = reshape(raw_vec, size(parameter_values)...)
 
-    raw_solutions = HC.solutions.(
-        getindex.(reshape(result_full, size(parameter_values)...), 1)
-    )
-    # cache = HC.NewtonCache(F)
     if method.check_zero
         Threads.@threads for i in eachindex(parameter_values)
             any(is_zero.(raw_solutions[i])) && continue
             p = parameter_values[i]
-            zero_root = HC.newton(problem.system, zeros(length(problem.variables)), p)
-            if is_zero(zero_root.x)
+            zero_root = HC.newton(sys, zeros(ComplexF64, length(problem.variables)), p)
+            if HC.is_success(zero_root) &&
+                is_zero(zero_root.x) &&
+                LinearAlgebra.rank(HC.jacobian(sys, zero_root.x, p)) ==
+                length(problem.variables)
                 push!(raw_solutions[i], zero_root.x)
             end
         end
@@ -261,7 +261,10 @@ function _get_raw_solution(
     parameter_values;
     show_progress,
 )
-    result_full = Array{Vector{Any},1}(undef, length(parameter_values))
+    sys = _hc_system(problem, method)
+    alg = _hc_algorithm(method)
+    run_opts = alg_default_options(method)
+    result_full = Vector{Vector{Vector{ComplexF64}}}(undef, length(parameter_values))
     bar = if show_progress
         Progress(
             length(parameter_values);
@@ -275,25 +278,11 @@ function _get_raw_solution(
     for i in eachindex(parameter_values) # do NOT thread this
         p = parameter_values[i]
         isnothing(bar) || ProgressMeter.next!(bar)
-        result_full[i] = [
-            HC.solve(
-                problem.system;
-                start_system=method_symbol(method),
-                target_parameters=p,
-                show_progress=false,
-                alg_default_options(method)...,
-                alg_specific_options(method)...,
-            ),
-            p,
-        ]
+        res = HC.solve(HC.fix_parameters(sys, p), alg; show_progress=false, run_opts...)
+        result_full[i] = HC.solutions(res)
     end
 
-    raw_solutions = HC.solutions.(
-        getindex.(reshape(result_full, size(parameter_values)...), 1)
-    )
-
-    # reshape back to the original shape
-    return raw_solutions
+    return reshape(result_full, size(parameter_values)...)
 end
 
 "Add `padding_value` to `solutions` in case their number changes in parameter space."

@@ -3,7 +3,7 @@ using Test
 using Aqua
 using CheckConcreteStructs: all_concrete
 using ExplicitImports
-using HarmonicSteadyState.HomotopyContinuation: ModelKit
+using HarmonicSteadyState.HomotopyContinuation: System
 # Load the extension triggers so the extensions below are checked.
 using OrdinaryDiffEqTsit5: OrdinaryDiffEqTsit5
 using SteadyStateDiffEq: SteadyStateDiffEq
@@ -43,7 +43,7 @@ end
     Aqua.test_ambiguities([HarmonicSteadyState])
     Aqua.test_all(
         HarmonicSteadyState;
-        piracies=(treat_as_own=[ModelKit.Variable, ModelKit.System],),
+        piracies=(treat_as_own=[System],),
         ambiguities=false,
         persistent_tasks=false,
         stale_deps=(; ignore=[:SciMLBase]),

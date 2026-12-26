@@ -25,39 +25,39 @@ for more information.
 # Fields
 $(TYPEDFIELDS)
 """
-struct TotalDegree{T<:Complex} <: HomotopyContinuationMethod
-    """Complex multiplying factor of the start system G(x) for the homotopy"""
+struct TotalDegree{T<:Complex,E<:HC.AbstractExecutor} <: HomotopyContinuationMethod
+    """Complex multiplying factor of the start system G(x) for the homotopy."""
     gamma::T
-    """Boolean indicating if threading is enabled."""
-    thread::Bool
+    """Executor for path tracking (e.g. `ThreadedExecutor()`, `SerialExecutor()`)."""
+    executor::E
     """Options for the tracker."""
     tracker_options::HomotopyContinuation.TrackerOptions
     """Options for the endgame."""
     endgame_options::HomotopyContinuation.EndgameOptions
-    """Compilation options."""
-    compile::Union{Bool,Symbol}
+    """Compilation mode (`HomotopyContinuation.CompileMode.T`)."""
+    compile::HC.CompileMode.T
     """Seed for random number generation."""
     seed::UInt32
 
     function TotalDegree(;
         gamma::T=cis(2π * rand(Random.MersenneTwister(0xd8e5d8df))),
-        thread::Bool=Threads.nthreads() > 1,
+        executor::E=HC.ThreadedExecutor(),
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::HC.CompileMode.T=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
-    ) where {T<:Complex}
-        return new{T}(gamma, thread, tracker_options, endgame_options, compile, seed)
+    ) where {T<:Complex,E<:HC.AbstractExecutor}
+        return new{T,E}(gamma, executor, tracker_options, endgame_options, compile, seed)
     end
     function TotalDegree{T}(;
         gamma::Complex=cis(2π * rand(Random.MersenneTwister(0xd8e5d8df), T)),
-        thread::Bool=Threads.nthreads() > 1,
+        executor::E=HC.ThreadedExecutor(),
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::HC.CompileMode.T=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
-    ) where {T<:Complex}
-        return new{T}(gamma, thread, tracker_options, endgame_options, compile, seed)
+    ) where {T<:Complex,E<:HC.AbstractExecutor}
+        return new{T,E}(gamma, executor, tracker_options, endgame_options, compile, seed)
     end
 end
 
@@ -74,45 +74,48 @@ for more information.
 # Fields
 $(TYPEDFIELDS)
 """
-struct Polyhedral{T} <: HomotopyContinuationMethod
+struct Polyhedral{T<:Complex,E<:HC.AbstractExecutor} <: HomotopyContinuationMethod
     """Boolean indicating if only non-zero solutions are considered."""
     only_non_zero::Bool
-    """Boolean indicating if threading is enabled."""
-    thread::Bool
+    """Executor for path tracking (e.g. `ThreadedExecutor()`, `SerialExecutor()`)."""
+    executor::E
     """Options for the tracker."""
     tracker_options::HomotopyContinuation.TrackerOptions
     """Options for the endgame."""
     endgame_options::HomotopyContinuation.EndgameOptions
-    """Compilation options."""
-    compile::Union{Bool,Symbol}
+    """Compilation mode (`HomotopyContinuation.CompileMode.T`)."""
+    compile::HC.CompileMode.T
     """Seed for random number generation."""
     seed::UInt32
 
     function Polyhedral(;
         only_non_zero::Bool=false,
-        thread::Bool=Threads.nthreads() > 1,
+        executor::E=HC.ThreadedExecutor(),
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::HC.CompileMode.T=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
-    )
-        return new{ComplexF64}(
-            only_non_zero, thread, tracker_options, endgame_options, compile, seed
+    ) where {E<:HC.AbstractExecutor}
+        return new{ComplexF64,E}(
+            only_non_zero, executor, tracker_options, endgame_options, compile, seed
         )
     end
     function Polyhedral{T}(;
         only_non_zero::Bool=false,
-        thread::Bool=Threads.nthreads() > 1,
+        executor::E=HC.ThreadedExecutor(),
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::HC.CompileMode.T=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
-    ) where {T<:Complex}
-        return new{T}(
-            only_non_zero, thread, tracker_options, endgame_options, compile, seed
+    ) where {T<:Complex,E<:HC.AbstractExecutor}
+        return new{T,E}(
+            only_non_zero, executor, tracker_options, endgame_options, compile, seed
         )
     end
 end
+
+_precision(::TotalDegree{T}) where {T} = T
+_precision(::Polyhedral{T}) where {T} = T
 
 """
     WarmUp
@@ -131,45 +134,48 @@ for more information.
 # Fields
 $(TYPEDFIELDS)
 """
-struct WarmUp{T} <: HomotopyContinuationMethod
+struct WarmUp{T<:Complex,M<:HomotopyContinuationMethod,E<:HC.AbstractExecutor} <:
+       HomotopyContinuationMethod
     """Method used for the warmup system."""
-    warm_up_method::Union{TotalDegree{T},Polyhedral{T}}
+    warm_up_method::M
     """Start parameters."""
     start_parameters::Vector{T}
-    """Boolean indicating if threading is enabled."""
-    thread::Bool
-    """Check if zero is a root"""
+    """Executor for path tracking (e.g. `ThreadedExecutor()`, `SerialExecutor()`)."""
+    executor::E
+    """Check if zero is a root."""
     check_zero::Bool
     """Options for the tracker."""
     tracker_options::HomotopyContinuation.TrackerOptions
     """Options for the endgame."""
     endgame_options::HomotopyContinuation.EndgameOptions
-    """Compilation options."""
-    compile::Union{Bool,Symbol}
+    """Compilation mode (`HomotopyContinuation.CompileMode.T`)."""
+    compile::HC.CompileMode.T
     """Seed for random number generation."""
     seed::UInt32
 
     function WarmUp(;
-        warm_up_method::Union{TotalDegree,Polyhedral}=TotalDegree(),
-        start_parameters::Vector=Vector{ComplexF64}(),
-        thread::Bool=Threads.nthreads() > 1,
+        warm_up_method::M=TotalDegree(),
+        start_parameters::Vector=Vector{_precision(warm_up_method)}(),
+        executor::E=HC.ThreadedExecutor(),
         check_zero::Bool=true,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::HC.CompileMode.T=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
-    )
+    ) where {M<:Union{TotalDegree,Polyhedral},E<:HC.AbstractExecutor}
         T1 = eltype(start_parameters)
-        T2 = typeof(warm_up_method).parameters[1]
-        if T1 != T2
+        T2 = _precision(warm_up_method)
+        params = if T1 != T2
             @warn "The start parameters and the method parameters do not match.
             The start parameters are converted to the method parameters."
-            start_parameters = Vector{T2}(start_parameters)
+            Vector{T2}(start_parameters)
+        else
+            start_parameters
         end
-        return new{T2}(
+        return new{T2,M,E}(
             warm_up_method,
-            start_parameters,
-            thread,
+            params,
+            executor,
             check_zero,
             tracker_options,
             endgame_options,
@@ -178,19 +184,19 @@ struct WarmUp{T} <: HomotopyContinuationMethod
         )
     end
     function WarmUp{T}(;
-        warm_up_method::Union{TotalDegree,Polyhedral}=Polyhedral{T}(),
+        warm_up_method::M=Polyhedral{T}(),
         start_parameters::Vector=Vector{T}(),
-        thread::Bool=Threads.nthreads() > 1,
+        executor::E=HC.ThreadedExecutor(),
         check_zero::Bool=true,
         tracker_options::HomotopyContinuation.TrackerOptions=HomotopyContinuation.TrackerOptions(),
         endgame_options::HomotopyContinuation.EndgameOptions=HomotopyContinuation.EndgameOptions(),
-        compile::Union{Bool,Symbol}=HomotopyContinuation.COMPILE_DEFAULT[],
+        compile::HC.CompileMode.T=HC.CompileMode.INTERPRETED,
         seed::UInt32=0xd8e5d8df,
-    ) where {T<:Complex}
-        return new{T}(
+    ) where {T<:Complex,M<:Union{TotalDegree,Polyhedral},E<:HC.AbstractExecutor}
+        return new{T,M,E}(
             warm_up_method,
             start_parameters,
-            thread,
+            executor,
             check_zero,
             tracker_options,
             endgame_options,
@@ -201,12 +207,11 @@ struct WarmUp{T} <: HomotopyContinuationMethod
 end
 
 """
-    thread(method::SteadyStateMethod) -> Bool
+    executor(method::SteadyStateMethod) -> HomotopyContinuation.AbstractExecutor
 
-Returns whether threading is enabled for the given method. The number of available threads
-is controlled by the environment variable `JULIA_NUM_THREADS`.
+Returns the executor used for path tracking.
 """
-thread(method::HomotopyContinuationMethod) = method.thread
+executor(method::HomotopyContinuationMethod) = method.executor
 
 """
     tracker(method::SteadyStateMethod) -> HomotopyContinuation.TrackerOptions
@@ -225,12 +230,10 @@ for the available options.
 endgame(method::HomotopyContinuationMethod) = method.endgame_options
 
 """
-    compile(method::SteadyStateMethod) -> Union{Bool,Symbol}
+    compile(method::SteadyStateMethod) -> HomotopyContinuation.CompileMode.T
 
-Returns the compile options for the given method. If `true` then a system is compiled to a
-straight line program for evaluation. This induces a compilation overhead. If `false` then
-the generated program is only interpreted. This is slower than the compiled version,
-but does not introduce compilation overhead.
+Returns the compilation mode for the given method (`CompileMode.INTERPRETED`,
+`CompileMode.COMPILED`, or `CompileMode.COMPILED_ALL`).
 """
 compile(method::HomotopyContinuationMethod) = method.compile
 
@@ -241,48 +244,39 @@ Returns the seed for random number generation for the given method.
 """
 seed(method::HomotopyContinuationMethod) = method.seed
 
-"""
-    alg_default_options(method::SteadyStateMethod) -> NamedTuple
+function _hc_algorithm(method::TotalDegree)
+    return HC.TotalDegree(;
+        tracker_options=tracker(method), endgame_options=endgame(method)
+    )
+end
 
-Returns a named tuple of default algorithm options for the given method.
-"""
-function alg_default_options(method::HomotopyContinuationMethod)
-    return (
-        threading=thread(method),
+function _hc_algorithm(method::Polyhedral)
+    return HC.Polyhedral(;
+        only_torus=method.only_non_zero,
         tracker_options=tracker(method),
         endgame_options=endgame(method),
-        compile=compile(method),
-        seed=seed(method),
+    )
+end
+
+function _hc_system(problem, method::HomotopyContinuationMethod)
+    mode = compile(method)
+    mode == HC.CompileMode.INTERPRETED && return problem.system
+    return HC.System(
+        collect(HC.expressions(problem.system));
+        variables=collect(HC.variables(problem.system)),
+        parameters=collect(HC.parameters(problem.system)),
+        compile=mode,
     )
 end
 
 """
-    alg_specific_options(method::TotalDegree) -> NamedTuple
+    alg_default_options(method::SteadyStateMethod) -> NamedTuple
 
-Returns a named tuple of specific algorithm options for the Total Degree method.
+Returns a named tuple of default run options for the given method.
 """
-alg_specific_options(method::TotalDegree) = (gamma=method.gamma,)
-
-"""
-    alg_specific_options(method::Polyhedral) -> NamedTuple
-
-Returns a named tuple of specific algorithm options for the Polyhedral method.
-"""
-alg_specific_options(method::Polyhedral) = (only_non_zero=method.only_non_zero,)
-
-"""
-    method_symbol(m::Polyhedral) -> Symbol
-
-Returns the symbol for the Polyhedral method identified by HomotopyContinuation/jl.
-"""
-method_symbol(m::Polyhedral) = :polyhedral
-
-"""
-    method_symbol(m::TotalDegree) -> Symbol
-
-Returns the symbol for the Total Degree method identified by HomotopyContinuation.jl.
-"""
-method_symbol(m::TotalDegree) = :total_degree
+function alg_default_options(method::HomotopyContinuationMethod)
+    return (executor=executor(method), seed=seed(method))
+end
 
 """
     Base.show(io::IO, m::WarmUp)
@@ -291,7 +285,7 @@ Displays information about the Warm Up method.
 """
 function Base.show(io::IO, m::WarmUp)
     println(io, "$(typeof(m)) method:")
-    println(io, "Threading:         ", thread(m))
+    println(io, "Executor:          ", executor(m))
     println(io, "Compile:           ", compile(m))
     return println(io, "Seed:              ", seed(m))
 end
@@ -303,10 +297,10 @@ Displays information about the Total Degree method.
 """
 function Base.show(io::IO, m::TotalDegree)
     println(io, "$(typeof(m)) method:")
-    println(io, "Gamma:     ", m.gamma)
-    println(io, "Threading: ", thread(m))
-    println(io, "Compile:   ", compile(m))
-    return println(io, "Seed:      ", seed(m))
+    println(io, "Gamma:    ", m.gamma)
+    println(io, "Executor: ", executor(m))
+    println(io, "Compile:  ", compile(m))
+    return println(io, "Seed:     ", seed(m))
 end
 
 """
@@ -317,7 +311,7 @@ Displays information about the Polyhedral method.
 function Base.show(io::IO, m::Polyhedral)
     println(io, "$(typeof(m)) method:")
     println(io, "Zero solutions: ", !m.only_non_zero)
-    println(io, "Threading:      ", thread(m))
+    println(io, "Executor:       ", executor(m))
     println(io, "Compile:        ", compile(m))
     return println(io, "Seed:           ", seed(m))
 end
