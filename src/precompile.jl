@@ -49,13 +49,9 @@
                 res::_Res1,
                 slp_scalar::_SLPScalar,
                 sym_map_slp::Dict{Symbol,SLP.Expression},
-                sym::Num,
                 ex::Expr,
                 s::Symbol,
             ) -> begin
-                HC_wrapper._number_to_hc_expr(1)
-                HC_wrapper._number_to_hc_expr(1.0)
-                HC_wrapper._number_to_hc_expr(1 // 2)
                 _number_to_slp(1)
                 _number_to_slp(1.0)
                 _number_to_slp(1 // 2)
@@ -113,24 +109,10 @@
                 transform_solutions(res, "sqrt(u1^2 + v1^2)")
                 transform_solutions(res, slp_scalar)
                 transform_solutions(res, slp_scalar; branches=1:1, realify=false)
-                transform_solutions(res, slp_scalar; branches=1:1, realify=true)
                 show(IOBuffer(), r0)
                 return r0
             end
 
-        precompile(
-            Result,
-            (
-                Vector{Vector{Vector{ComplexF64}}},
-                OrderedDict{Num,Vector{Float64}},
-                OrderedDict{Num,Float64},
-                _Prob1,
-                Dict{String,Vector{BitVector}},
-                Vector{Int64},
-                _SLPImplicitJacobian,
-                UInt32,
-            ),
-        )
         ok = precompile(
             steady_state_pipeline,
             (
@@ -146,7 +128,6 @@
                 _Res1,
                 _SLPScalar,
                 Dict{Symbol,SLP.Expression},
-                Num,
                 Expr,
                 Symbol,
             ),

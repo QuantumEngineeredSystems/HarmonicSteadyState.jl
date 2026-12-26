@@ -18,7 +18,6 @@ struct _ODEVerifier
     linear_time_dep::Bool
     max_degree::Int
     n_swept::Int
-    n_free::Int
     M_is_const::Bool
     M_const::Matrix{Float64}
     M_seq::SLP.InstructionSequence
@@ -164,40 +163,12 @@ function _try_eval_const(expr, rules_vals::Dict{Symbol,Float64})::Union{Nothing,
     return nothing
 end
 
-function _expr_contains_var(@nospecialize(val), @nospecialize(target))::Bool
-    isequal(val, target) && return true
-    SymbolicUtils.iscall(val) || return false
-    for a in SymbolicUtils.arguments(val)
-        _expr_contains_var(a, target) && return true
-    end
-    return false
-end
-
-function _expr_contains_any(@nospecialize(val), key_map::Dict{Any,Int})::Bool
-    haskey(key_map, val) && return true
-    SymbolicUtils.iscall(val) || return false
-    for a in SymbolicUtils.arguments(val)
-        _expr_contains_any(a, key_map) && return true
-    end
-    return false
-end
-
 function _is_symbolic_one(x)::Bool
     u = unwrap(x)
     u isa Number && return isone(u)
     if SymbolicUtils.isconst(u)
         c = SymbolicUtils.unwrap_const(u)
         return c isa Number && isone(c)
-    end
-    return false
-end
-
-function _is_symbolic_zero(x)::Bool
-    u = unwrap(x)
-    u isa Number && return iszero(u)
-    if SymbolicUtils.isconst(u)
-        c = SymbolicUtils.unwrap_const(u)
-        return c isa Number && iszero(c)
     end
     return false
 end
@@ -366,7 +337,7 @@ function _build_ode_verifier(res::Result)
 
         for term in QuestBase.expanded_terms(unwrap(eq_diff))
             has_denom = !_is_symbolic_one(term.denominator)
-            if has_denom && _expr_contains_any(term.denominator, state_idx)
+            if has_denom && QuestBase.contains_variable(term.denominator, state_idx)
                 throw(
                     ArgumentError(
                         "certify_solutions! requires polynomial nonlinearities in the state variables.",
@@ -450,16 +421,16 @@ function _build_ode_verifier(res::Result)
                 else
                     M_const_direct_ok = false
                     ucoeff = unwrap(coeff)
-                    if _expr_contains_any(ucoeff, state_idx)
+                    if QuestBase.contains_variable(ucoeff, state_idx)
                         m_sub = substitute_all(coeff, rules)
-                        _expr_contains_any(unwrap(m_sub), state_idx) && throw(
+                        QuestBase.contains_variable(unwrap(m_sub), state_idx) && throw(
                             ArgumentError(
                                 "certify_solutions! requires a state-independent mass matrix.",
                             ),
                         )
                     end
                     for sw in swept_set
-                        if _expr_contains_var(ucoeff, sw)
+                        if QuestBase.occurs_within(sw, ucoeff)
                             M_is_const = false
                             break
                         end
@@ -468,7 +439,7 @@ function _build_ode_verifier(res::Result)
                 end
             elseif deg >= 2
                 cval = _try_eval_const(coeff, rules_vals)
-                if isnothing(cval) && _expr_contains_any(unwrap(coeff), state_idx)
+                if isnothing(cval) && QuestBase.contains_variable(unwrap(coeff), state_idx)
                     throw(
                         ArgumentError(
                             "certify_solutions! requires polynomial nonlinearities in the state variables.",
@@ -489,7 +460,7 @@ function _build_ode_verifier(res::Result)
                 cval = _try_eval_const(coeff, rules_vals)
                 if isnothing(cval)
                     ucoeff = unwrap(coeff)
-                    if _expr_contains_any(ucoeff, state_idx)
+                    if QuestBase.contains_variable(ucoeff, state_idx)
                         throw(
                             ArgumentError(
                                 "certify_solutions! requires polynomial nonlinearities in the state variables.",
@@ -498,7 +469,7 @@ function _build_ode_verifier(res::Result)
                     end
                     if deg == 1 &&
                         !linear_time_dep &&
-                        _expr_contains_var(ucoeff, t_unwrapped)
+                        QuestBase.occurs_within(t_unwrapped, ucoeff)
                         linear_time_dep = true
                     end
                 end
@@ -518,7 +489,9 @@ function _build_ode_verifier(res::Result)
             else
                 monomial_all_const = false
                 push!(monomial_deg, group_degs[gi])
-                push!(monomial_time_dep, _expr_contains_var(unwrap(coeff), t_unwrapped))
+                push!(
+                    monomial_time_dep, QuestBase.occurs_within(t_unwrapped, unwrap(coeff))
+                )
                 push!(monomial_coeffs, coeff)
                 group_vels[gi] && (has_vel_nl = true)
             end
@@ -536,8 +509,10 @@ function _build_ode_verifier(res::Result)
         if M_is_const
             m_interp = SLP.Interpreter(Vector{Float64}, seq)
             SLP.execute!(vec(M_const), m_interp, zeros(Float64, length(swept_syms)))
+            _EMPTY_SLP_SEQ
+        else
+            seq
         end
-        seq
     end
 
     # Single SLP SystemSpec builds BOTH eval_sequence (for chord Newton residual) and jacobian_sequence
@@ -662,7 +637,6 @@ function _build_ode_verifier(res::Result)
         linear_time_dep,
         max_deg,
         length(swept_syms),
-        length(free_syms),
         M_is_const,
         M_const,
         M_seq,
@@ -866,10 +840,6 @@ function _ensure_cert_buffers!(
 end
 
 # Hermitian-symmetric mode access: stored for k >= 0; mode -k is conj(mode k).
-@inline function _hmode(A::Matrix{ComplexF64}, k::Int, i::Int)
-    return k >= 0 ? @inbounds(A[k + 1, i]) : conj(@inbounds(A[-k + 1, i]))
-end
-
 @inline function _hmode3(A::Array{ComplexF64,3}, k::Int, i::Int, j::Int)
     return k >= 0 ? @inbounds(A[k + 1, i, j]) : conj(@inbounds(A[-k + 1, i, j]))
 end
@@ -1039,7 +1009,6 @@ function _tail_inverse_bound_and_cache!(
     end
 
     # General n >= 3 path
-    L(k) = (-(k * ω)^2) .* M .+ (im * k * ω) .* C .+ K
     if all(iszero, M)
         minimum(svdvals(C)) < 1e-13 && return Inf
         Cinv = inv(C)
@@ -1065,6 +1034,7 @@ function _tail_inverse_bound_and_cache!(
     ipiv_n = ws.ipiv_n
     L_inv_mats = ws.tail_L_inv_mats
     K_loop_hi = max(K_asym, Kmax)
+    L_tmp = K_asym > Kmax ? Matrix{ComplexF64}(undef, n, n) : nothing
     for k in (M_cert + 1):K_loop_hi
         kw = k * ω
         kw2 = -(kw * kw)
@@ -1089,10 +1059,14 @@ function _tail_inverse_bound_and_cache!(
                 val > bound && (bound = val)
             end
         else
-            L_tmp = Matrix{ComplexF64}(LinearAlgebra.I, n, n)
-            LAPACK.getrs!('N', Lk_buf, ipiv_n, L_tmp)
+            tmp_mat = L_tmp::Matrix{ComplexF64}
+            fill!(tmp_mat, 0.0im)
+            @inbounds for i in 1:n
+                tmp_mat[i, i] = 1.0 + 0.0im
+            end
+            LAPACK.getrs!('N', Lk_buf, ipiv_n, tmp_mat)
             w = weight_vel ? max(1.0, kw) : 1.0
-            val = w * _mat_l1_norm(L_tmp)
+            val = w * _mat_l1_norm(tmp_mat)
             val > bound && (bound = val)
         end
     end
@@ -1214,12 +1188,8 @@ function _prepare_point_context(
     T = 2π / ω
 
     dft_key = (Kmax, N_fft)
-    E_dft_re, E_dft_im = if haskey(ws.dft_cache, dft_key)
-        ws.dft_cache[dft_key]
-    else
-        E_pair = _dft_matrices(Kmax, N_fft)
-        ws.dft_cache[dft_key] = E_pair
-        E_pair
+    E_dft_re, E_dft_im = get!(ws.dft_cache, dft_key) do
+        return _dft_matrices(Kmax, N_fft)
     end
 
     _ensure_cert_buffers!(ws, n, M_cert, Kmax, N_fft)
@@ -1409,6 +1379,42 @@ function _prepare_synth_coeffs!(
     return max_k
 end
 
+@inline function _synthesize_state!(
+    x_dx::Vector{Float64},
+    ddx_t::Vector{Float64},
+    a_cur::Matrix{ComplexF64},
+    cx_re::Matrix{Float64},
+    cx_im::Matrix{Float64},
+    E_dft_re::Matrix{Float64},
+    E_dft_im::Matrix{Float64},
+    kw_buf::Vector{Float64},
+    kw2_buf::Vector{Float64},
+    n::Int,
+    max_k::Int,
+    mp1::Int,
+)
+    @inbounds for j in 1:n
+        xv = real(a_cur[1, j])
+        dxv = 0.0
+        ddxv = 0.0
+        @simd for k in 1:max_k
+            er = E_dft_re[k + 1, mp1]
+            ei = E_dft_im[k + 1, mp1]
+            cr = cx_re[k, j]
+            ci = cx_im[k, j]
+            re2 = muladd(cr, er, ci * ei)
+            im2 = muladd(ci, er, -cr * ei)
+            xv += re2
+            dxv = muladd(-kw_buf[k], im2, dxv)
+            ddxv = muladd(kw2_buf[k], re2, ddxv)
+        end
+        x_dx[j] = xv
+        x_dx[n + j] = dxv
+        ddx_t[j] = ddxv
+    end
+    return nothing
+end
+
 # Residual-only assembly: evaluates N_eval_interp (no Jacobian), computes DFT only for
 # rows 0:M_cert and n columns, and writes ws.F_R_vec.
 function _assemble_fourier_residual!(
@@ -1445,25 +1451,20 @@ function _assemble_fourier_residual!(
     @inbounds for m in 0:(N_fft - 1)
         tp_buf[1] = m * dt
         mp1 = m + 1
-        for j in 1:n
-            xv = real(a_cur[1, j])
-            dxv = 0.0
-            ddxv = 0.0
-            @simd for k in 1:max_k
-                er = E_dft_re[k + 1, mp1]
-                ei = E_dft_im[k + 1, mp1]
-                cr = cx_re[k, j]
-                ci = cx_im[k, j]
-                re2 = muladd(cr, er, ci * ei)
-                im2 = muladd(ci, er, -cr * ei)
-                xv += re2
-                dxv = muladd(-kw_buf[k], im2, dxv)
-                ddxv = muladd(kw2_buf[k], re2, ddxv)
-            end
-            x_dx[j] = xv
-            x_dx[n + j] = dxv
-            ddx_t[j] = ddxv
-        end
+        _synthesize_state!(
+            x_dx,
+            ddx_t,
+            a_cur,
+            cx_re,
+            cx_im,
+            E_dft_re,
+            E_dft_im,
+            kw_buf,
+            kw2_buf,
+            n,
+            max_k,
+            mp1,
+        )
 
         SLP.execute!(N_val, ws.N_eval_interp, x_dx, tp_buf)
         for i in 1:n
@@ -1557,25 +1558,20 @@ function _assemble_fourier_system!(
     @inbounds for m in 0:(N_fft - 1)
         tp_buf[1] = m * dt
         mp1 = m + 1
-        for j in 1:n
-            xv = real(a_cur[1, j])
-            dxv = 0.0
-            ddxv = 0.0
-            @simd for k in 1:max_k
-                er = E_dft_re[k + 1, mp1]
-                ei = E_dft_im[k + 1, mp1]
-                cr = cx_re[k, j]
-                ci = cx_im[k, j]
-                re2 = muladd(cr, er, ci * ei)
-                im2 = muladd(ci, er, -cr * ei)
-                xv += re2
-                dxv = muladd(-kw_buf[k], im2, dxv)
-                ddxv = muladd(kw2_buf[k], re2, ddxv)
-            end
-            x_dx[j] = xv
-            x_dx[n + j] = dxv
-            ddx_t[j] = ddxv
-        end
+        _synthesize_state!(
+            x_dx,
+            ddx_t,
+            a_cur,
+            cx_re,
+            cx_im,
+            E_dft_re,
+            E_dft_im,
+            kw_buf,
+            kw2_buf,
+            n,
+            max_k,
+            mp1,
+        )
 
         SLP.execute!(N_val, J_all, ws.N_interp, x_dx, tp_buf)
         for i in 1:n
@@ -2390,6 +2386,40 @@ function _try_build_ode_verifier(res::Result)
     end
 end
 
+function _record_certified_orbit!(
+    certified_orbits::Vector{Tuple{Int,Matrix{ComplexF64},Float64}},
+    ver_idx::BitVector,
+    rad_idx::Union{Nothing,Vector{Float64}},
+    b::Int,
+    a_cur::Matrix{ComplexF64},
+    r::Float64,
+    ref_dist::Float64,
+)
+    dup = 0
+    for ci in eachindex(certified_orbits)
+        if _orbit_distance(certified_orbits[ci][2], a_cur) < 1e-4
+            dup = ci
+            break
+        end
+    end
+    if dup == 0
+        push!(certified_orbits, (b, copy(a_cur), ref_dist))
+        ver_idx[b] = true
+        rad_idx === nothing || (rad_idx[b] = r)
+    elseif ref_dist < certified_orbits[dup][3]
+        old_b = certified_orbits[dup][1]
+        ver_idx[old_b] = false
+        rad_idx === nothing || (rad_idx[old_b] = Inf)
+        certified_orbits[dup] = (b, copy(a_cur), ref_dist)
+        ver_idx[b] = true
+        rad_idx === nothing || (rad_idx[b] = r)
+    else
+        ver_idx[b] = false
+        rad_idx === nothing || (rad_idx[b] = Inf)
+    end
+    return nothing
+end
+
 function _filter_hb_physical_chunk!(
     verifier::_ODEVerifier,
     solutions::Array{Vector{Vector{S}},D},
@@ -2433,26 +2463,13 @@ function _filter_hb_physical_chunk!(
             @inbounds for j in 1:n_vars
                 free_vals[j] = Float64(real(sol_b[j]))
             end
-            ok, _, ref_dist = _certify_branch!(
+            ok, r, ref_dist = _certify_branch!(
                 verifier, ws, ctx, free_vals, swept_vals; refine=true
             )
             if ok
-                dup = 0
-                for ci in eachindex(certified_orbits)
-                    if _orbit_distance(certified_orbits[ci][2], ws.a_cur) < 1e-4
-                        dup = ci
-                        break
-                    end
-                end
-                if dup == 0
-                    push!(certified_orbits, (b, copy(ws.a_cur), ref_dist))
-                    point_verified[b] = true
-                elseif ref_dist < certified_orbits[dup][3]
-                    old_b = certified_orbits[dup][1]
-                    point_verified[old_b] = false
-                    certified_orbits[dup] = (b, copy(ws.a_cur), ref_dist)
-                    point_verified[b] = true
-                end
+                _record_certified_orbit!(
+                    certified_orbits, point_verified, nothing, b, ws.a_cur, r, ref_dist
+                )
             end
         end
         phys_idx .&= point_verified
@@ -2469,30 +2486,12 @@ function _filter_hb_physical!(res::Result)
     n_pars = length(pars)
     phys_class = res.classes["physical"]
     n_branches = branch_count(res)
-    n_pts = length(res.solutions)
-    nt = min(Threads.nthreads(), n_pts)
+    sols = res.solutions
 
-    if nt <= 1
-        _filter_hb_physical_chunk!(
-            verifier, res.solutions, phys_class, pars, n_vars, n_pars, n_branches, 1, n_pts
+    _run_chunks!(length(sols)) do lo, hi
+        return _filter_hb_physical_chunk!(
+            verifier, sols, phys_class, pars, n_vars, n_pars, n_branches, lo, hi
         )
-    else
-        chunk = cld(n_pts, nt)
-        Threads.@threads for tid in 1:nt
-            lo = (tid - 1) * chunk + 1
-            hi = min(tid * chunk, n_pts)
-            lo <= hi && _filter_hb_physical_chunk!(
-                verifier,
-                res.solutions,
-                phys_class,
-                pars,
-                n_vars,
-                n_pars,
-                n_branches,
-                lo,
-                hi,
-            )
-        end
     end
     return nothing
 end
@@ -2520,6 +2519,23 @@ function _certify_solutions_chunk!(
 
     for lin in lo:hi
         idx = cart[lin]
+        sols_idx = solutions[lin]
+        ver_idx = verified[lin]
+        rad_idx = radii[lin]
+
+        has_physical = false
+        for b in 1:n_branches
+            if _is_physical(sols_idx[b]; im_tol)
+                has_physical = true
+                break
+            end
+        end
+        if !has_physical
+            fill!(ver_idx, false)
+            fill!(rad_idx, NaN)
+            continue
+        end
+
         @inbounds for i in 1:n_pars
             swept_vals[i] = Float64(real(pars[i][idx[i]]))
             free_vals[n_vars + i] = swept_vals[i]
@@ -2527,9 +2543,6 @@ function _certify_solutions_chunk!(
 
         ctx = _prepare_point_context(verifier, ws, swept_vals, max_harmonic, refine)
         empty!(certified_orbits)
-        sols_idx = solutions[lin]
-        ver_idx = verified[lin]
-        rad_idx = radii[lin]
 
         for b in 1:n_branches
             sol = sols_idx[b]
@@ -2545,28 +2558,9 @@ function _certify_solutions_chunk!(
                 verifier, ws, ctx, free_vals, swept_vals; refine
             )
             if ok
-                dup = 0
-                for ci in eachindex(certified_orbits)
-                    if _orbit_distance(certified_orbits[ci][2], ws.a_cur) < 1e-4
-                        dup = ci
-                        break
-                    end
-                end
-                if dup == 0
-                    push!(certified_orbits, (b, copy(ws.a_cur), ref_dist))
-                    ver_idx[b] = true
-                    rad_idx[b] = r
-                elseif ref_dist < certified_orbits[dup][3]
-                    old_b = certified_orbits[dup][1]
-                    ver_idx[old_b] = false
-                    rad_idx[old_b] = Inf
-                    certified_orbits[dup] = (b, copy(ws.a_cur), ref_dist)
-                    ver_idx[b] = true
-                    rad_idx[b] = r
-                else
-                    ver_idx[b] = false
-                    rad_idx[b] = Inf
-                end
+                _record_certified_orbit!(
+                    certified_orbits, ver_idx, rad_idx, b, ws.a_cur, r, ref_dist
+                )
             else
                 ver_idx[b] = false
                 rad_idx[b] = Inf
@@ -2609,12 +2603,12 @@ function certify_solutions!(
 
     verified = _similar(BitVector, res)
     radii = [fill(NaN, n_branches) for _ in CartesianIndices(res.solutions)]
-    nt = min(Threads.nthreads(), n_pts)
+    sols = res.solutions
 
-    if nt <= 1
-        _certify_solutions_chunk!(
+    _run_chunks!(length(sols)) do lo, hi
+        return _certify_solutions_chunk!(
             verifier,
-            res.solutions,
+            sols,
             verified,
             radii,
             pars,
@@ -2624,30 +2618,9 @@ function certify_solutions!(
             max_harmonic,
             refine,
             im_tol,
-            1,
-            n_pts,
+            lo,
+            hi,
         )
-    else
-        chunk = cld(n_pts, nt)
-        Threads.@threads for tid in 1:nt
-            lo = (tid - 1) * chunk + 1
-            hi = min(tid * chunk, n_pts)
-            lo <= hi && _certify_solutions_chunk!(
-                verifier,
-                res.solutions,
-                verified,
-                radii,
-                pars,
-                n_vars,
-                n_pars,
-                n_branches,
-                max_harmonic,
-                refine,
-                im_tol,
-                lo,
-                hi,
-            )
-        end
     end
 
     res.classes["verified"] = verified

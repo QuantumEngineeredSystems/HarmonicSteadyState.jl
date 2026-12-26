@@ -98,6 +98,105 @@ function _transform_slp_chunk!(
     return nothing
 end
 
+function _transform_slp_cmp_chunk!(
+    ::Type{ET},
+    transformed::Array{BitVector,D},
+    solutions::Array{Vector{Vector{S}},D},
+    func::_SLPComparison,
+    pars::Vector{Vector{P}},
+    n_vars::Int,
+    n_pars::Int,
+    branches,
+    realify::Bool,
+    phys_mask::Union{Nothing,Array{BitVector,D}},
+    lo::Int,
+    hi::Int,
+) where {ET,D,S,P}
+    cart = CartesianIndices(solutions)
+    interp = SLP.Interpreter(Vector{ET}, func.seq)
+    out_buf = Vector{ET}(undef, 2)
+    eval_buf = Vector{ET}(undef, func.nvars)
+    op = func.op
+    for lin in lo:hi
+        idx = cart[lin]
+        if func.nvars > 0
+            @inbounds for i in 1:n_pars
+                pv = pars[i][idx[i]]
+                eval_buf[n_vars + i] = realify ? ET(real(pv)) : ET(pv)
+            end
+        end
+        sols_idx = solutions[lin]
+        tr_idx = transformed[lin]
+        pm_idx = phys_mask === nothing ? nothing : phys_mask[lin]
+        for (k, branch) in enumerate(branches)
+            if pm_idx !== nothing && !@inbounds(pm_idx[branch])
+                tr_idx[k] = false
+                continue
+            end
+            sol_b = sols_idx[branch]
+            if func.nvars > 0
+                if realify
+                    @inbounds for j in 1:n_vars
+                        eval_buf[j] = ET(real(sol_b[j]))
+                    end
+                else
+                    @inbounds for j in 1:n_vars
+                        eval_buf[j] = ET(sol_b[j])
+                    end
+                end
+            end
+            SLP.execute!(out_buf, interp, eval_buf)
+            tr_idx[k] = _apply_slp_cmp(op, out_buf[1], out_buf[2])
+        end
+    end
+    return nothing
+end
+
+function _classify_slp_comparison_physical(
+    res::Result{D,S}, func::_SLPComparison, phys::Array{BitVector,D}
+) where {D,S}
+    pars = collect(values(res.swept_parameters))
+    n_vars = length(get_variables(res))
+    n_pars = length(pars)
+    branches = 1:branch_count(res)
+    transformed = _similar(BitVector, res; branches)
+    sols = res.solutions
+    _run_chunks!(length(sols)) do lo, hi
+        if func.is_complex
+            _transform_slp_cmp_chunk!(
+                ComplexF64,
+                transformed,
+                sols,
+                func,
+                pars,
+                n_vars,
+                n_pars,
+                branches,
+                true,
+                phys,
+                lo,
+                hi,
+            )
+        else
+            _transform_slp_cmp_chunk!(
+                Float64,
+                transformed,
+                sols,
+                func,
+                pars,
+                n_vars,
+                n_pars,
+                branches,
+                true,
+                phys,
+                lo,
+                hi,
+            )
+        end
+    end
+    return transformed
+end
+
 function _transform_solutions_chunk!(
     transformed::Array{VT,D},
     solutions::Array{Vector{Vector{S}},D},
@@ -136,6 +235,38 @@ function _transform_solutions_chunk!(
                 n_pars,
                 branches,
                 realify,
+                lo,
+                hi,
+            )
+        end
+    elseif func isa _SLPComparison && VT === BitVector
+        if func.is_complex || (!realify && S <: Complex)
+            return _transform_slp_cmp_chunk!(
+                ComplexF64,
+                transformed,
+                solutions,
+                func,
+                pars,
+                n_vars,
+                n_pars,
+                branches,
+                realify,
+                nothing,
+                lo,
+                hi,
+            )
+        else
+            return _transform_slp_cmp_chunk!(
+                Float64,
+                transformed,
+                solutions,
+                func,
+                pars,
+                n_vars,
+                n_pars,
+                branches,
+                realify,
+                nothing,
                 lo,
                 hi,
             )
@@ -179,30 +310,10 @@ function _transform_solutions_kernel!(
     branches,
     realify::Bool,
 ) where {VT,D,S,F,P}
-    n_pts = length(solutions)
-    nt = min(Threads.nthreads(), n_pts)
-    if nt <= 1
-        _transform_solutions_chunk!(
-            transformed, solutions, func, pars, n_vars, n_pars, branches, realify, 1, n_pts
+    _run_chunks!(length(solutions)) do lo, hi
+        return _transform_solutions_chunk!(
+            transformed, solutions, func, pars, n_vars, n_pars, branches, realify, lo, hi
         )
-    else
-        chunk = cld(n_pts, nt)
-        Threads.@threads for tid in 1:nt
-            lo = (tid - 1) * chunk + 1
-            hi = min(tid * chunk, n_pts)
-            lo <= hi && _transform_solutions_chunk!(
-                transformed,
-                solutions,
-                func,
-                pars,
-                n_vars,
-                n_pars,
-                branches,
-                realify,
-                lo,
-                hi,
-            )
-        end
     end
     return transformed
 end
@@ -398,22 +509,26 @@ end
         declare_variable(string(s))
     end
     parsed = _parse_expression(expr)
+    subbed = _has_nonconst_rule(rules) ? substitute_all(parsed, rules) : parsed
     sym_map, slp_vars, _ = _build_slp_sym_map(free_symbols, Num[], rules)
-    slp_expr = _try_symbolic_to_slp(parsed, sym_map)
+    slp_expr = _try_symbolic_to_slp(subbed, sym_map)
     if !isnothing(slp_expr)
         seq = SLP.build_instruction_sequence_from_expressions(
             SLP.Expression[slp_expr], slp_vars, SLP.Expression[], false
         )
-        is_cplx = _rules_has_complex(rules) || _expr_has_complex(parsed)
+        is_cplx = _rules_has_complex(rules) || _expr_has_complex(subbed)
         return _SLPScalar(seq, length(free_symbols), is_cplx)
     end
-    subbed = substitute_all(parsed, rules)
-    fn = Symbolics.build_function(subbed, free_symbols; expression=Val(false))
+    subbed_all = subbed === parsed ? substitute_all(parsed, rules) : subbed
+    fn = Symbolics.build_function(subbed_all, free_symbols; expression=Val(false))
     return fn isa Tuple ? fn[1] : fn
 end
 
 """ Parse `expr` into an evaluator taking free_symbols, substituting with `rules`. """
 function _build_substituted(expr::String, rules, free_symbols)
+    if _has_nonconst_rule(rules)
+        return _build_substituted_symbolics_fallback(expr, rules, free_symbols)
+    end
     ex = Meta.parse(expr)
     sym_map, slp_vars, _ = _build_slp_sym_map(free_symbols, Num[], rules)
     if ex isa Expr && ex.head === :call && length(ex.args) == 3

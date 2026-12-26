@@ -17,8 +17,27 @@ function _number_to_slp(x::Number)::SLP.Expression
     return SLP.Expression(x)
 end
 
-function _build_slp_sym_map(vars::AbstractVector{Num}, params::AbstractVector{Num}, rules)
+function _is_symbolic_zero(x)::Bool
+    u = unwrap(x)
+    u isa Number && return iszero(u)
+    if SymbolicUtils.isconst(u)
+        c = SymbolicUtils.unwrap_const(u)
+        return c isa Number && iszero(c)
+    end
+    return false
+end
+
+function _has_nonconst_rule(rules)::Bool
+    for (_, v) in pairs(rules)
+        uv = unwrap(v)
+        (uv isa Number || SymbolicUtils.isconst(uv)) || return true
+    end
+    return false
+end
+
+function _build_slp_sym_map(vars::AbstractVector, params::AbstractVector, rules=())
     sym_map = Dict{Symbol,SLP.Expression}()
+    sizehint!(sym_map, length(vars) + length(params))
     # Fold scalar rules first; variables/parameters override if present
     for (k, v) in pairs(rules)
         sk = _slp_var_symbol(k)
@@ -60,8 +79,7 @@ function _try_symbolic_to_slp(
         return deriv_map[val]
     end
     if !SymbolicUtils.iscall(val)
-        s = Symbol(val)
-        return haskey(sym_map, s) ? sym_map[s] : SLP.variable(s)
+        return get(sym_map, Symbol(val), nothing)
     end
 
     op = SymbolicUtils.operation(val)
@@ -208,15 +226,31 @@ struct _SLPMatrix
     is_complex::Bool
 end
 
+@inline function _execute_slp!(
+    out::AbstractVector{ET},
+    interp::SLP.Interpreter{Vector{ET}},
+    nvars::Int,
+    vals::AbstractVector,
+) where {ET}
+    if nvars == 0
+        SLP.execute!(out, interp, ET[])
+    else
+        v = vals isa Vector{ET} ? vals : ET[ET(x) for x in vals]
+        SLP.execute!(out, interp, v)
+    end
+    return out
+end
+
 function _build_slp_matrix(
     mat::AbstractMatrix{Num}, variables::Vector{Num}; rules=Dict()
 )::_SLPMatrix
+    mat_eff = _has_nonconst_rule(rules) ? substitute_all(mat, rules) : mat
     sym_map, slp_vars, _ = _build_slp_sym_map(variables, Num[], rules)
-    exprs = SLP.Expression[_symbolic_to_slp(e, sym_map) for e in vec(mat)]
+    exprs = SLP.Expression[_symbolic_to_slp(e, sym_map) for e in vec(mat_eff)]
     seq = SLP.build_instruction_sequence_from_expressions(
         exprs, slp_vars, SLP.Expression[], false
     )
-    is_cplx = _rules_has_complex(rules) || any(_expr_has_complex, mat)
+    is_cplx = _rules_has_complex(rules) || any(_expr_has_complex, mat_eff)
     return _SLPMatrix(seq, size(mat, 1), size(mat, 2), length(variables), is_cplx)
 end
 
@@ -224,12 +258,7 @@ function (m::_SLPMatrix)(vals::AbstractVector{T}) where {T<:Number}
     ET = (m.is_complex || T <: Complex) ? ComplexF64 : Float64
     out = Matrix{ET}(undef, m.nr, m.nc)
     interp = SLP.Interpreter(Vector{ET}, m.seq)
-    if m.nvars == 0
-        SLP.execute!(vec(out), interp, ET[])
-    else
-        v = vals isa Vector{ET} ? vals : ET[ET(x) for x in vals]
-        SLP.execute!(vec(out), interp, v)
-    end
+    _execute_slp!(vec(out), interp, m.nvars, vals)
     return out
 end
 
@@ -245,12 +274,7 @@ end
 function _eval_slp_scalar(::Type{ET}, s::_SLPScalar, vals::AbstractVector) where {ET}
     out = Vector{ET}(undef, 1)
     interp = SLP.Interpreter(Vector{ET}, s.seq)
-    if s.nvars == 0
-        SLP.execute!(out, interp, ET[])
-    else
-        v = vals isa Vector{ET} ? vals : ET[ET(x) for x in vals]
-        SLP.execute!(out, interp, v)
-    end
+    _execute_slp!(out, interp, s.nvars, vals)
     return out[1]
 end
 
@@ -283,12 +307,7 @@ function _eval_slp_comparison(
 ) where {ET}
     out = Vector{ET}(undef, 2)
     interp = SLP.Interpreter(Vector{ET}, c.seq)
-    if c.nvars == 0
-        SLP.execute!(out, interp, ET[])
-    else
-        v = vals isa Vector{ET} ? vals : ET[ET(x) for x in vals]
-        SLP.execute!(out, interp, v)
-    end
+    _execute_slp!(out, interp, c.nvars, vals)
     return _apply_slp_cmp(c.op, out[1], out[2])
 end
 
@@ -317,68 +336,51 @@ struct _SLPImplicitJacobian
     is_complex::Bool
 end
 
-struct _ImplicitJacobianWorkspace
-    interp::SLP.Interpreter{Vector{ComplexF64}}
-    x_buf::Vector{ComplexF64}
-    p_buf::Vector{ComplexF64}
-    r_buf::Vector{ComplexF64}
-    J_all::Matrix{ComplexF64}
-    J0::Matrix{ComplexF64}
-    J1::Matrix{ComplexF64}
+struct _ImplicitJacobianWorkspace{T<:Union{Float64,ComplexF64}}
+    interp::SLP.Interpreter{Vector{T}}
+    x_buf::Vector{T}
+    p_buf::Vector{T}
+    r_buf::Vector{T}
+    J_all::Matrix{T}
+    J0::Matrix{T}
+    J1::Matrix{T}
 end
 
+function _ImplicitJacobianWorkspace(
+    ::Type{T}, j::_SLPImplicitJacobian
+) where {T<:Union{Float64,ComplexF64}}
+    n = j.n
+    return _ImplicitJacobianWorkspace{T}(
+        SLP.Interpreter(Vector{T}, j.seq),
+        zeros(T, 2n),
+        Vector{T}(undef, length(j.param_idx)),
+        Vector{T}(undef, n),
+        Matrix{T}(undef, n, 2n),
+        Matrix{T}(undef, n, n),
+        Matrix{T}(undef, n, n),
+    )
+end
 function _ImplicitJacobianWorkspace(j::_SLPImplicitJacobian)
-    n = j.n
-    return _ImplicitJacobianWorkspace(
-        SLP.Interpreter(Vector{ComplexF64}, j.seq),
-        zeros(ComplexF64, 2n),
-        Vector{ComplexF64}(undef, length(j.param_idx)),
-        Vector{ComplexF64}(undef, n),
-        Matrix{ComplexF64}(undef, n, 2n),
-        Matrix{ComplexF64}(undef, n, n),
-        Matrix{ComplexF64}(undef, n, n),
-    )
-end
-
-struct _RealImplicitJacobianWorkspace
-    interp::SLP.Interpreter{Vector{Float64}}
-    x_buf::Vector{Float64}
-    p_buf::Vector{Float64}
-    r_buf::Vector{Float64}
-    J_all::Matrix{Float64}
-    J0::Matrix{Float64}
-    J1::Matrix{Float64}
-end
-
-function _RealImplicitJacobianWorkspace(j::_SLPImplicitJacobian)
-    n = j.n
-    return _RealImplicitJacobianWorkspace(
-        SLP.Interpreter(Vector{Float64}, j.seq),
-        zeros(Float64, 2n),
-        Vector{Float64}(undef, length(j.param_idx)),
-        Vector{Float64}(undef, n),
-        Matrix{Float64}(undef, n, 2n),
-        Matrix{Float64}(undef, n, n),
-        Matrix{Float64}(undef, n, n),
-    )
+    return _ImplicitJacobianWorkspace(ComplexF64, j)
 end
 
 function _eval_implicit_jacobian!(
-    J_out::Matrix{Float64},
-    ws::_RealImplicitJacobianWorkspace,
+    J_out::Matrix{T},
+    ws::_ImplicitJacobianWorkspace{T},
     j::_SLPImplicitJacobian,
-    vals::AbstractVector{Float64},
-)
+    vals::AbstractVector,
+) where {T<:Union{Float64,ComplexF64}}
     n = j.n
     x_buf = ws.x_buf
+    vconst = T === Float64 ? j.var_const_real : j.var_const
     @inbounds for i in 1:n
         idx = j.var_idx[i]
-        x_buf[i] = idx > 0 ? vals[idx] : j.var_const_real[i]
-        x_buf[n + i] = 0.0
+        x_buf[i] = idx > 0 ? T(vals[idx]) : vconst[i]
+        x_buf[n + i] = zero(T)
     end
     p_buf = ws.p_buf
     @inbounds for i in eachindex(j.param_idx)
-        p_buf[i] = vals[j.param_idx[i]]
+        p_buf[i] = T(vals[j.param_idx[i]])
     end
     if isempty(p_buf)
         SLP.execute!(ws.r_buf, ws.J_all, ws.interp, x_buf)
@@ -386,7 +388,7 @@ function _eval_implicit_jacobian!(
         SLP.execute!(ws.r_buf, ws.J_all, ws.interp, x_buf, p_buf)
     end
     J_all = ws.J_all
-    if n == 2
+    if n == 2 && T === Float64
         @inbounds begin
             a = J_all[1, 3]
             c = J_all[2, 3]
@@ -404,41 +406,6 @@ function _eval_implicit_jacobian!(
         end
         return J_out
     end
-    J1 = ws.J1
-    @inbounds for col in 1:n, row in 1:n
-        J_out[row, col] = J_all[row, col]
-        J1[row, col] = J_all[row, n + col]
-    end
-    ldiv!(lu!(J1; check=false), J_out)
-    @inbounds for k in eachindex(J_out)
-        J_out[k] = -J_out[k]
-    end
-    return J_out
-end
-
-function _eval_implicit_jacobian!(
-    J_out::Matrix{ComplexF64},
-    ws::_ImplicitJacobianWorkspace,
-    j::_SLPImplicitJacobian,
-    vals::AbstractVector,
-)
-    n = j.n
-    x_buf = ws.x_buf
-    @inbounds for i in 1:n
-        idx = j.var_idx[i]
-        x_buf[i] = idx > 0 ? ComplexF64(vals[idx]) : j.var_const[i]
-        x_buf[n + i] = zero(ComplexF64)
-    end
-    p_buf = ws.p_buf
-    @inbounds for i in eachindex(j.param_idx)
-        p_buf[i] = ComplexF64(vals[j.param_idx[i]])
-    end
-    if isempty(p_buf)
-        SLP.execute!(ws.r_buf, ws.J_all, ws.interp, x_buf)
-    else
-        SLP.execute!(ws.r_buf, ws.J_all, ws.interp, x_buf, p_buf)
-    end
-    J_all = ws.J_all
     J1 = ws.J1
     @inbounds for col in 1:n, row in 1:n
         J_out[row, col] = J_all[row, col]
@@ -548,10 +515,11 @@ function _build_slp_implicit_jacobian(
         sym_map[sp] = p_expr
     end
 
+    has_sym_rule = _has_nonconst_rule(rules)
     eqs = eom.equations
     R_slp = Vector{SLP.Expression}(undef, length(eqs))
     for i in eachindex(eqs)
-        eq = eqs[i]
+        eq = has_sym_rule ? substitute_all(eqs[i], rules) : eqs[i]
         if !is_cplx && (_expr_has_complex(eq.lhs) || _expr_has_complex(eq.rhs))
             is_cplx = true
         end
@@ -562,12 +530,7 @@ function _build_slp_implicit_jacobian(
             )
         else
             slp_lhs = _symbolic_to_slp(eq.lhs, sym_map, deriv_map)
-            rhs_u = unwrap(eq.rhs)
-            if (rhs_u isa Number && iszero(rhs_u)) || (SymbolicUtils.isconst(rhs_u) && (
-                let c = SymbolicUtils.unwrap_const(rhs_u)
-                    c isa Number && iszero(c)
-                end
-            ))
+            if _is_symbolic_zero(eq.rhs)
                 R_slp[i] = slp_lhs
             else
                 R_slp[i] = slp_lhs - _symbolic_to_slp(eq.rhs, sym_map, deriv_map)
@@ -592,27 +555,60 @@ struct _SLPDirectJacobian
     n_swept::Int
 end
 
-function (j::_SLPDirectJacobian)(vals::AbstractVector)
+struct _DirectJacobianWorkspace
+    interp::SLP.Interpreter{Vector{ComplexF64}}
+    x_buf::Vector{ComplexF64}
+    p_buf::Vector{ComplexF64}
+    r_buf::Vector{ComplexF64}
+    J_out::Matrix{ComplexF64}
+end
+
+function _DirectJacobianWorkspace(j::_SLPDirectJacobian)
     n = j.n
-    interp = SLP.Interpreter(Vector{ComplexF64}, j.seq)
-    r_buf = Vector{ComplexF64}(undef, n)
-    J_out = Matrix{ComplexF64}(undef, n, n)
-    x_buf = ComplexF64[ComplexF64(vals[i]) for i in 1:n]
+    return _DirectJacobianWorkspace(
+        SLP.Interpreter(Vector{ComplexF64}, j.seq),
+        Vector{ComplexF64}(undef, n),
+        Vector{ComplexF64}(undef, j.n_swept),
+        Vector{ComplexF64}(undef, n),
+        Matrix{ComplexF64}(undef, n, n),
+    )
+end
+
+function _eval_direct_jacobian!(
+    J_out::Matrix{ComplexF64},
+    ws::_DirectJacobianWorkspace,
+    j::_SLPDirectJacobian,
+    vals::AbstractVector,
+)
+    n = j.n
+    x_buf = ws.x_buf
+    @inbounds for i in 1:n
+        x_buf[i] = ComplexF64(vals[i])
+    end
     if j.n_swept == 0
-        SLP.execute!(r_buf, J_out, interp, x_buf)
+        SLP.execute!(ws.r_buf, J_out, ws.interp, x_buf)
     else
-        p_buf = ComplexF64[ComplexF64(vals[n + i]) for i in 1:j.n_swept]
-        SLP.execute!(r_buf, J_out, interp, x_buf, p_buf)
+        p_buf = ws.p_buf
+        @inbounds for i in 1:j.n_swept
+            p_buf[i] = ComplexF64(vals[n + i])
+        end
+        SLP.execute!(ws.r_buf, J_out, ws.interp, x_buf, p_buf)
     end
     return J_out
+end
+
+function (j::_SLPDirectJacobian)(vals::AbstractVector)
+    ws = _DirectJacobianWorkspace(j)
+    return _eval_direct_jacobian!(ws.J_out, ws, j, vals)
 end
 
 function _build_slp_direct_jacobian(
     equations::Vector{Num}, variables::Vector{Num}, swept::AbstractDict, fixed::AbstractDict
 )::_SLPDirectJacobian
     swept_syms = collect(keys(swept))
+    eqs_eff = _has_nonconst_rule(fixed) ? substitute_all(equations, fixed) : equations
     sym_map, slp_vars, slp_params = _build_slp_sym_map(variables, swept_syms, fixed)
-    eqs_slp = SLP.Expression[_symbolic_to_slp(e, sym_map) for e in equations]
+    eqs_slp = SLP.Expression[_symbolic_to_slp(e, sym_map) for e in eqs_eff]
     jac_seq = SLP.build_instruction_sequence_from_expressions(
         eqs_slp, slp_vars, slp_params, true
     )

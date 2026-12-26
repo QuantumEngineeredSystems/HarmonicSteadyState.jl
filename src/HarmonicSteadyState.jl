@@ -60,10 +60,11 @@ import FunctionWrappers: FunctionWrapper
 
 include("extension_functions.jl")
 
+include("slp_eval.jl")
+
 include("HC_wrapper.jl")
 using .HC_wrapper
 
-include("slp_eval.jl")
 include("types.jl")
 include("utils.jl")
 include("Problem.jl")

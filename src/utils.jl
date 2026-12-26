@@ -112,4 +112,18 @@ _parse_expression(x::Expr)::Num = Symbolics.parse_expr_to_symbolic(x, @__MODULE_
 _parse_expression(x::Symbol)::Num = Symbolics.parse_expr_to_symbolic(x, @__MODULE__)
 _parse_expression(x::String)::Num = _parse_expression(Meta.parse(x))
 
-tuple_to_vector(t::Tuple) = [i for i in t]
+@inline function _run_chunks!(f::F, n_pts::Int) where {F}
+    n_pts <= 0 && return nothing
+    nt = min(Threads.nthreads(), n_pts)
+    if nt <= 1
+        f(1, n_pts)
+    else
+        chunk = cld(n_pts, nt)
+        Threads.@threads for tid in 1:nt
+            lo = (tid - 1) * chunk + 1
+            hi = min(tid * chunk, n_pts)
+            lo <= hi && f(lo, hi)
+        end
+    end
+    return nothing
+end

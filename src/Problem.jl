@@ -266,46 +266,22 @@ function check_fixed_and_sweep(
     eom::Union{HomotopyContinuationProblem,HarmonicEquation}, sweeps, fixed_parameters
 )
     # Check if any of the variables are being fixed/swept
-    for var in get_variables(eom)
-        vn = var_name(var)
-        for k in keys(fixed_parameters)
-            if var_name(k) == vn
-                throw(
-                    ArgumentError(
-                        "Parameter '$(var)' is a variable of the system and as such cannot be fixed
+    var_by_name = Dict{String,Num}(var_name(v) => v for v in get_variables(eom))
+    for dict in (fixed_parameters, sweeps), k in keys(dict)
+        var = get(var_by_name, var_name(k), nothing)
+        var === nothing || throw(
+            ArgumentError(
+                "Parameter '$(var)' is a variable of the system and as such cannot be fixed
                 nor swept. Please only provide system parameters.",
-                    ),
-                )
-            end
-        end
-        for k in keys(sweeps)
-            if var_name(k) == vn
-                throw(
-                    ArgumentError(
-                        "Parameter '$(var)' is a variable of the system and as such cannot be fixed
-                nor swept. Please only provide system parameters.",
-                    ),
-                )
-            end
-        end
+            ),
+        )
     end
 
     params = eom.parameters
     n_params = length(params)
     counts = zeros(Int, n_params)
     has_extra = false
-    for k in keys(sweeps)
-        found = false
-        for i in 1:n_params
-            if isequal(k, params[i])
-                counts[i] += 1
-                found = true
-                break
-            end
-        end
-        found || (has_extra = true)
-    end
-    for k in keys(fixed_parameters)
+    for dict in (sweeps, fixed_parameters), k in keys(dict)
         found = false
         for i in 1:n_params
             if isequal(k, params[i])

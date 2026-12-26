@@ -33,11 +33,14 @@ function classify_solutions(res::Result, func; physical=true)
     f = isa(func, String) ? _build_substituted(func, res) : func
     if physical
         if haskey(res.classes, "physical")
+            phys = res.classes["physical"]
+            if f isa _SLPComparison
+                return _classify_slp_comparison_physical(res, f, phys)
+            end
             f_comp = let fn = f
                 soln -> _is_physical(soln) && fn(real.(soln))
             end
             vals = transform_solutions(res, f_comp)
-            phys = res.classes["physical"]
             for i in eachindex(vals)
                 vals[i] .&= phys[i]
             end
@@ -151,10 +154,16 @@ blocks from.
 """
 stability_spectrum(res::Result) = res.spectrum
 
-"""
-The spectrum of the steady states of `eom` with the first-order `jacobian`, compiled as a
-function of `sym_order` with the `rules` substituted, e.g. the fixed parameters.
-"""
+_is_family_rotated(hvs, indices) = any(i -> !isequal(hvs[i].ω, 0), indices)
+
+function _family_exponents(eom::HarmonicEquation, hvs, x, indices, slow::Int)
+    eigenvalues = length(indices) * slow
+    _is_family_rotated(hvs, indices) || return eigenvalues
+    n = natural_order(source(eom), x)
+    parts = any(i -> hvs[i].kind == RealPart, indices) ? 2 : 1
+    return slow >= n ? parts * n : eigenvalues
+end
+
 @noinline Base.@nospecializeinfer function _build_polynomial_spectrum(
     @nospecialize(eom::HarmonicEquation),
     @nospecialize(jacobian),
@@ -165,14 +174,8 @@ function of `sym_order` with the `rules` substituted, e.g. the fixed parameters.
     @nospecialize(families),
     @nospecialize(own),
 )
-    rotated(x) = any(i -> !isequal(hvs[i].ω, 0), own[x])
-    function exponents(x, slow::Int)
-        eigenvalues = length(own[x]) * slow
-        rotated(x) || return eigenvalues
-        n = natural_order(source(eom), x)
-        parts = any(i -> hvs[i].kind == RealPart, own[x]) ? 2 : 1
-        return slow >= n ? parts * n : eigenvalues
-    end
+    rotated(x) = _is_family_rotated(hvs, own[x])
+    exponents(x, slow::Int) = _family_exponents(eom, hvs, x, own[x], slow)
     copies(slow) = any(x -> exponents(x, slow(x)) < length(own[x]) * slow(x), families)
     # at the fixed parameters, a variable may lose its highest derivatives, e.g. a zero mass
     Js = [substitute_all(_get_J_matrix(eom; order), rules) for order in 0:slow_order(eom)]
@@ -224,28 +227,24 @@ function of `sym_order` with the `rules` substituted, e.g. the fixed parameters.
     )
 end
 
+"""
+The spectrum of the steady states of `eom` with the first-order `jacobian`, compiled as a
+function of `sym_order` with the `rules` substituted, e.g. the fixed parameters.
+"""
 function stability_spectrum(eom::HarmonicEquation, jacobian, sym_order, rules)
     hvs = eom.variables
     natural = [hv.natural_variable for hv in hvs]
     families = unique(natural)
     own = Dict(x => findall(isequal(x), natural) for x in families)
-    rotated(x) = any(i -> !isequal(hvs[i].ω, 0), own[x])
     # The counting rule: the `m` harmonic variables of a natural variable that keep its
     # slow-time derivatives up to `slow` give `m slow` eigenvalues. Those of a variable that
     # is not rotated are its Floquet exponents. A rotated one has the exponents of its
     # natural equation of order `n`, `n` per real part, once its harmonic equations keep
     # that order (Hill's method); the other eigenvalues are copies. The slow flow keeps less,
     # and all its eigenvalues stand for exponents.
-    function exponents(x, slow::Int)
-        eigenvalues = length(own[x]) * slow
-        rotated(x) || return eigenvalues
-        n = natural_order(source(eom), x)
-        parts = any(i -> hvs[i].kind == RealPart, own[x]) ? 2 : 1
-        return slow >= n ? parts * n : eigenvalues
-    end
-    copies(slow) = any(x -> exponents(x, slow(x)) < length(own[x]) * slow(x), families)
+    copies = any(x -> _family_exponents(eom, hvs, x, own[x], 1) < length(own[x]), families)
     # the eigenvalues of a first-order Jacobian without copies are the exponents
-    slow_order(eom) <= 1 && !copies(x -> 1) && return FirstOrderSpectrum(jacobian)
+    slow_order(eom) <= 1 && !copies && return FirstOrderSpectrum(jacobian)
     return _build_polynomial_spectrum(
         eom, jacobian, sym_order, rules, hvs, natural, families, own
     )
@@ -407,6 +406,32 @@ function filter_result!(res::Result, class::String)
     end
 end
 
+@inline function _classify_eigenvalues(
+    λs, rel_tol::Float64, im_tol::Float64
+)::Tuple{Bool,Bool}
+    isempty(λs) && return (false, false)
+    scale = maximum(abs, λs)
+    thresh = rel_tol * scale
+    all_stable = true
+    n_unstab = 0
+    u1 = zero(eltype(λs))
+    u2 = zero(eltype(λs))
+    for λ in λs
+        if !(real(λ) < thresh)
+            all_stable = false
+        end
+        if real(λ) >= thresh
+            n_unstab += 1
+            if n_unstab == 1
+                u1 = λ
+            elseif n_unstab == 2
+                u2 = λ
+            end
+        end
+    end
+    return (all_stable, n_unstab == 2 && abs(conj(u1) - u2) < im_tol)
+end
+
 function _classify_stability_2x2_real_chunk!(
     stable_cls::Array{BitVector,D},
     hopf_cls::Array{BitVector,D},
@@ -423,7 +448,7 @@ function _classify_stability_2x2_real_chunk!(
     hi::Int,
 ) where {D,S,P<:Real}
     cart = CartesianIndices(solutions)
-    ws = _RealImplicitJacobianWorkspace(jac)
+    ws = _ImplicitJacobianWorkspace(Float64, jac)
     _vals = Vector{Float64}(undef, n_vars + n_pars)
     J_out = ws.J0
     for lin in lo:hi
@@ -476,7 +501,7 @@ function _classify_stability_real_chunk!(
     hi::Int,
 ) where {D,S,P<:Real}
     cart = CartesianIndices(solutions)
-    ws = _RealImplicitJacobianWorkspace(jac)
+    ws = _ImplicitJacobianWorkspace(Float64, jac)
     _vals = Vector{Float64}(undef, n_vars + n_pars)
     J_out = ws.J0
     for lin in lo:hi
@@ -499,33 +524,9 @@ function _classify_stability_real_chunk!(
                 _vals[j] = Float64(real(sol_b[j]))
             end
             _eval_implicit_jacobian!(J_out, ws, jac, _vals)
-            λs = eigvals!(J_out)
-            if isempty(λs)
-                st_idx[b] = false
-                hp_idx[b] = false
-                continue
-            end
-            scale = maximum(abs, λs)
-            thresh = rel_tol * scale
-            all_stable = true
-            n_unstab = 0
-            u1 = zero(eltype(λs))
-            u2 = zero(eltype(λs))
-            for λ in λs
-                if !(real(λ) < thresh)
-                    all_stable = false
-                end
-                if real(λ) >= thresh
-                    n_unstab += 1
-                    if n_unstab == 1
-                        u1 = λ
-                    elseif n_unstab == 2
-                        u2 = λ
-                    end
-                end
-            end
-            st_idx[b] = all_stable
-            hp_idx[b] = n_unstab == 2 && abs(conj(u1) - u2) < im_tol
+            st, hp = _classify_eigenvalues(eigvals!(J_out), rel_tol, im_tol)
+            st_idx[b] = st
+            hp_idx[b] = hp
         end
     end
     return nothing
@@ -606,33 +607,11 @@ function _classify_stability_chunk!(
             @inbounds for j in 1:n_vars
                 _vals[j] = real(sol_b[j])
             end
-            λs = _eval_spectrum(ws, spectrum, _vals)
-            if isempty(λs)
-                st_idx[b] = false
-                hp_idx[b] = false
-                continue
-            end
-            scale = maximum(abs, λs)
-            thresh = rel_tol * scale
-            all_stable = true
-            n_unstab = 0
-            u1 = zero(eltype(λs))
-            u2 = zero(eltype(λs))
-            for λ in λs
-                if !(real(λ) < thresh)
-                    all_stable = false
-                end
-                if real(λ) >= thresh
-                    n_unstab += 1
-                    if n_unstab == 1
-                        u1 = λ
-                    elseif n_unstab == 2
-                        u2 = λ
-                    end
-                end
-            end
-            st_idx[b] = all_stable
-            hp_idx[b] = n_unstab == 2 && abs(conj(u1) - u2) < im_tol
+            st, hp = _classify_eigenvalues(
+                _eval_spectrum(ws, spectrum, _vals), rel_tol, im_tol
+            )
+            st_idx[b] = st
+            hp_idx[b] = hp
         end
     end
     return nothing
@@ -649,15 +628,14 @@ function _classify_stability_and_hopf!(
     n_vars = length(get_variables(result))
     n_pars = length(pars)
     n_branches = branch_count(result)
-    n_pts = length(result.solutions)
+    sols = result.solutions
     im_tol::Float64 = IM_TOL
-    nt = min(Threads.nthreads(), n_pts)
 
-    if nt <= 1
-        _classify_stability_chunk!(
+    _run_chunks!(length(sols)) do lo, hi
+        return _classify_stability_chunk!(
             stable_cls,
             hopf_cls,
-            result.solutions,
+            sols,
             phys_cls,
             spectrum,
             pars,
@@ -666,30 +644,9 @@ function _classify_stability_and_hopf!(
             n_branches,
             rel_tol,
             im_tol,
-            1,
-            n_pts,
+            lo,
+            hi,
         )
-    else
-        chunk = cld(n_pts, nt)
-        Threads.@threads for tid in 1:nt
-            lo = (tid - 1) * chunk + 1
-            hi = min(tid * chunk, n_pts)
-            lo <= hi && _classify_stability_chunk!(
-                stable_cls,
-                hopf_cls,
-                result.solutions,
-                phys_cls,
-                spectrum,
-                pars,
-                n_vars,
-                n_pars,
-                n_branches,
-                rel_tol,
-                im_tol,
-                lo,
-                hi,
-            )
-        end
     end
     result.classes["stable"] = stable_cls
     result.classes["Hopf"] = hopf_cls
