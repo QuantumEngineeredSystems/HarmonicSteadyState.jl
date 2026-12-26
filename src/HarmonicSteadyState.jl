@@ -35,7 +35,7 @@ using Random: Random # for setting seed
 using DifferentiationInterface: DifferentiationInterface, Constant
 using Distances: Distances
 using NearestNeighbors: KDTree, nn
-using BijectiveHilbert: BijectiveHilbert, Simple2D, decode_hilbert!, encode_hilbert
+using BijectiveHilbert: BijectiveHilbert, Simple2D, encode_hilbert
 using HomotopyContinuation: HomotopyContinuation
 using Symbolics: Symbolics, wrap, Num, get_variables
 using SymbolicUtils: SymbolicUtils, unwrap
