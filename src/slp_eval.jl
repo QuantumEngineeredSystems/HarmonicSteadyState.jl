@@ -254,12 +254,19 @@ function _build_slp_matrix(
     return _SLPMatrix(seq, size(mat, 1), size(mat, 2), length(variables), is_cplx)
 end
 
-function (m::_SLPMatrix)(vals::AbstractVector{T}) where {T<:Number}
-    ET = (m.is_complex || T <: Complex) ? ComplexF64 : Float64
+function _eval_slp_matrix(::Type{ET}, m::_SLPMatrix, vals::AbstractVector) where {ET}
     out = Matrix{ET}(undef, m.nr, m.nc)
     interp = SLP.Interpreter(Vector{ET}, m.seq)
     _execute_slp!(vec(out), interp, m.nvars, vals)
     return out
+end
+
+function (m::_SLPMatrix)(vals::AbstractVector{T}) where {T<:Number}
+    if m.is_complex || T <: Complex
+        return _eval_slp_matrix(ComplexF64, m, vals)
+    else
+        return _eval_slp_matrix(Float64, m, vals)
+    end
 end
 
 """

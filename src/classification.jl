@@ -120,7 +120,7 @@ end
     @nospecialize(soln),
     @nospecialize(jacobian),
     @nospecialize(Dg_N),
-    @nospecialize(S::Type)
+    @nospecialize(S::Type),
 )::Bool
     v = convert(Vector{S}, soln)
     J_N = real.(jacobian(v))
