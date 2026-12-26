@@ -33,7 +33,18 @@ using OrderedCollections: OrderedDict
 using PrecompileTools: @compile_workload
 using ProgressMeter: ProgressMeter, Progress
 using LinearAlgebra:
-    LinearAlgebra, BLAS, cond, eigen, eigvals!, ldiv!, lu!, mul!, opnorm, svdvals
+    LinearAlgebra,
+    BLAS,
+    BlasInt,
+    LAPACK,
+    cond,
+    eigen,
+    eigvals!,
+    ldiv!,
+    lu!,
+    mul!,
+    opnorm,
+    svdvals
 using Random: Random # for setting seed
 
 using DifferentiationInterface: DifferentiationInterface, Constant

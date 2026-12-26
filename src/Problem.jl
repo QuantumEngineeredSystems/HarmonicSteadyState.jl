@@ -97,15 +97,20 @@ function HomotopyContinuationProblem(
     swept::OrderedDict,
     fixed::OrderedDict,
     system,
-    jacobian,
+    jacobian::Jac,
     eom::HarmonicEquation,
-)
+) where {Jac}
     spectrum = stability_spectrum(
         eom,
         jacobian,
         Num[variables; collect(keys(swept))],
         filter_duplicate_parameters(swept, fixed),
     )
+    if spectrum isa FirstOrderSpectrum{Jac}
+        return HomotopyContinuationProblem(
+            variables, parameters, swept, fixed, system, jacobian, eom, spectrum
+        )
+    end
     return HomotopyContinuationProblem(
         variables, parameters, swept, fixed, system, jacobian, eom, spectrum
     )
@@ -124,6 +129,11 @@ function _build_problem(
     if compile_jacobian
         jac = _compile_Jacobian(eom, ComplexF64, swept, fixed; backend=jacobian_backend)
         # ^ HC.jl only supports Float64 (https://github.com/JuliaHomotopyContinuation/HomotopyContinuation.jl/issues/604)
+        if jac isa _SLPImplicitJacobian
+            return HomotopyContinuationProblem(
+                vars_new, eom.parameters, swept, fixed, S, jac, eom
+            )
+        end
         return HomotopyContinuationProblem(
             vars_new, eom.parameters, swept, fixed, S, jac, eom
         )
@@ -256,43 +266,78 @@ function check_fixed_and_sweep(
     eom::Union{HomotopyContinuationProblem,HarmonicEquation}, sweeps, fixed_parameters
 )
     # Check if any of the variables are being fixed/swept
-    variable_names = var_name.([keys(fixed_parameters)..., keys(sweeps)...])
     for var in get_variables(eom)
-        if var_name(var) ∈ variable_names
-            e = ArgumentError(
-                "Parameter '$(var)' is a variable of the system and as such cannot be fixed
-                nor swept. Please only provide system parameters."
-            )
-            throw(e)
+        vn = var_name(var)
+        for k in keys(fixed_parameters)
+            if var_name(k) == vn
+                throw(
+                    ArgumentError(
+                        "Parameter '$(var)' is a variable of the system and as such cannot be fixed
+                nor swept. Please only provide system parameters.",
+                    ),
+                )
+            end
+        end
+        for k in keys(sweeps)
+            if var_name(k) == vn
+                throw(
+                    ArgumentError(
+                        "Parameter '$(var)' is a variable of the system and as such cannot be fixed
+                nor swept. Please only provide system parameters.",
+                    ),
+                )
+            end
         end
     end
 
-    all_keys = cat(collect(keys(sweeps)), collect(keys(fixed_parameters)); dims=1)
-    param_counts = Dict(
-        par => count(x -> isequal(x, par), all_keys) for par in eom.parameters
-    )
-
-    # Error if any parameter is missing
-    missing_params = filter(p -> param_counts[p] == 0, eom.parameters)
-    if !isempty(missing_params)
-        e = ArgumentError("Missing parameters: $(join(missing_params, ", "))")
-        throw(e)
+    params = eom.parameters
+    n_params = length(params)
+    counts = zeros(Int, n_params)
+    has_extra = false
+    for k in keys(sweeps)
+        found = false
+        for i in 1:n_params
+            if isequal(k, params[i])
+                counts[i] += 1
+                found = true
+                break
+            end
+        end
+        found || (has_extra = true)
+    end
+    for k in keys(fixed_parameters)
+        found = false
+        for i in 1:n_params
+            if isequal(k, params[i])
+                counts[i] += 1
+                found = true
+                break
+            end
+        end
+        found || (has_extra = true)
     end
 
-    # Error if any parameter appears multiple times
-    duplicate_params = filter(p -> param_counts[p] > 1, eom.parameters)
-    if !isempty(duplicate_params)
-        e = ArgumentError(
-            "Parameters appear multiple times: $(join(duplicate_params, ", "))"
+    if any(==(0), counts)
+        missing_params = [params[i] for i in 1:n_params if counts[i] == 0]
+        throw(ArgumentError("Missing parameters: $(join(missing_params, ", "))"))
+    end
+
+    if any(>(1), counts)
+        duplicate_params = [params[i] for i in 1:n_params if counts[i] > 1]
+        throw(
+            ArgumentError(
+                "Parameters appear multiple times: $(join(duplicate_params, ", "))"
+            ),
         )
-        throw(e)
     end
 
-    # Error if there are extra parameters not in eom
-    extra_params = setdiff(all_keys, eom.parameters)
-    if !isempty(extra_params)
-        e = ArgumentError("Unknown parameters provided: $(join(extra_params, ", "))")
-        throw(e)
+    if has_extra
+        all_keys = Num[k for k in keys(sweeps)]
+        for k in keys(fixed_parameters)
+            push!(all_keys, k)
+        end
+        extra_params = setdiff(all_keys, params)
+        throw(ArgumentError("Unknown parameters provided: $(join(extra_params, ", "))"))
     end
 
     return nothing
@@ -305,8 +350,31 @@ function unique_fixed_and_permutations(
 
     # Create permutation for parameter ordering
     unique_fixed = filter_duplicate_parameters(sweeps, fixed_parameters)
-    all_keys = cat(collect(keys(sweeps)), collect(keys(fixed_parameters)); dims=1)
-    permutation = [findfirst(x -> isequal(x, par), all_keys) for par in eom.parameters]
+    params = eom.parameters
+    n_sweeps = length(sweeps)
+    permutation = Vector{Int}(undef, length(params))
+    for (pidx, par) in enumerate(params)
+        pos = 0
+        i = 0
+        for k in keys(sweeps)
+            i += 1
+            if isequal(k, par)
+                pos = i
+                break
+            end
+        end
+        if pos == 0
+            i = n_sweeps
+            for k in keys(fixed_parameters)
+                i += 1
+                if isequal(k, par)
+                    pos = i
+                    break
+                end
+            end
+        end
+        permutation[pidx] = pos
+    end
 
     return unique_fixed, permutation
 end

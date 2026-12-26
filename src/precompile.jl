@@ -1,5 +1,24 @@
 @compile_workload begin
     let
+        # Execute tiny real dict/range/subs helpers so PrecompileTools caches Base/OrderedCollections
+        # foreign specializations used on every cold get_steady_states call (zero .so bloat).
+        _sym = declare_variable("__hss_pc_sym")
+        _sw_od = OrderedDict(_sym => range(0.0, 1.0, 2))
+        _fx_od = OrderedDict(_sym => 1.0)
+        _sw_d = Dict(_sym => range(0.0, 1.0, 2))
+        _fx_d = Dict(_sym => 1.0)
+        _rsw = _to_ordered_dict(_sw_od)
+        _rfx = _to_ordered_dict(_fx_od)
+        _to_ordered_dict(_sw_d)
+        _to_ordered_dict(_fx_d)
+        parameter_type(_rsw, _rfx)
+        _sw_p, _fx_p = _promote_types_typed(Float64, _rsw, _rfx)
+        collect(keys(_sw_p))
+        collect(keys(_fx_p))
+        _build_parameter_grid(_sw_p, _fx_p, Int[1])
+        _hx = HC.variable(:__hss_pc_x)
+        HC.subs(HC.Expression[_hx ^ 2], Dict{HC.Expression,HC.Expression}(_hx => _hx))
+
         _Prob1 = HomotopyContinuationProblem{
             Float64,
             _SLPImplicitJacobian,
@@ -34,13 +53,6 @@
                 ex::Expr,
                 s::Symbol,
             ) -> begin
-                raw_swept[sym] = range(0.0, 1.0, 2)
-                raw_fixed[sym] = 1.0
-                swept[sym] = Vector{Float64}(range(0.0, 1.0, 2))
-                fixed[sym] = 1.0
-                collect(keys(swept))
-                collect(keys(fixed))
-                _build_parameter_grid(swept, fixed, Int[1])
                 HC_wrapper._number_to_hc_expr(1)
                 HC_wrapper._number_to_hc_expr(1.0)
                 HC_wrapper._number_to_hc_expr(1 // 2)
@@ -106,6 +118,19 @@
                 return r0
             end
 
+        precompile(
+            Result,
+            (
+                Vector{Vector{Vector{ComplexF64}}},
+                OrderedDict{Num,Vector{Float64}},
+                OrderedDict{Num,Float64},
+                _Prob1,
+                Dict{String,Vector{BitVector}},
+                Vector{Int64},
+                _SLPImplicitJacobian,
+                UInt32,
+            ),
+        )
         ok = precompile(
             steady_state_pipeline,
             (

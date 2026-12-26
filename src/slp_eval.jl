@@ -213,11 +213,11 @@ function _build_slp_matrix(
 )::_SLPMatrix
     sym_map, slp_vars, _ = _build_slp_sym_map(variables, Num[], rules)
     exprs = SLP.Expression[_symbolic_to_slp(e, sym_map) for e in vec(mat)]
-    spec = SLP.SystemSpec(exprs, slp_vars, SLP.Expression[])
-    is_cplx = _rules_has_complex(rules) || any(_expr_has_complex, mat)
-    return _SLPMatrix(
-        spec.eval_sequence, size(mat, 1), size(mat, 2), length(variables), is_cplx
+    seq = SLP.build_instruction_sequence_from_expressions(
+        exprs, slp_vars, SLP.Expression[], false
     )
+    is_cplx = _rules_has_complex(rules) || any(_expr_has_complex, mat)
+    return _SLPMatrix(seq, size(mat, 1), size(mat, 2), length(variables), is_cplx)
 end
 
 function (m::_SLPMatrix)(vals::AbstractVector{T}) where {T<:Number}
@@ -574,9 +574,11 @@ function _build_slp_implicit_jacobian(
             end
         end
     end
-    spec = SLP.SystemSpec(R_slp, slp_vars, slp_params)
+    jac_seq = SLP.build_instruction_sequence_from_expressions(
+        R_slp, slp_vars, slp_params, true
+    )
     return _SLPImplicitJacobian(
-        spec.jacobian_sequence, n, var_idx, var_const, var_const_real, param_idx, is_cplx
+        jac_seq, n, var_idx, var_const, var_const_real, param_idx, is_cplx
     )
 end
 
@@ -611,6 +613,8 @@ function _build_slp_direct_jacobian(
     swept_syms = collect(keys(swept))
     sym_map, slp_vars, slp_params = _build_slp_sym_map(variables, swept_syms, fixed)
     eqs_slp = SLP.Expression[_symbolic_to_slp(e, sym_map) for e in equations]
-    spec = SLP.SystemSpec(eqs_slp, slp_vars, slp_params)
-    return _SLPDirectJacobian(spec.jacobian_sequence, length(variables), length(swept_syms))
+    jac_seq = SLP.build_instruction_sequence_from_expressions(
+        eqs_slp, slp_vars, slp_params, true
+    )
+    return _SLPDirectJacobian(jac_seq, length(variables), length(swept_syms))
 end

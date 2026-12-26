@@ -8,20 +8,33 @@ solutions of differential equations: the radii polynomial approach", Math. Comp.
 Mech. Anal. 20 (1965), 120-152.
 """
 
+const _EMPTY_SLP_SEQ = SLP.build_instruction_sequence_from_expressions(
+    SLP.Expression[SLP.Expression(0.0)], SLP.Expression[], SLP.Expression[], false
+)
+
 struct _ODEVerifier
     n::Int
     has_velocity_nonlinearity::Bool
+    linear_time_dep::Bool
     max_degree::Int
     n_swept::Int
     n_free::Int
     M_is_const::Bool
     M_const::Matrix{Float64}
     M_seq::SLP.InstructionSequence
+    N_eval_seq::SLP.InstructionSequence
     N_jac_seq::SLP.InstructionSequence
+    monomial_is_const::Bool
+    const_deg_coeffs::Vector{Pair{Int,Float64}}
     monomial_seq::SLP.InstructionSequence
     monomial_deg::Vector{Int}
     monomial_time_dep::BitVector
+    freq_direct::Bool
+    freq_swept_idx::Vector{Int}
+    freq_scale::Vector{Float64}
     ansatz_freq_seq::SLP.InstructionSequence
+    cs_direct::Bool
+    cs_direct_idx::Vector{Int}
     ansatz_cs_seq::SLP.InstructionSequence
     ansatz_offsets::Vector{Int} # length n + 1; variable j owns components offsets[j]:(offsets[j+1]-1)
 end
@@ -151,114 +164,101 @@ function _try_eval_const(expr, rules_vals::Dict{Symbol,Float64})::Union{Nothing,
     return nothing
 end
 
-function _extract_monomial_exprs(
-    expr::Num, X::Vector{Num}, DX::Vector{Num}, t_sym::Num, rules_vals::Dict{Symbol,Float64}
-)
-    expanded = Symbolics.expand(expr)
-    n = length(X)
-    state_idx = Dict{Any,Int}()
-    for i in 1:n
-        state_idx[unwrap(X[i])] = i
-        state_idx[unwrap(DX[i])] = n + i
+function _expr_contains_var(@nospecialize(val), @nospecialize(target))::Bool
+    isequal(val, target) && return true
+    SymbolicUtils.iscall(val) || return false
+    for a in SymbolicUtils.arguments(val)
+        _expr_contains_var(a, target) && return true
     end
-    t_unwrapped = unwrap(t_sym)
+    return false
+end
 
-    # Group terms by state-monomial signature so canceling terms (e.g. a*x^3 - b*x^3) combine
-    sig_map = Dict{Vector{Pair{Int,Int}},Int}()
-    group_degs = Int[]
-    group_vels = Bool[]
-    group_coeffs = Num[]
-    sig_buf = Pair{Int,Int}[]
+function _expr_contains_any(@nospecialize(val), key_map::Dict{Any,Int})::Bool
+    haskey(key_map, val) && return true
+    SymbolicUtils.iscall(val) || return false
+    for a in SymbolicUtils.arguments(val)
+        _expr_contains_any(a, key_map) && return true
+    end
+    return false
+end
 
-    for term in QuestBase.expanded_terms(unwrap(expanded))
-        deg = 0
-        has_dx = false
-        coeff = Num(1)
-        empty!(sig_buf)
-        for factor in term.factors
-            sidx = get(state_idx, factor, 0)
-            if sidx > 0
-                deg += 1
-                sidx > n && (has_dx = true)
-                push!(sig_buf, sidx => 1)
-            elseif SymbolicUtils.iscall(factor) && SymbolicUtils.operation(factor) === (^)
-                base, expo = SymbolicUtils.arguments(factor)
-                bidx = get(state_idx, base, 0)
-                if bidx > 0
-                    c_exp = SymbolicUtils.unwrap_const(expo)
-                    (c_exp isa Integer || (c_exp isa Real && isinteger(c_exp))) || throw(
-                        ArgumentError(
-                            "certify_solutions! requires integer polynomial powers in state variables.",
-                        ),
-                    )
-                    p = Int(c_exp)
-                    p >= 1 || throw(
-                        ArgumentError(
-                            "certify_solutions! requires positive polynomial powers in state variables.",
-                        ),
-                    )
-                    deg += p
-                    bidx > n && (has_dx = true)
-                    push!(sig_buf, bidx => p)
-                else
-                    coeff *= Num(factor)
-                end
+function _is_symbolic_one(x)::Bool
+    u = unwrap(x)
+    u isa Number && return isone(u)
+    if SymbolicUtils.isconst(u)
+        c = SymbolicUtils.unwrap_const(u)
+        return c isa Number && isone(c)
+    end
+    return false
+end
+
+function _is_symbolic_zero(x)::Bool
+    u = unwrap(x)
+    u isa Number && return iszero(u)
+    if SymbolicUtils.isconst(u)
+        c = SymbolicUtils.unwrap_const(u)
+        return c isa Number && iszero(c)
+    end
+    return false
+end
+
+function _ode_needs_expand_derivatives(expr, state_idx::Dict{Any,Int})::Bool
+    val = unwrap(expr)
+    SymbolicUtils.iscall(val) || return false
+    haskey(state_idx, val) && return false
+    op = SymbolicUtils.operation(val)
+    if op isa Symbolics.Differential
+        return true
+    end
+    for a in SymbolicUtils.arguments(val)
+        _ode_needs_expand_derivatives(a, state_idx) && return true
+    end
+    return false
+end
+
+function _try_parse_linear_freq(
+    expr, swept_idx_map::Dict{Symbol,Int}, rules_vals::Dict{Symbol,Float64}
+)::Tuple{Bool,Int,Float64}
+    cval = _try_eval_const(expr, rules_vals)
+    if !isnothing(cval)
+        return (true, 0, cval)
+    end
+    val = unwrap(expr)
+    if !SymbolicUtils.iscall(val)
+        s = Symbol(val)
+        idx = get(swept_idx_map, s, 0)
+        return idx > 0 ? (true, idx, 1.0) : (false, 0, 0.0)
+    end
+    op = SymbolicUtils.operation(val)
+    if op === (*)
+        scale = 1.0
+        s_idx = 0
+        for a in SymbolicUtils.arguments(val)
+            ca = _try_eval_const(a, rules_vals)
+            if !isnothing(ca)
+                scale *= ca
+            elseif !SymbolicUtils.iscall(a)
+                idx = get(swept_idx_map, Symbol(a), 0)
+                (idx > 0 && s_idx == 0) || return (false, 0, 0.0)
+                s_idx = idx
             else
-                coeff *= Num(factor)
+                return (false, 0, 0.0)
             end
         end
-        if deg >= 2
-            cval = _try_eval_const(coeff, rules_vals)
-            if isnothing(cval)
-                c_vars = Symbolics.get_variables(coeff)
-                any(v -> haskey(state_idx, unwrap(v)), c_vars) && throw(
-                    ArgumentError(
-                        "certify_solutions! requires polynomial nonlinearities in the state variables.",
-                    ),
-                )
-            end
-            sort!(sig_buf; by=first)
-            gi = get(sig_map, sig_buf, 0)
-            if gi == 0
-                push!(group_degs, deg)
-                push!(group_vels, has_dx)
-                push!(group_coeffs, coeff)
-                sig_map[copy(sig_buf)] = length(group_degs)
-            else
-                group_coeffs[gi] = group_coeffs[gi] + coeff
-            end
-        elseif isnothing(_try_eval_const(coeff, rules_vals)) &&
-            any(v -> haskey(state_idx, unwrap(v)), Symbolics.get_variables(coeff))
-            throw(
-                ArgumentError(
-                    "certify_solutions! requires polynomial nonlinearities in the state variables.",
-                ),
-            )
-        end
+        return s_idx > 0 ? (true, s_idx, scale) : (false, 0, 0.0)
     end
+    return (false, 0, 0.0)
+end
 
-    degs = Int[]
-    has_vels = Bool[]
-    time_deps = Bool[]
-    coeffs = Num[]
-    for gi in eachindex(group_degs)
-        coeff = group_coeffs[gi]
-        cval = _try_eval_const(coeff, rules_vals)
-        if !isnothing(cval)
-            iszero(cval) && continue
-            push!(degs, group_degs[gi])
-            push!(has_vels, group_vels[gi])
-            push!(time_deps, false)
-            push!(coeffs, coeff)
-        else
-            c_vars = Symbolics.get_variables(coeff)
-            push!(degs, group_degs[gi])
-            push!(has_vels, group_vels[gi])
-            push!(time_deps, any(v -> isequal(unwrap(v), t_unwrapped), c_vars))
-            push!(coeffs, coeff)
+function _add_sig_power!(sig_buf::Vector{Pair{Int,Int}}, idx::Int, p::Int)
+    for k in eachindex(sig_buf)
+        if sig_buf[k].first == idx
+            sig_buf[k] = idx => (sig_buf[k].second + p)
+            return nothing
         end
     end
-    return degs, has_vels, time_deps, coeffs
+    push!(sig_buf, idx => p)
+    return nothing
 end
 
 function _build_ode_verifier(res::Result)
@@ -279,20 +279,9 @@ function _build_ode_verifier(res::Result)
     )
 
     t_sym = only(get_independent_variables(diff_eq))
+    t_unwrapped = unwrap(t_sym)
     nvars = collect(keys(diff_eq.equations))
     n = length(nvars)
-
-    X = Num[declare_variable("__cert_x$i") for i in 1:n]
-    DX = Num[declare_variable("__cert_dx$i") for i in 1:n]
-    DDX = Num[declare_variable("__cert_ddx$i") for i in 1:n]
-
-    subs_state = Dict{Num,Num}()
-    for i in 1:n
-        v = nvars[i]
-        subs_state[d(v, t_sym, 2)] = DDX[i]
-        subs_state[d(v, t_sym, 1)] = DX[i]
-        subs_state[v] = X[i]
-    end
 
     rules = res.fixed_parameters
     rules_vals = Dict{Symbol,Float64}()
@@ -307,62 +296,243 @@ function _build_ode_verifier(res::Result)
     end
     swept_syms = collect(keys(res.swept_parameters))
     free_syms = _free_symbols(res)
-
-    E_syms = Num[
-        substitute_all(
-            Symbolics.expand_derivatives(
-                diff_eq.equations[v].lhs - diff_eq.equations[v].rhs
-            ),
-            subs_state,
-        ) for v in nvars
-    ]
-
-    # Constant mass matrix M = ∂E/∂DDX
-    M_mat = Matrix{Num}(undef, n, n)
-    for i in 1:n, j in 1:n
-        M_mat[i, j] = Symbolics.expand_derivatives(d(E_syms[i], DDX[j]))
-    end
-    state_set = Set{Any}(unwrap(x) for x in X)
-    for x in DX
-        push!(state_set, unwrap(x))
-    end
-    for x in DDX
-        push!(state_set, unwrap(x))
-    end
     swept_set = Set{Any}(unwrap(x) for x in swept_syms)
-    M_is_const = true
+
+    # Map original natural variables and their 1st/2nd time derivatives directly:
+    # 1:n => x_i, (n+1):2n => dx_i/dt, (2n+1):3n => d^2 x_i / dt^2
+    state_idx = Dict{Any,Int}()
+    sizehint!(state_idx, 3n)
+    slp_state_N = Vector{SLP.Expression}(undef, 2n)
+    deriv_map_N = Dict{Any,SLP.Expression}()
+    sizehint!(deriv_map_N, 3n)
+    slp_zero = SLP.Expression(0)
+    for i in 1:n
+        v = nvars[i]
+        uv = unwrap(v)
+        udx = unwrap(d(v, t_sym, 1))
+        uddx = unwrap(d(v, t_sym, 2))
+        state_idx[uv] = i
+        state_idx[udx] = n + i
+        state_idx[uddx] = 2n + i
+        sx = SLP.variable(Symbol("__cert_x", i))
+        sdx = SLP.variable(Symbol("__cert_dx", i))
+        slp_state_N[i] = sx
+        slp_state_N[n + i] = sdx
+        deriv_map_N[uv] = sx
+        deriv_map_N[udx] = sdx
+        deriv_map_N[uddx] = slp_zero
+    end
+
+    # Single pass over each ODE equation: extract mass matrix M, linear time-dependence,
+    # nonlinear polynomial monomials, and SLP residual N (at ddx = 0) without creating
+    # temporary Symbolics variables or running Symbolics.expand / substitute_all.
     M_const = zeros(Float64, n, n)
+    M_sym = fill(Num(0), n, n)
+    M_is_const = true
     M_const_direct_ok = true
-    for i in 1:n, j in 1:n
-        m_entry = M_mat[i, j]
-        cval = _try_eval_const(m_entry, rules_vals)
-        if !isnothing(cval)
-            M_const[i, j] = cval
-            continue
+    linear_time_dep = false
+    has_vel_nl = false
+
+    monomial_deg = Int[]
+    monomial_time_dep = BitVector()
+    monomial_coeffs = Num[]
+    monomial_const_vals = Float64[]
+    monomial_all_const = true
+
+    sig_map = Dict{Vector{Pair{Int,Int}},Int}()
+    group_degs = Int[]
+    group_vels = Bool[]
+    group_coeffs = Num[]
+    sig_buf = Pair{Int,Int}[]
+    coeff_buf = Any[]
+
+    tp_params = Num[t_sym, swept_syms...]
+    sym_map_N, _, slp_tp_N = _build_slp_sym_map(Num[], tp_params, rules)
+    N_exprs = Vector{SLP.Expression}(undef, n)
+
+    for i in 1:n
+        eq = diff_eq.equations[nvars[i]]
+        eq_diff = eq.lhs - eq.rhs
+        if _ode_needs_expand_derivatives(eq.lhs, state_idx) ||
+            _ode_needs_expand_derivatives(eq.rhs, state_idx)
+            eq_diff = Symbolics.expand_derivatives(eq_diff)
         end
-        M_const_direct_ok = false
-        m_vars = Symbolics.get_variables(m_entry)
-        for v in m_vars
-            uv = unwrap(v)
-            if uv in state_set
-                m_sub = substitute_all(m_entry, rules)
-                any(w -> unwrap(w) in state_set, Symbolics.get_variables(m_sub)) && throw(
+        N_exprs[i] = _symbolic_to_slp(eq_diff, sym_map_N, deriv_map_N)
+
+        empty!(sig_map)
+        empty!(group_degs)
+        empty!(group_vels)
+        empty!(group_coeffs)
+
+        for term in QuestBase.expanded_terms(unwrap(eq_diff))
+            has_denom = !_is_symbolic_one(term.denominator)
+            if has_denom && _expr_contains_any(term.denominator, state_idx)
+                throw(
                     ArgumentError(
-                        "certify_solutions! requires a state-independent mass matrix."
+                        "certify_solutions! requires polynomial nonlinearities in the state variables.",
                     ),
                 )
-            elseif uv in swept_set
-                M_is_const = false
+            end
+            deg = 0
+            ddx_deg = 0
+            ddx_col = 0
+            has_dx = false
+            empty!(sig_buf)
+            empty!(coeff_buf)
+            for factor in term.factors
+                sidx = get(state_idx, factor, 0)
+                if sidx > 2n
+                    ddx_deg += 1
+                    ddx_col = sidx - 2n
+                elseif sidx > 0
+                    deg += 1
+                    sidx > n && (has_dx = true)
+                    _add_sig_power!(sig_buf, sidx, 1)
+                elseif SymbolicUtils.iscall(factor) &&
+                    SymbolicUtils.operation(factor) === (^)
+                    base, expo = SymbolicUtils.arguments(factor)
+                    bidx = get(state_idx, base, 0)
+                    if bidx > 0
+                        c_exp = SymbolicUtils.unwrap_const(expo)
+                        (c_exp isa Integer || (c_exp isa Real && isinteger(c_exp))) ||
+                            throw(
+                                ArgumentError(
+                                    "certify_solutions! requires integer polynomial powers in state variables.",
+                                ),
+                            )
+                        p = Int(c_exp)
+                        p >= 1 || throw(
+                            ArgumentError(
+                                "certify_solutions! requires positive polynomial powers in state variables.",
+                            ),
+                        )
+                        if bidx > 2n
+                            ddx_deg += p
+                            ddx_col = bidx - 2n
+                        else
+                            deg += p
+                            bidx > n && (has_dx = true)
+                            _add_sig_power!(sig_buf, bidx, p)
+                        end
+                    else
+                        _is_symbolic_one(factor) || push!(coeff_buf, factor)
+                    end
+                else
+                    _is_symbolic_one(factor) || push!(coeff_buf, factor)
+                end
+            end
+
+            coeff = if isempty(coeff_buf)
+                has_denom ? Num(1) / Num(term.denominator) : Num(1)
+            elseif length(coeff_buf) == 1
+                c0 = Num(coeff_buf[1])
+                has_denom ? c0 / Num(term.denominator) : c0
+            else
+                c0 = Num(coeff_buf[1])
+                for ci in 2:length(coeff_buf)
+                    c0 = c0 * Num(coeff_buf[ci])
+                end
+                has_denom ? c0 / Num(term.denominator) : c0
+            end
+
+            if ddx_deg > 0
+                if ddx_deg > 1 || deg > 0
+                    throw(
+                        ArgumentError(
+                            "certify_solutions! requires a state-independent mass matrix."
+                        ),
+                    )
+                end
+                cval = _try_eval_const(coeff, rules_vals)
+                if !isnothing(cval)
+                    M_const[i, ddx_col] += cval
+                    M_sym[i, ddx_col] = M_sym[i, ddx_col] + coeff
+                else
+                    M_const_direct_ok = false
+                    ucoeff = unwrap(coeff)
+                    if _expr_contains_any(ucoeff, state_idx)
+                        m_sub = substitute_all(coeff, rules)
+                        _expr_contains_any(unwrap(m_sub), state_idx) && throw(
+                            ArgumentError(
+                                "certify_solutions! requires a state-independent mass matrix.",
+                            ),
+                        )
+                    end
+                    for sw in swept_set
+                        if _expr_contains_var(ucoeff, sw)
+                            M_is_const = false
+                            break
+                        end
+                    end
+                    M_sym[i, ddx_col] = M_sym[i, ddx_col] + coeff
+                end
+            elseif deg >= 2
+                cval = _try_eval_const(coeff, rules_vals)
+                if isnothing(cval) && _expr_contains_any(unwrap(coeff), state_idx)
+                    throw(
+                        ArgumentError(
+                            "certify_solutions! requires polynomial nonlinearities in the state variables.",
+                        ),
+                    )
+                end
+                sort!(sig_buf; by=first)
+                gi = get(sig_map, sig_buf, 0)
+                if gi == 0
+                    push!(group_degs, deg)
+                    push!(group_vels, has_dx)
+                    push!(group_coeffs, coeff)
+                    sig_map[copy(sig_buf)] = length(group_degs)
+                else
+                    group_coeffs[gi] = group_coeffs[gi] + coeff
+                end
+            else
+                cval = _try_eval_const(coeff, rules_vals)
+                if isnothing(cval)
+                    ucoeff = unwrap(coeff)
+                    if _expr_contains_any(ucoeff, state_idx)
+                        throw(
+                            ArgumentError(
+                                "certify_solutions! requires polynomial nonlinearities in the state variables.",
+                            ),
+                        )
+                    end
+                    if deg == 1 &&
+                        !linear_time_dep &&
+                        _expr_contains_var(ucoeff, t_unwrapped)
+                        linear_time_dep = true
+                    end
+                end
+            end
+        end
+
+        for gi in eachindex(group_degs)
+            coeff = group_coeffs[gi]
+            cval = _try_eval_const(coeff, rules_vals)
+            if !isnothing(cval)
+                iszero(cval) && continue
+                push!(monomial_deg, group_degs[gi])
+                push!(monomial_time_dep, false)
+                push!(monomial_coeffs, coeff)
+                push!(monomial_const_vals, abs(cval))
+                group_vels[gi] && (has_vel_nl = true)
+            else
+                monomial_all_const = false
+                push!(monomial_deg, group_degs[gi])
+                push!(monomial_time_dep, _expr_contains_var(unwrap(coeff), t_unwrapped))
+                push!(monomial_coeffs, coeff)
+                group_vels[gi] && (has_vel_nl = true)
             end
         end
     end
 
     M_seq = if M_is_const && M_const_direct_ok
-        SLP.SystemSpec(SLP.Expression[SLP.Expression(0.0)], SLP.Expression[], SLP.Expression[]).eval_sequence
+        _EMPTY_SLP_SEQ
     else
         sym_map_M, slp_swept_M, _ = _build_slp_sym_map(swept_syms, Num[], rules)
-        M_exprs = SLP.Expression[_symbolic_to_slp(e, sym_map_M) for e in vec(M_mat)]
-        seq = SLP.SystemSpec(M_exprs, slp_swept_M, SLP.Expression[]).eval_sequence
+        M_exprs = SLP.Expression[_symbolic_to_slp(e, sym_map_M) for e in vec(M_sym)]
+        seq = SLP.build_instruction_sequence_from_expressions(
+            M_exprs, slp_swept_M, SLP.Expression[], false
+        )
         if M_is_const
             m_interp = SLP.Interpreter(Vector{Float64}, seq)
             SLP.execute!(vec(M_const), m_interp, zeros(Float64, length(swept_syms)))
@@ -370,41 +540,37 @@ function _build_ode_verifier(res::Result)
         seq
     end
 
-    # Remaining part N = E - M * DDX (evaluated at DDX = 0)
-    zero_ddx = Dict{Num,Num}(x => Num(0) for x in DDX)
-    N_syms = Num[substitute_all(e, zero_ddx) for e in E_syms]
+    # Single SLP SystemSpec builds BOTH eval_sequence (for chord Newton residual) and jacobian_sequence
+    spec_N = SLP.SystemSpec(N_exprs, slp_state_N, slp_tp_N)
+    N_eval_seq = spec_N.eval_sequence
+    N_jac_seq = spec_N.jacobian_sequence
 
-    # Single SLP SystemSpec for N, ∂N/∂X, ∂N/∂DX as functions of vars=[X..., DX...], params=[t, swept...]
-    state_vars = Num[X..., DX...]
-    tp_params = Num[t_sym, swept_syms...]
-    sym_map_N, slp_state_N, slp_tp_N = _build_slp_sym_map(state_vars, tp_params, rules)
-    N_exprs = SLP.Expression[_symbolic_to_slp(e, sym_map_N) for e in N_syms]
-    N_jac_seq = SLP.SystemSpec(N_exprs, slp_state_N, slp_tp_N).jacobian_sequence
-
-    # Monomial bounds packed into a single SLP eval sequence of [t, swept...]
-    monomial_deg = Int[]
-    monomial_time_dep = BitVector()
-    monomial_coeffs = Num[]
-    has_vel_nl = false
-    for i in 1:n
-        degs, hvs, tds, cs = _extract_monomial_exprs(N_syms[i], X, DX, t_sym, rules_vals)
-        append!(monomial_deg, degs)
-        append!(monomial_time_dep, tds)
-        append!(monomial_coeffs, cs)
-        any(hvs) && (has_vel_nl = true)
-    end
     max_deg = maximum(monomial_deg; init=1)
-
-    sym_map_mon, slp_tp_mon, _ = _build_slp_sym_map(tp_params, Num[], rules)
-    mon_exprs = if isempty(monomial_coeffs)
-        SLP.Expression[SLP.Expression(0.0)]
+    const_deg_coeffs = Pair{Int,Float64}[]
+    monomial_seq = if isempty(monomial_coeffs)
+        _EMPTY_SLP_SEQ
+    elseif monomial_all_const
+        deg_map = Dict{Int,Float64}()
+        for idx in eachindex(monomial_deg)
+            d_val = monomial_deg[idx]
+            deg_map[d_val] = get(deg_map, d_val, 0.0) + monomial_const_vals[idx]
+        end
+        for kv in deg_map
+            push!(const_deg_coeffs, kv)
+        end
+        sort!(const_deg_coeffs; by=first)
+        _EMPTY_SLP_SEQ
     else
-        SLP.Expression[_symbolic_to_slp(c, sym_map_mon) for c in monomial_coeffs]
+        sym_map_mon, slp_tp_mon, _ = _build_slp_sym_map(tp_params, Num[], rules)
+        mon_exprs = SLP.Expression[
+            _symbolic_to_slp(c, sym_map_mon) for c in monomial_coeffs
+        ]
+        SLP.build_instruction_sequence_from_expressions(
+            mon_exprs, slp_tp_mon, SLP.Expression[], false
+        )
     end
-    monomial_seq = SLP.SystemSpec(mon_exprs, slp_tp_mon, SLP.Expression[]).eval_sequence
 
-    # Ansatz frequencies (of swept) and cosine/sine amplitudes (of free_syms) packed into 2 sequences
-    ansatz_subs = Dict{Num,Num}(v => remove_brackets(v) for v in get_variables(eom))
+    # Ansatz frequencies (of swept) and cosine/sine amplitudes (of free_syms)
     ansatz_offsets = Vector{Int}(undef, n + 1)
     freq_nums = Num[]
     cs_nums = Num[]
@@ -413,35 +579,106 @@ function _build_ode_verifier(res::Result)
         comps = eom.ansatz[xvar]
         for c in comps
             push!(freq_nums, c.frequency)
-            push!(cs_nums, substitute_all(c.cosine, ansatz_subs))
-            push!(cs_nums, substitute_all(c.sine, ansatz_subs))
+            push!(cs_nums, c.cosine)
+            push!(cs_nums, c.sine)
         end
         ansatz_offsets[j + 1] = length(freq_nums) + 1
     end
 
-    sym_map_f, slp_swept_f, _ = _build_slp_sym_map(swept_syms, Num[], rules)
-    freq_exprs = SLP.Expression[_symbolic_to_slp(e, sym_map_f) for e in freq_nums]
-    ansatz_freq_seq =
-        SLP.SystemSpec(freq_exprs, slp_swept_f, SLP.Expression[]).eval_sequence
+    swept_idx_map = Dict{Symbol,Int}()
+    for (i, s) in enumerate(swept_syms)
+        swept_idx_map[_slp_var_symbol(s)] = i
+    end
+    freq_direct = true
+    freq_swept_idx = Vector{Int}(undef, length(freq_nums))
+    freq_scale = Vector{Float64}(undef, length(freq_nums))
+    for (i, fn) in enumerate(freq_nums)
+        ok, sidx, sc = _try_parse_linear_freq(fn, swept_idx_map, rules_vals)
+        if ok
+            freq_swept_idx[i] = sidx
+            freq_scale[i] = sc
+        else
+            freq_direct = false
+            break
+        end
+    end
+    ansatz_freq_seq = if freq_direct
+        _EMPTY_SLP_SEQ
+    else
+        sym_map_f, slp_swept_f, _ = _build_slp_sym_map(swept_syms, Num[], rules)
+        freq_exprs = SLP.Expression[_symbolic_to_slp(e, sym_map_f) for e in freq_nums]
+        SLP.build_instruction_sequence_from_expressions(
+            freq_exprs, slp_swept_f, SLP.Expression[], false
+        )
+    end
 
-    sym_map_cs, slp_free_cs, _ = _build_slp_sym_map(free_syms, Num[], rules)
-    cs_exprs = SLP.Expression[_symbolic_to_slp(e, sym_map_cs) for e in cs_nums]
-    ansatz_cs_seq = SLP.SystemSpec(cs_exprs, slp_free_cs, SLP.Expression[]).eval_sequence
+    free_idx_map = Dict{Symbol,Int}()
+    for (i, s) in enumerate(free_syms)
+        free_idx_map[_slp_var_symbol(s)] = i
+    end
+    cs_direct = true
+    cs_direct_idx = Vector{Int}(undef, length(cs_nums))
+    for (i, cn) in enumerate(cs_nums)
+        if _is_symbolic_zero(cn)
+            cs_direct_idx[i] = 0
+        else
+            u = unwrap(cn)
+            if !SymbolicUtils.iscall(u)
+                idx = get(free_idx_map, Symbol(u), 0)
+                if idx > 0
+                    cs_direct_idx[i] = idx
+                else
+                    cs_direct = false
+                    break
+                end
+            elseif SymbolicUtils.isterm(u) &&
+                !(SymbolicUtils.operation(u) isa Symbolics.Differential)
+                idx = get(free_idx_map, Symbol(SymbolicUtils.operation(u)), 0)
+                if idx > 0
+                    cs_direct_idx[i] = idx
+                else
+                    cs_direct = false
+                    break
+                end
+            else
+                cs_direct = false
+                break
+            end
+        end
+    end
+    ansatz_cs_seq = if cs_direct
+        _EMPTY_SLP_SEQ
+    else
+        sym_map_cs, slp_free_cs, _ = _build_slp_sym_map(free_syms, Num[], rules)
+        cs_exprs = SLP.Expression[_symbolic_to_slp(e, sym_map_cs) for e in cs_nums]
+        SLP.build_instruction_sequence_from_expressions(
+            cs_exprs, slp_free_cs, SLP.Expression[], false
+        )
+    end
 
     return _ODEVerifier(
         n,
         has_vel_nl,
+        linear_time_dep,
         max_deg,
         length(swept_syms),
         length(free_syms),
         M_is_const,
         M_const,
         M_seq,
+        N_eval_seq,
         N_jac_seq,
+        monomial_all_const,
+        const_deg_coeffs,
         monomial_seq,
         monomial_deg,
         monomial_time_dep,
+        freq_direct,
+        freq_swept_idx,
+        freq_scale,
         ansatz_freq_seq,
+        cs_direct,
+        cs_direct_idx,
         ansatz_cs_seq,
         ansatz_offsets,
     )
@@ -450,6 +687,7 @@ end
 # Per-task reusable workspace (zero interpreter / buffer reallocation across points and branches)
 mutable struct _CertWorkspace
     M_interp::SLP.Interpreter{Vector{Float64}}
+    N_eval_interp::SLP.Interpreter{Vector{Float64}}
     N_interp::SLP.Interpreter{Vector{Float64}}
     mon_interp::SLP.Interpreter{Vector{Float64}}
     freq_interp::SLP.Interpreter{Vector{Float64}}
@@ -465,21 +703,28 @@ mutable struct _CertWorkspace
     C_avg::Matrix{Float64}
     K_avg::Matrix{Float64}
     freqs_buf::Vector{Float64}
+    harm_ks::Vector{Int}
     cs_buf::Vector{Float64}
     mon_buf::Vector{Float64}
     Lk_buf::Matrix{ComplexF64}
+    ipiv_n::Vector{BlasInt}
     rhs_n::Vector{ComplexF64}
     tail_L_inv_mats::Array{ComplexF64,3}
     # Dynamic buffers resized lazily when (N_fft, Kmax, M_cert) grows
     grid_buf::Matrix{Float64}
+    grid_res::Matrix{Float64}
     hat_re::Matrix{Float64}
     hat_im::Matrix{Float64}
+    hat_res_re::Matrix{Float64}
+    hat_res_im::Matrix{Float64}
     F_hat::Matrix{ComplexF64}
     Q_x::Array{ComplexF64,3}
     Q_dx::Array{ComplexF64,3}
     F_R_vec::Vector{Float64}
+    F_R_backup::Vector{Float64}
     DF_R::Matrix{Float64}
     DF_work::Matrix{Float64}
+    ipiv::Vector{BlasInt}
     da_buf::Vector{Float64}
     A_R::Matrix{Float64}
     col_vec::Vector{Float64}
@@ -488,6 +733,10 @@ mutable struct _CertWorkspace
     W_t2f::Matrix{Float64}
     t2f_wl::Vector{Float64}
     tail_idx::Vector{Int}
+    cx_re::Matrix{Float64}
+    cx_im::Matrix{Float64}
+    kw_buf::Vector{Float64}
+    kw2_buf::Vector{Float64}
     a_bar::Matrix{ComplexF64}
     a_cur::Matrix{ComplexF64}
     a_next::Matrix{ComplexF64}
@@ -500,6 +749,7 @@ function _CertWorkspace(v::_ODEVerifier)
     n_mon = max(1, length(v.monomial_deg))
     return _CertWorkspace(
         SLP.Interpreter(Vector{Float64}, v.M_seq),
+        SLP.Interpreter(Vector{Float64}, v.N_eval_seq),
         SLP.Interpreter(Vector{Float64}, v.N_jac_seq),
         SLP.Interpreter(Vector{Float64}, v.monomial_seq),
         SLP.Interpreter(Vector{Float64}, v.ansatz_freq_seq),
@@ -514,11 +764,16 @@ function _CertWorkspace(v::_ODEVerifier)
         Matrix{Float64}(undef, n, n),
         Matrix{Float64}(undef, n, n),
         Vector{Float64}(undef, n_comp),
+        Vector{Int}(undef, n_comp),
         Vector{Float64}(undef, 2 * n_comp),
         Vector{Float64}(undef, n_mon),
         Matrix{ComplexF64}(undef, n, n),
+        Vector{BlasInt}(undef, n),
         Vector{ComplexF64}(undef, n),
         Array{ComplexF64,3}(undef, 0, 0, 0),
+        Matrix{Float64}(undef, 0, 0),
+        Matrix{Float64}(undef, 0, 0),
+        Matrix{Float64}(undef, 0, 0),
         Matrix{Float64}(undef, 0, 0),
         Matrix{Float64}(undef, 0, 0),
         Matrix{Float64}(undef, 0, 0),
@@ -526,8 +781,10 @@ function _CertWorkspace(v::_ODEVerifier)
         Array{ComplexF64,3}(undef, 0, 0, 0),
         Array{ComplexF64,3}(undef, 0, 0, 0),
         Vector{Float64}(undef, 0),
+        Vector{Float64}(undef, 0),
         Matrix{Float64}(undef, 0, 0),
         Matrix{Float64}(undef, 0, 0),
+        Vector{BlasInt}(undef, 0),
         Vector{Float64}(undef, 0),
         Matrix{Float64}(undef, 0, 0),
         Vector{Float64}(undef, 0),
@@ -536,6 +793,10 @@ function _CertWorkspace(v::_ODEVerifier)
         Matrix{Float64}(undef, 0, 0),
         Vector{Float64}(undef, 0),
         Int[],
+        Matrix{Float64}(undef, 0, 0),
+        Matrix{Float64}(undef, 0, 0),
+        Vector{Float64}(undef, 0),
+        Vector{Float64}(undef, 0),
         Matrix{ComplexF64}(undef, 0, 0),
         Matrix{ComplexF64}(undef, 0, 0),
         Matrix{ComplexF64}(undef, 0, 0),
@@ -556,10 +817,15 @@ function _ensure_cert_buffers!(
     end
     if size(ws.grid_buf) != (N_fft, ncols)
         ws.grid_buf = Matrix{Float64}(undef, N_fft, ncols)
+        ws.grid_res = Matrix{Float64}(undef, N_fft, n)
     end
     if size(ws.hat_re) != (Kmax + 1, ncols)
         ws.hat_re = Matrix{Float64}(undef, Kmax + 1, ncols)
         ws.hat_im = Matrix{Float64}(undef, Kmax + 1, ncols)
+    end
+    if size(ws.hat_res_re) != (M_cert + 1, n)
+        ws.hat_res_re = Matrix{Float64}(undef, M_cert + 1, n)
+        ws.hat_res_im = Matrix{Float64}(undef, M_cert + 1, n)
     end
     if size(ws.F_hat) != (Kmax + 1, n)
         ws.F_hat = Matrix{ComplexF64}(undef, Kmax + 1, n)
@@ -568,18 +834,33 @@ function _ensure_cert_buffers!(
     end
     if length(ws.F_R_vec) != N_fin
         ws.F_R_vec = Vector{Float64}(undef, N_fin)
+        ws.F_R_backup = Vector{Float64}(undef, N_fin)
         ws.DF_R = Matrix{Float64}(undef, N_fin, N_fin)
         ws.DF_work = Matrix{Float64}(undef, N_fin, N_fin)
+        ws.ipiv = Vector{BlasInt}(undef, N_fin)
         ws.da_buf = Vector{Float64}(undef, N_fin)
         ws.A_R = Matrix{Float64}(undef, N_fin, N_fin)
         ws.col_vec = Vector{Float64}(undef, N_fin)
         ws.mapped_vec = Vector{Float64}(undef, N_fin)
+    end
+    max_t2f_active = Kmax * n
+    need_t2f_cols = 2 * max_t2f_active
+    if size(ws.U_t2f, 1) != N_fin || size(ws.U_t2f, 2) < need_t2f_cols
+        ws.U_t2f = Matrix{Float64}(undef, N_fin, need_t2f_cols)
+        ws.W_t2f = Matrix{Float64}(undef, N_fin, need_t2f_cols)
+    end
+    if length(ws.t2f_wl) < max_t2f_active
+        resize!(ws.t2f_wl, max_t2f_active)
     end
     if size(ws.a_bar) != (M_cert + 1, n)
         ws.a_bar = Matrix{ComplexF64}(undef, M_cert + 1, n)
         ws.a_cur = Matrix{ComplexF64}(undef, M_cert + 1, n)
         ws.a_next = Matrix{ComplexF64}(undef, M_cert + 1, n)
         ws.kept_modes = BitMatrix(undef, M_cert + 1, n)
+        ws.cx_re = Matrix{Float64}(undef, M_cert, n)
+        ws.cx_im = Matrix{Float64}(undef, M_cert, n)
+        ws.kw_buf = Vector{Float64}(undef, M_cert)
+        ws.kw2_buf = Vector{Float64}(undef, M_cert)
     end
     return nothing
 end
@@ -606,13 +887,35 @@ function _mat_l1_norm(A::AbstractMatrix)
     return best
 end
 
-# Rigorous upper bound on sup_{|k| > M_cert} ||L(k)^{-1}||_1 (and optionally |k|ω ||L(k)^{-1}||_1)
-function _tail_inverse_bound(
+@inline function _fast_hypot(x::Float64, y::Float64)::Float64
+    s = muladd(x, x, y * y)
+    s == 0.0 && return 0.0
+    return (s > 1e-290 && s < 1e290) ? sqrt(s) : hypot(x, y)
+end
+
+@inline _fast_abs(z::ComplexF64)::Float64 = _fast_hypot(real(z), imag(z))
+
+# Exact smallest singular value of a 2x2 real or complex matrix without LAPACK allocation
+@inline function _min_svdval_2x2(a, b, c, d)::Float64
+    f2 = abs2(a) + abs2(b) + abs2(c) + abs2(d)
+    f2 == 0.0 && return 0.0
+    det_abs = abs(a * d - b * c)
+    det_abs == 0.0 && return 0.0
+    disc = f2 * f2 - 4.0 * det_abs * det_abs
+    s1_sq = 0.5 * (f2 + (disc > 0.0 ? sqrt(disc) : 0.0))
+    return det_abs / sqrt(s1_sq)
+end
+
+# Rigorous upper bound on sup_{|k| > M_cert} ||L(k)^{-1}||_1 (and optionally |k|ω ||L(k)^{-1}||_1).
+# For n == 2, also populates ws.tail_L_inv_mats in the same zero-allocation pass.
+function _tail_inverse_bound_and_cache!(
+    ws::_CertWorkspace,
     M::Matrix{Float64},
     C::Matrix{Float64},
     K::Matrix{Float64},
     ω::Float64,
-    M_cert::Int;
+    M_cert::Int,
+    Kmax::Int;
     weight_vel::Bool=false,
 )
     n = size(M, 1)
@@ -659,6 +962,83 @@ function _tail_inverse_bound(
         end
     end
 
+    # Closed-form 2x2 fast path (zero allocations, zero LAPACK, fills tail_L_inv_mats in one pass)
+    if n == 2
+        @inbounds begin
+            m11, m21, m12, m22 = M[1, 1], M[2, 1], M[1, 2], M[2, 2]
+            c11, c21, c12, c22 = C[1, 1], C[2, 1], C[1, 2], C[2, 2]
+            k11, k21, k12, k22 = K[1, 1], K[2, 1], K[1, 2], K[2, 2]
+        end
+        zero_M = (m11 == 0.0 && m21 == 0.0 && m12 == 0.0 && m22 == 0.0)
+        if zero_M
+            _min_svdval_2x2(c11, c12, c21, c22) < 1e-13 && return Inf
+            inv_det = 1.0 / (c11 * c22 - c12 * c21)
+            ci11, ci12 = c22 * inv_det, -c12 * inv_det
+            ci21, ci22 = -c21 * inv_det, c11 * inv_det
+            Cinv_norm = max(abs(ci11) + abs(ci21), abs(ci12) + abs(ci22))
+            ck11 = ci11 * k11 + ci12 * k21
+            ck21 = ci21 * k11 + ci22 * k21
+            ck12 = ci11 * k12 + ci12 * k22
+            ck22 = ci21 * k12 + ci22 * k22
+            μ0 = max(abs(ck11) + abs(ck21), abs(ck12) + abs(ck22))
+            K_asym = max(M_cert + 1, ceil(Int, 2.0 * μ0 / ω) + 1)
+            asym = weight_vel ? 2.0 * Cinv_norm : 2.0 * Cinv_norm / ((K_asym + 1) * ω)
+        else
+            _min_svdval_2x2(m11, m12, m21, m22) < 1e-13 && return Inf
+            inv_det = 1.0 / (m11 * m22 - m12 * m21)
+            mi11, mi12 = m22 * inv_det, -m12 * inv_det
+            mi21, mi22 = -m21 * inv_det, m11 * inv_det
+            Minv_norm = max(abs(mi11) + abs(mi21), abs(mi12) + abs(mi22))
+            mc11 = mi11 * c11 + mi12 * c21
+            mc21 = mi21 * c11 + mi22 * c21
+            mc12 = mi11 * c12 + mi12 * c22
+            mc22 = mi21 * c12 + mi22 * c22
+            μ1 = max(abs(mc11) + abs(mc21), abs(mc12) + abs(mc22))
+            mk11 = mi11 * k11 + mi12 * k21
+            mk21 = mi21 * k11 + mi22 * k21
+            mk12 = mi11 * k12 + mi12 * k22
+            mk22 = mi21 * k12 + mi22 * k22
+            μ0 = max(abs(mk11) + abs(mk21), abs(mk12) + abs(mk22))
+            k_req = ceil(Int, (μ1 + sqrt(μ1^2 + 2.0 * μ0)) / ω) + 1
+            K_asym = max(M_cert + 1, k_req)
+            k_next = K_asym + 1
+            w_asym = weight_vel ? max(1.0, k_next * ω) : 1.0
+            asym = w_asym * 2.0 * Minv_norm / ((k_next * ω)^2)
+        end
+        bound = 0.0
+        L_inv_mats = ws.tail_L_inv_mats
+        K_loop_hi = max(K_asym, Kmax)
+        @inbounds for k in (M_cert + 1):K_loop_hi
+            kw = k * ω
+            kw2 = -(kw * kw)
+            a11 = complex(kw2 * m11 + k11, kw * c11)
+            a21 = complex(kw2 * m21 + k21, kw * c21)
+            a12 = complex(kw2 * m12 + k12, kw * c12)
+            a22 = complex(kw2 * m22 + k22, kw * c22)
+            _min_svdval_2x2(a11, a12, a21, a22) < 1e-13 && return Inf
+            inv_d = inv(a11 * a22 - a12 * a21)
+            i11 = a22 * inv_d
+            i21 = -a21 * inv_d
+            i12 = -a12 * inv_d
+            i22 = a11 * inv_d
+            if k <= Kmax
+                idx = k - M_cert
+                L_inv_mats[1, 1, idx] = i11
+                L_inv_mats[2, 1, idx] = i21
+                L_inv_mats[1, 2, idx] = i12
+                L_inv_mats[2, 2, idx] = i22
+            end
+            if k <= K_asym
+                w = weight_vel ? max(1.0, kw) : 1.0
+                n1 = max(abs(i11) + abs(i21), abs(i12) + abs(i22))
+                val = w * n1
+                val > bound && (bound = val)
+            end
+        end
+        return max(bound, asym)
+    end
+
+    # General n >= 3 path
     L(k) = (-(k * ω)^2) .* M .+ (im * k * ω) .* C .+ K
     if all(iszero, M)
         minimum(svdvals(C)) < 1e-13 && return Inf
@@ -666,15 +1046,7 @@ function _tail_inverse_bound(
         Cinv_norm = _mat_l1_norm(Cinv)
         μ0 = _mat_l1_norm(Cinv * K)
         K_asym = max(M_cert + 1, ceil(Int, 2 * μ0 / ω) + 1)
-        bound = 0.0
-        for k in (M_cert + 1):K_asym
-            Lk = L(k)
-            minimum(svdvals(Lk)) < 1e-13 && return Inf
-            w = weight_vel ? max(1.0, k * ω) : 1.0
-            bound = max(bound, w * _mat_l1_norm(inv(Lk)))
-        end
         asym = weight_vel ? 2 * Cinv_norm : 2 * Cinv_norm / ((K_asym + 1) * ω)
-        return max(bound, asym)
     else
         minimum(svdvals(M)) < 1e-13 && return Inf
         Minv = inv(M)
@@ -683,18 +1055,48 @@ function _tail_inverse_bound(
         μ0 = _mat_l1_norm(Minv * K)
         k_req = ceil(Int, (μ1 + sqrt(μ1^2 + 2 * μ0)) / ω) + 1
         K_asym = max(M_cert + 1, k_req)
-        bound = 0.0
-        for k in (M_cert + 1):K_asym
-            Lk = L(k)
-            minimum(svdvals(Lk)) < 1e-13 && return Inf
-            w = weight_vel ? max(1.0, k * ω) : 1.0
-            bound = max(bound, w * _mat_l1_norm(inv(Lk)))
-        end
         k_next = K_asym + 1
         w_asym = weight_vel ? max(1.0, k_next * ω) : 1.0
         asym = w_asym * 2 * Minv_norm / ((k_next * ω)^2)
-        return max(bound, asym)
     end
+
+    bound = 0.0
+    Lk_buf = ws.Lk_buf
+    ipiv_n = ws.ipiv_n
+    L_inv_mats = ws.tail_L_inv_mats
+    K_loop_hi = max(K_asym, Kmax)
+    for k in (M_cert + 1):K_loop_hi
+        kw = k * ω
+        kw2 = -(kw * kw)
+        @inbounds for j in 1:n, i in 1:n
+            Lk_buf[i, j] = kw2 * M[i, j] + K[i, j] + im * (kw * C[i, j])
+        end
+        if k <= K_asym
+            minimum(svdvals(Lk_buf)) < 1e-13 && return Inf
+        end
+        _, _, info = LAPACK.getrf!(Lk_buf, ipiv_n; check=false)
+        info == 0 || return Inf
+        if k <= Kmax
+            L_inv = view(L_inv_mats, :, :, k - M_cert)
+            fill!(L_inv, 0.0im)
+            @inbounds for i in 1:n
+                L_inv[i, i] = 1.0 + 0.0im
+            end
+            LAPACK.getrs!('N', Lk_buf, ipiv_n, L_inv)
+            if k <= K_asym
+                w = weight_vel ? max(1.0, kw) : 1.0
+                val = w * _mat_l1_norm(L_inv)
+                val > bound && (bound = val)
+            end
+        else
+            L_tmp = Matrix{ComplexF64}(LinearAlgebra.I, n, n)
+            LAPACK.getrs!('N', Lk_buf, ipiv_n, L_tmp)
+            w = weight_vel ? max(1.0, kw) : 1.0
+            val = w * _mat_l1_norm(L_tmp)
+            val > bound && (bound = val)
+        end
+    end
+    return max(bound, asym)
 end
 
 function _solve_radii_polynomial(
@@ -780,11 +1182,19 @@ function _prepare_point_context(
     refine::Bool,
 )::_CertPointContext
     n = v.n
-    SLP.execute!(ws.freqs_buf, ws.freq_interp, swept_vals)
+    if v.freq_direct
+        @inbounds for idx in eachindex(ws.freqs_buf)
+            sidx = v.freq_swept_idx[idx]
+            ws.freqs_buf[idx] =
+                sidx > 0 ? v.freq_scale[idx] * swept_vals[sidx] : v.freq_scale[idx]
+        end
+    else
+        SLP.execute!(ws.freqs_buf, ws.freq_interp, swept_vals)
+    end
     ω = _base_frequency(ws.freqs_buf)
 
     n_comp = length(ws.freqs_buf)
-    harm_ks = Vector{Int}(undef, n_comp)
+    harm_ks = ws.harm_ks
     M0 = 0
     @inbounds for idx in 1:n_comp
         k = round(Int, ws.freqs_buf[idx] / ω)
@@ -814,6 +1224,13 @@ function _prepare_point_context(
 
     _ensure_cert_buffers!(ws, n, M_cert, Kmax, N_fft)
 
+    # Precompute k*ω and -(k*ω)^2 once per parameter point for Fourier synthesis
+    @inbounds for k in 1:M_cert
+        kw = k * ω
+        ws.kw_buf[k] = kw
+        ws.kw2_buf[k] = -(kw * kw)
+    end
+
     # Evaluate mass matrix M and time-averaged linear matrices C_avg, K_avg at zero state
     if v.M_is_const
         copyto!(ws.M_mat, v.M_const)
@@ -825,97 +1242,89 @@ function _prepare_point_context(
     @inbounds for i in 1:v.n_swept
         ws.tp_buf[1 + i] = swept_vals[i]
     end
-    fill!(ws.C_avg, 0.0)
-    fill!(ws.K_avg, 0.0)
     J_all = ws.J_all
-    @inbounds for m in 0:(N_fft - 1)
-        ws.tp_buf[1] = m * T / N_fft
+    if !v.linear_time_dep
+        # Linear terms are time-independent: 1 evaluation instead of N_fft!
+        ws.tp_buf[1] = 0.0
         SLP.execute!(ws.N_val, J_all, ws.N_interp, ws.x_dx, ws.tp_buf)
-        for j in 1:n, i in 1:n
-            ws.K_avg[i, j] += J_all[i, j]
-            ws.C_avg[i, j] += J_all[i, n + j]
+        @inbounds for j in 1:n, i in 1:n
+            ws.K_avg[i, j] = J_all[i, j]
+            ws.C_avg[i, j] = J_all[i, n + j]
         end
+    else
+        fill!(ws.C_avg, 0.0)
+        fill!(ws.K_avg, 0.0)
+        @inbounds for m in 0:(N_fft - 1)
+            ws.tp_buf[1] = m * T / N_fft
+            SLP.execute!(ws.N_val, J_all, ws.N_interp, ws.x_dx, ws.tp_buf)
+            for j in 1:n, i in 1:n
+                ws.K_avg[i, j] += J_all[i, j]
+                ws.C_avg[i, j] += J_all[i, n + j]
+            end
+        end
+        invN = 1.0 / N_fft
+        ws.K_avg .*= invN
+        ws.C_avg .*= invN
     end
-    invN = 1.0 / N_fft
-    ws.K_avg .*= invN
-    ws.C_avg .*= invN
 
-    tail_L_inv = _tail_inverse_bound(
-        ws.M_mat, ws.C_avg, ws.K_avg, ω, M_cert; weight_vel=v.has_velocity_nonlinearity
+    tail_L_inv = _tail_inverse_bound_and_cache!(
+        ws,
+        ws.M_mat,
+        ws.C_avg,
+        ws.K_avg,
+        ω,
+        M_cert,
+        Kmax;
+        weight_vel=v.has_velocity_nonlinearity,
     )
 
-    # Precompute L(k)^{-1} for k = (M_cert+1):Kmax once per parameter point when n >= 2
-    if n >= 2 && isfinite(tail_L_inv)
-        Lk_buf = ws.Lk_buf
-        M_mat = ws.M_mat
-        C_avg = ws.C_avg
-        K_avg = ws.K_avg
-        L_inv_mats = ws.tail_L_inv_mats
-        @inbounds for idx in 1:(Kmax - M_cert)
-            k = M_cert + idx
-            kw = k * ω
-            kw2 = -(kw * kw)
-            for j in 1:n, i in 1:n
-                Lk_buf[i, j] = kw2 * M_mat[i, j] + K_avg[i, j] + im * (kw * C_avg[i, j])
-            end
-            L_lu = lu!(Lk_buf; check=false)
-            if !LinearAlgebra.issuccess(L_lu)
-                tail_L_inv = Inf
-                break
-            end
-            L_inv = view(L_inv_mats, :, :, idx)
-            fill!(L_inv, 0.0im)
-            for i in 1:n
-                L_inv[i, i] = 1.0 + 0.0im
-            end
-            ldiv!(L_lu, L_inv)
-        end
-    end
-
     # Compute monomial coefficient l1 bounds once per parameter point
-    deg_coeffs = Pair{Int,Float64}[]
-    n_mon = length(v.monomial_deg)
-    if n_mon > 0
-        deg_map = Dict{Int,Float64}()
-        any_td = any(v.monomial_time_dep)
-        if !any_td
-            # All nonlinear monomials are time-independent: 1 evaluation, 0 DFTs!
-            ws.tp_buf[1] = 0.0
-            SLP.execute!(ws.mon_buf, ws.mon_interp, ws.tp_buf)
-            @inbounds for idx in 1:n_mon
-                d_val = v.monomial_deg[idx]
-                deg_map[d_val] = get(deg_map, d_val, 0.0) + abs(ws.mon_buf[idx])
-            end
-        else
-            # Evaluate at all time points once for time-dependent monomials
-            c_grid = Matrix{Float64}(undef, N_fft, n_mon)
-            @inbounds for m in 0:(N_fft - 1)
-                ws.tp_buf[1] = m * T / N_fft
+    deg_coeffs = if v.monomial_is_const
+        v.const_deg_coeffs
+    else
+        dc = Pair{Int,Float64}[]
+        n_mon = length(v.monomial_deg)
+        if n_mon > 0
+            deg_map = Dict{Int,Float64}()
+            any_td = any(v.monomial_time_dep)
+            if !any_td
+                ws.tp_buf[1] = 0.0
                 SLP.execute!(ws.mon_buf, ws.mon_interp, ws.tp_buf)
-                for idx in 1:n_mon
-                    c_grid[m + 1, idx] = ws.mon_buf[idx]
+                @inbounds for idx in 1:n_mon
+                    d_val = v.monomial_deg[idx]
+                    deg_map[d_val] = get(deg_map, d_val, 0.0) + abs(ws.mon_buf[idx])
+                end
+            else
+                c_grid = Matrix{Float64}(undef, N_fft, n_mon)
+                @inbounds for m in 0:(N_fft - 1)
+                    ws.tp_buf[1] = m * T / N_fft
+                    SLP.execute!(ws.mon_buf, ws.mon_interp, ws.tp_buf)
+                    for idx in 1:n_mon
+                        c_grid[m + 1, idx] = ws.mon_buf[idx]
+                    end
+                end
+                c_hat_re = E_dft_re * c_grid
+                c_hat_im = E_dft_im * c_grid
+                @inbounds for idx in 1:n_mon
+                    c_l1 = 0.0
+                    v0 = complex(c_hat_re[1, idx], c_hat_im[1, idx])
+                    if abs(v0) > 1e-15
+                        c_l1 += abs(real(v0))
+                    end
+                    for k in 1:Kmax
+                        av = _fast_hypot(c_hat_re[k + 1, idx], c_hat_im[k + 1, idx])
+                        av > 1e-15 && (c_l1 += 2.0 * av)
+                    end
+                    d_val = v.monomial_deg[idx]
+                    deg_map[d_val] = get(deg_map, d_val, 0.0) + c_l1
                 end
             end
-            c_hat_re = E_dft_re * c_grid
-            c_hat_im = E_dft_im * c_grid
-            @inbounds for idx in 1:n_mon
-                c_l1 = 0.0
-                v0 = complex(c_hat_re[1, idx], c_hat_im[1, idx])
-                if abs(v0) > 1e-15
-                    c_l1 += abs(real(v0))
-                end
-                for k in 1:Kmax
-                    av = hypot(c_hat_re[k + 1, idx], c_hat_im[k + 1, idx])
-                    av > 1e-15 && (c_l1 += 2.0 * av)
-                end
-                d_val = v.monomial_deg[idx]
-                deg_map[d_val] = get(deg_map, d_val, 0.0) + c_l1
+            for kv in deg_map
+                push!(dc, kv)
             end
+            sort!(dc; by=first)
         end
-        for kv in deg_map
-            push!(deg_coeffs, kv)
-        end
-        sort!(deg_coeffs; by=first)
+        dc
     end
 
     return _CertPointContext(
@@ -941,29 +1350,169 @@ function _compute_dft_range!(
     k_start = k_lo == 0 ? 1 : k_lo
     if k_lo == 0
         @inbounds for i in 1:n
-            v0 = complex(hat_re[1, i], hat_im[1, i])
-            F_hat[1, i] = abs(v0) > 1e-15 ? complex(real(v0)) : 0.0im
+            r0 = hat_re[1, i]
+            i0 = hat_im[1, i]
+            F_hat[1, i] = muladd(r0, r0, i0 * i0) > 1e-30 ? complex(r0) : 0.0im
         end
     end
     @inbounds for i in 1:n, k in k_start:k_hi
-        vk = complex(hat_re[k + 1, i], hat_im[k + 1, i])
-        F_hat[k + 1, i] = abs(vk) > 1e-15 ? vk : 0.0im
+        rk = hat_re[k + 1, i]
+        ik = hat_im[k + 1, i]
+        F_hat[k + 1, i] = muladd(rk, rk, ik * ik) > 1e-30 ? complex(rk, ik) : 0.0im
     end
     col_x = n
     col_dx = n + n * n
     @inbounds for j in 1:n, i in 1:n
         off = (j - 1) * n + i
+        cx = col_x + off
+        cdx = col_dx + off
         if k_lo == 0
-            vx0 = complex(hat_re[1, col_x + off], hat_im[1, col_x + off])
-            Q_x[1, i, j] = abs(vx0) > 1e-15 ? complex(real(vx0)) : 0.0im
-            vdx0 = complex(hat_re[1, col_dx + off], hat_im[1, col_dx + off])
-            Q_dx[1, i, j] = abs(vdx0) > 1e-15 ? complex(real(vdx0)) : 0.0im
+            rx0 = hat_re[1, cx]
+            ix0 = hat_im[1, cx]
+            Q_x[1, i, j] = muladd(rx0, rx0, ix0 * ix0) > 1e-30 ? complex(rx0) : 0.0im
+            rdx0 = hat_re[1, cdx]
+            idx0 = hat_im[1, cdx]
+            Q_dx[1, i, j] = muladd(rdx0, rdx0, idx0 * idx0) > 1e-30 ? complex(rdx0) : 0.0im
         end
         for k in k_start:k_hi
-            vxk = complex(hat_re[k + 1, col_x + off], hat_im[k + 1, col_x + off])
-            Q_x[k + 1, i, j] = abs(vxk) > 1e-15 ? vxk : 0.0im
-            vdxk = complex(hat_re[k + 1, col_dx + off], hat_im[k + 1, col_dx + off])
-            Q_dx[k + 1, i, j] = abs(vdxk) > 1e-15 ? vdxk : 0.0im
+            rxk = hat_re[k + 1, cx]
+            ixk = hat_im[k + 1, cx]
+            Q_x[k + 1, i, j] =
+                muladd(rxk, rxk, ixk * ixk) > 1e-30 ? complex(rxk, ixk) : 0.0im
+            rdxk = hat_re[k + 1, cdx]
+            idxk = hat_im[k + 1, cdx]
+            Q_dx[k + 1, i, j] =
+                muladd(rdxk, rdxk, idxk * idxk) > 1e-30 ? complex(rdxk, idxk) : 0.0im
+        end
+    end
+    return nothing
+end
+
+function _prepare_synth_coeffs!(
+    ws::_CertWorkspace, a_cur::Matrix{ComplexF64}, n::Int, M_cert::Int, N_fft::Int
+)::Int
+    max_k = 0
+    @inbounds for j in 1:n, k in M_cert:-1:0
+        if !iszero(a_cur[k + 1, j])
+            k > max_k && (max_k = k)
+            break
+        end
+    end
+    s2N = 2.0 * N_fft
+    cx_re = ws.cx_re
+    cx_im = ws.cx_im
+    @inbounds for j in 1:n, k in 1:max_k
+        ak = a_cur[k + 1, j]
+        cx_re[k, j] = s2N * real(ak)
+        cx_im[k, j] = s2N * imag(ak)
+    end
+    return max_k
+end
+
+# Residual-only assembly: evaluates N_eval_interp (no Jacobian), computes DFT only for
+# rows 0:M_cert and n columns, and writes ws.F_R_vec.
+function _assemble_fourier_residual!(
+    v::_ODEVerifier,
+    ws::_CertWorkspace,
+    a_cur::Matrix{ComplexF64},
+    ctx::_CertPointContext,
+    swept_vals::Vector{Float64},
+)
+    n = v.n
+    ω = ctx.ω
+    M_cert = ctx.M_cert
+    N_fft = ctx.N_fft
+    E_dft_re = ctx.E_dft_re
+    E_dft_im = ctx.E_dft_im
+    dt = (2π / ω) / N_fft
+    M_mat = ws.M_mat
+    grid_res = ws.grid_res
+    x_dx = ws.x_dx
+    ddx_t = ws.ddx_t
+    tp_buf = ws.tp_buf
+    N_val = ws.N_val
+    cx_re = ws.cx_re
+    cx_im = ws.cx_im
+    kw_buf = ws.kw_buf
+    kw2_buf = ws.kw2_buf
+
+    @inbounds for i in 1:v.n_swept
+        tp_buf[1 + i] = swept_vals[i]
+    end
+
+    max_k = _prepare_synth_coeffs!(ws, a_cur, n, M_cert, N_fft)
+
+    @inbounds for m in 0:(N_fft - 1)
+        tp_buf[1] = m * dt
+        mp1 = m + 1
+        for j in 1:n
+            xv = real(a_cur[1, j])
+            dxv = 0.0
+            ddxv = 0.0
+            @simd for k in 1:max_k
+                er = E_dft_re[k + 1, mp1]
+                ei = E_dft_im[k + 1, mp1]
+                cr = cx_re[k, j]
+                ci = cx_im[k, j]
+                re2 = muladd(cr, er, ci * ei)
+                im2 = muladd(ci, er, -cr * ei)
+                xv += re2
+                dxv = muladd(-kw_buf[k], im2, dxv)
+                ddxv = muladd(kw2_buf[k], re2, ddxv)
+            end
+            x_dx[j] = xv
+            x_dx[n + j] = dxv
+            ddx_t[j] = ddxv
+        end
+
+        SLP.execute!(N_val, ws.N_eval_interp, x_dx, tp_buf)
+        for i in 1:n
+            acc = N_val[i]
+            for j in 1:n
+                acc += M_mat[i, j] * ddx_t[j]
+            end
+            grid_res[mp1, i] = acc
+        end
+    end
+
+    hat_res_re = ws.hat_res_re
+    hat_res_im = ws.hat_res_im
+    if n == 1
+        @inbounds for r in 1:(M_cert + 1)
+            hat_res_re[r, 1] = 0.0
+            hat_res_im[r, 1] = 0.0
+        end
+        @inbounds for m in 1:N_fft
+            g = grid_res[m, 1]
+            @simd for r in 1:(M_cert + 1)
+                hat_res_re[r, 1] = muladd(E_dft_re[r, m], g, hat_res_re[r, 1])
+                hat_res_im[r, 1] = muladd(E_dft_im[r, m], g, hat_res_im[r, 1])
+            end
+        end
+    else
+        rows = 1:(M_cert + 1)
+        mul!(hat_res_re, view(E_dft_re, rows, :), grid_res)
+        mul!(hat_res_im, view(E_dft_im, rows, :), grid_res)
+    end
+
+    F_R_vec = ws.F_R_vec
+    @inbounds for i in 1:n
+        v0 = hat_res_re[1, i]
+        F_R_vec[i] = abs(v0) > 1e-15 ? v0 : 0.0
+    end
+    @inbounds for k in 1:M_cert
+        rc = (2 * k - 1) * n
+        rs = 2 * k * n
+        for i in 1:n
+            fr = hat_res_re[k + 1, i]
+            fi = hat_res_im[k + 1, i]
+            if muladd(fr, fr, fi * fi) > 1e-30
+                F_R_vec[rc + i] = _SQRT2 * fr
+                F_R_vec[rs + i] = _SQRT2 * fi
+            else
+                F_R_vec[rc + i] = 0.0
+                F_R_vec[rs + i] = 0.0
+            end
         end
     end
     return nothing
@@ -984,7 +1533,7 @@ function _assemble_fourier_system!(
     N_fft = ctx.N_fft
     E_dft_re = ctx.E_dft_re
     E_dft_im = ctx.E_dft_im
-    T = 2π / ω
+    dt = (2π / ω) / N_fft
     M_mat = ws.M_mat
     C_avg = ws.C_avg
     K_avg = ws.K_avg
@@ -994,41 +1543,34 @@ function _assemble_fourier_system!(
     tp_buf = ws.tp_buf
     N_val = ws.N_val
     J_all = ws.J_all
+    cx_re = ws.cx_re
+    cx_im = ws.cx_im
+    kw_buf = ws.kw_buf
+    kw2_buf = ws.kw2_buf
 
     @inbounds for i in 1:v.n_swept
         tp_buf[1 + i] = swept_vals[i]
     end
 
-    # Track nonzero modes k in 0:M_cert per variable to avoid scanning zeros
-    max_k = 0
-    @inbounds for j in 1:n, k in M_cert:-1:0
-        if !iszero(a_cur[k + 1, j])
-            k > max_k && (max_k = k)
-            break
-        end
-    end
+    max_k = _prepare_synth_coeffs!(ws, a_cur, n, M_cert, N_fft)
 
     @inbounds for m in 0:(N_fft - 1)
-        tm = m * T / N_fft
-        tp_buf[1] = tm
+        tp_buf[1] = m * dt
+        mp1 = m + 1
         for j in 1:n
             xv = real(a_cur[1, j])
             dxv = 0.0
             ddxv = 0.0
-            for k in 1:max_k
-                ak = a_cur[k + 1, j]
-                iszero(ak) && continue
-                # conj(E_dft[k+1, m+1]) * N_fft = exp(+i k ω tm)
-                er = E_dft_re[k + 1, m + 1] * N_fft
-                ei = -E_dft_im[k + 1, m + 1] * N_fft
-                ar = real(ak)
-                ai = imag(ak)
-                re_t = ar * er - ai * ei
-                im_t = ar * ei + ai * er
-                kw = k * ω
-                xv += 2.0 * re_t
-                dxv += -2.0 * kw * im_t
-                ddxv += -2.0 * (kw * kw) * re_t
+            @simd for k in 1:max_k
+                er = E_dft_re[k + 1, mp1]
+                ei = E_dft_im[k + 1, mp1]
+                cr = cx_re[k, j]
+                ci = cx_im[k, j]
+                re2 = muladd(cr, er, ci * ei)
+                im2 = muladd(ci, er, -cr * ei)
+                xv += re2
+                dxv = muladd(-kw_buf[k], im2, dxv)
+                ddxv = muladd(kw2_buf[k], re2, ddxv)
             end
             x_dx[j] = xv
             x_dx[n + j] = dxv
@@ -1041,14 +1583,14 @@ function _assemble_fourier_system!(
             for j in 1:n
                 acc += M_mat[i, j] * ddx_t[j]
             end
-            grid_buf[m + 1, i] = acc
+            grid_buf[mp1, i] = acc
         end
         col_x = n
         col_dx = n + n * n
         for j in 1:n, i in 1:n
             off = (j - 1) * n + i
-            grid_buf[m + 1, col_x + off] = J_all[i, j] - K_avg[i, j]
-            grid_buf[m + 1, col_dx + off] = J_all[i, n + j] - C_avg[i, j]
+            grid_buf[mp1, col_x + off] = J_all[i, j] - K_avg[i, j]
+            grid_buf[mp1, col_dx + off] = J_all[i, n + j] - C_avg[i, j]
         end
     end
 
@@ -1186,8 +1728,10 @@ function _fourier_newton_refine!(
 
     copyto!(ws.a_cur, ws.a_bar)
     _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals; full_dft=false)
+    df_fresh = true
 
-    # Stage 1a: Lyapunov-Schmidt tail warm-start (2 frozen-kept steps) in real Fourier basis
+    # Stage 1a: Lyapunov-Schmidt tail warm-start (up to 2 frozen-kept steps) in real Fourier basis.
+    # Factor DF_tail once and evaluate residual-only F(a_next) to avoid full Jacobian re-assembly.
     tail_idx = ws.tail_idx
     empty!(tail_idx)
     @inbounds for j in 1:n
@@ -1205,27 +1749,35 @@ function _fourier_newton_refine!(
     end
     da = ws.da_buf
     DF_work = ws.DF_work
+    ipiv = ws.ipiv
+    F_R_vec = ws.F_R_vec
+    F_R_backup = ws.F_R_backup
     if !isempty(tail_idx)
         ntail = length(tail_idx)
         F_tail = view(ws.col_vec, 1:ntail)
         DF_tail = view(DF_work, 1:ntail, 1:ntail)
+        ipiv_tail = view(ipiv, 1:ntail)
+        tail_lu_ready = false
         for _ in 1:2
             tail_sq = 0.0
             @inbounds for (ti, idx) in enumerate(tail_idx)
-                v_i = ws.F_R_vec[idx]
+                v_i = F_R_vec[idx]
                 F_tail[ti] = v_i
                 tail_sq += v_i * v_i
             end
             tail_norm = sqrt(tail_sq)
             tail_norm < 1e-10 && break
-            @inbounds for (cj, idx_j) in enumerate(tail_idx),
-                (ci, idx_i) in enumerate(tail_idx)
+            if !tail_lu_ready
+                @inbounds for (cj, idx_j) in enumerate(tail_idx),
+                    (ci, idx_i) in enumerate(tail_idx)
 
-                DF_tail[ci, cj] = ws.DF_R[idx_i, idx_j]
+                    DF_tail[ci, cj] = ws.DF_R[idx_i, idx_j]
+                end
+                _, _, info = LAPACK.getrf!(DF_tail, ipiv_tail; check=false)
+                info == 0 || break
+                tail_lu_ready = true
             end
-            DF_tail_lu = lu!(DF_tail; check=false)
-            LinearAlgebra.issuccess(DF_tail_lu) || break
-            ldiv!(DF_tail_lu, F_tail)
+            LAPACK.getrs!('N', DF_tail, ipiv_tail, F_tail)
             all(isfinite, F_tail) || break
             da_norm = sqrt(sum(abs2, F_tail))
             step = da_norm > 1.0 ? 1.0 / da_norm : 1.0
@@ -1233,51 +1785,103 @@ function _fourier_newton_refine!(
             @inbounds for (ti, idx) in enumerate(tail_idx)
                 da[idx] = F_tail[ti]
             end
+            copyto!(F_R_backup, F_R_vec)
             _apply_newton_step!(ws.a_next, ws.a_cur, da, step, n, M_cert)
-            _assemble_fourier_system!(v, ws, ws.a_next, ctx, swept_vals; full_dft=false)
-            new_tail_norm = sqrt(sum(idx -> abs2(ws.F_R_vec[idx]), tail_idx))
-            if new_tail_norm < tail_norm
+            _assemble_fourier_residual!(v, ws, ws.a_next, ctx, swept_vals)
+            new_tail_sq = 0.0
+            @inbounds for idx in tail_idx
+                v_i = F_R_vec[idx]
+                new_tail_sq += v_i * v_i
+            end
+            if sqrt(new_tail_sq) < tail_norm
                 copyto!(ws.a_cur, ws.a_next)
+                df_fresh = false
             else
-                _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals; full_dft=false)
+                copyto!(F_R_vec, F_R_backup)
                 break
             end
         end
     end
 
-    for _ in 1:maxiter
-        res_norm = sqrt(sum(abs2, ws.F_R_vec))
-        res_norm < 1e-10 && break
-        copyto!(DF_work, ws.DF_R)
-        F_lu = lu!(DF_work; check=false)
-        LinearAlgebra.issuccess(F_lu) || return false
-        copyto!(da, ws.F_R_vec)
-        ldiv!(F_lu, da)
+    # Stage 1b: Chord-accelerated Newton in real Fourier basis.
+    # Reuse the already-assembled DF_R(a_bar) for the first factorization rather than
+    # re-assembling immediately after Stage 1a; refresh DF_R immediately if contraction slows.
+    res_norm = sqrt(sum(abs2, F_R_vec))
+    have_df = true
+    lu_ready = false
+    full_iters = 0
+    chord_since_lu = 0
+    while res_norm >= 1e-10 && full_iters < maxiter
+        if !lu_ready
+            if !have_df
+                _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals; full_dft=false)
+                df_fresh = true
+                have_df = true
+                res_norm = sqrt(sum(abs2, F_R_vec))
+                res_norm < 1e-10 && break
+            end
+            copyto!(DF_work, ws.DF_R)
+            _, _, info = LAPACK.getrf!(DF_work, ipiv; check=false)
+            info == 0 || return false
+            lu_ready = true
+            full_iters += 1
+            chord_since_lu = df_fresh ? 0 : 1
+        end
+
+        copyto!(da, F_R_vec)
+        LAPACK.getrs!('N', DF_work, ipiv, da)
         all(isfinite, da) || return false
         da_norm = sqrt(sum(abs2, da))
         step = da_norm > 1.0 ? 1.0 / da_norm : 1.0
 
+        copyto!(F_R_backup, F_R_vec)
         _apply_newton_step!(ws.a_next, ws.a_cur, da, step, n, M_cert)
-        _assemble_fourier_system!(v, ws, ws.a_next, ctx, swept_vals; full_dft=false)
-        if sqrt(sum(abs2, ws.F_R_vec)) > 5.0 * res_norm + 1e-8
+        _assemble_fourier_residual!(v, ws, ws.a_next, ctx, swept_vals)
+        new_res = sqrt(sum(abs2, F_R_vec))
+
+        if new_res > 5.0 * res_norm + 1e-8
+            if chord_since_lu > 0
+                # Stale chord Jacobian caused overshoot: reject step and refresh exact DF_R
+                copyto!(F_R_vec, F_R_backup)
+                lu_ready = false
+                have_df = false
+                continue
+            end
             step *= 0.5
             _apply_newton_step!(ws.a_next, ws.a_cur, da, step, n, M_cert)
-            _assemble_fourier_system!(v, ws, ws.a_next, ctx, swept_vals; full_dft=false)
+            _assemble_fourier_residual!(v, ws, ws.a_next, ctx, swept_vals)
+            new_res = sqrt(sum(abs2, F_R_vec))
         end
+
         copyto!(ws.a_cur, ws.a_next)
+        df_fresh = false
         # Divergence guard: sum of |a_k| over k in -M_cert:M_cert
         @inbounds for j in 1:n
-            s = abs(ws.a_cur[1, j])
+            s = _fast_abs(ws.a_cur[1, j])
             for k in 1:M_cert
-                s += 2.0 * abs(ws.a_cur[k + 1, j])
+                s += 2.0 * _fast_abs(ws.a_cur[k + 1, j])
             end
             s > 1e3 && return false
         end
+
+        if new_res < 1e-10
+            res_norm = new_res
+            break
+        end
+        if new_res < 0.25 * res_norm && chord_since_lu < 4
+            chord_since_lu += 1
+        else
+            lu_ready = false
+            have_df = false
+        end
+        res_norm = new_res
     end
 
-    sqrt(sum(abs2, ws.F_R_vec)) < 1e-8 || return false
-    # Finish high-frequency DFT rows (K_newton+1):Kmax directly from cached ws.grid_buf
-    if K_newton < Kmax
+    res_norm < 1e-8 || return false
+    # Assemble exact full-bandwidth Fourier system at the converged orbit for rigorous bounds
+    if !df_fresh
+        _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals; full_dft=true)
+    elseif K_newton < Kmax
         _compute_dft_range!(ws, ctx, n, K_newton + 1, Kmax)
     end
     return true
@@ -1287,9 +1891,9 @@ function _orbit_distance(a1::Matrix{ComplexF64}, a2::Matrix{ComplexF64})
     nr, nc = size(a1)
     d = 0.0
     @inbounds for j in 1:nc
-        d += abs(a1[1, j] - a2[1, j])
+        d += _fast_abs(a1[1, j] - a2[1, j])
         for k in 2:nr
-            d += 2.0 * abs(a1[k, j] - a2[k, j])
+            d += 2.0 * _fast_abs(a1[k, j] - a2[k, j])
         end
     end
     return d
@@ -1313,7 +1917,14 @@ function _certify_branch!(
     isfinite(ctx.tail_L_inv) || return (false, Inf, Inf)
 
     # 1. Reconstruct Fourier candidate a_bar from ansatz amplitudes
-    SLP.execute!(ws.cs_buf, ws.cs_interp, free_vals)
+    if v.cs_direct
+        @inbounds for idx in eachindex(ws.cs_buf)
+            fidx = v.cs_direct_idx[idx]
+            ws.cs_buf[idx] = fidx > 0 ? free_vals[fidx] : 0.0
+        end
+    else
+        SLP.execute!(ws.cs_buf, ws.cs_interp, free_vals)
+    end
     fill!(ws.a_bar, 0.0im)
     fill!(ws.kept_modes, false)
     @inbounds for j in 1:n
@@ -1363,15 +1974,15 @@ function _certify_branch!(
         _assemble_fourier_system!(v, ws, ws.a_cur, ctx, swept_vals)
     end
 
-    # 3. Invert real DF_R via Float64 LU into ws.A_R
-    F_lu = lu!(ws.DF_R; check=false)
-    LinearAlgebra.issuccess(F_lu) || return (false, Inf, Inf)
+    # 3. Invert real DF_R via zero-allocation Float64 LAPACK LU into ws.A_R
+    _, _, info = LAPACK.getrf!(ws.DF_R, ws.ipiv; check=false)
+    info == 0 || return (false, Inf, Inf)
     A_R = ws.A_R
     fill!(A_R, 0.0)
     @inbounds for i in 1:N_fin
         A_R[i, i] = 1.0
     end
-    ldiv!(F_lu, A_R)
+    LAPACK.getrs!('N', ws.DF_R, ws.ipiv, A_R)
     all(isfinite, A_R) || return (false, Inf, Inf)
 
     has_vel = v.has_velocity_nonlinearity
@@ -1411,7 +2022,7 @@ function _certify_branch!(
         rs = 2 * k * n
         s = 0.0
         for i in 1:n
-            s += hypot(AF_R[rc + i], AF_R[rs + i])
+            s += _fast_hypot(AF_R[rc + i], AF_R[rs + i])
         end
         # Both +k and -k have modulus hypot(y_c, y_s) / sqrt(2), so sum is sqrt(2) * hypot
         Y0_fin += _SQRT2 * wk * s
@@ -1559,14 +2170,6 @@ function _certify_branch!(
         l_hi = min(M_cert + Kmax, M_cert + max_q_nz_k)
         max_active = (l_hi - M_cert) * n
         if max_active > 0
-            need_cols = 2 * max_active
-            if size(ws.U_t2f, 1) != N_fin || size(ws.U_t2f, 2) < need_cols
-                ws.U_t2f = Matrix{Float64}(undef, N_fin, need_cols)
-                ws.W_t2f = Matrix{Float64}(undef, N_fin, need_cols)
-            end
-            if length(ws.t2f_wl) < max_active
-                resize!(ws.t2f_wl, max_active)
-            end
             U_t2f = ws.U_t2f
             t2f_wl = ws.t2f_wl
             ncol = 0
@@ -1645,7 +2248,7 @@ function _certify_branch!(
                     c_im = c_re + 1
                     s = 0.0
                     for i in 1:n
-                        s += hypot(W_t2f[i, c_re], W_t2f[i, c_im])
+                        s += _fast_hypot(W_t2f[i, c_re], W_t2f[i, c_im])
                     end
                     for k in 1:M_cert
                         wk = has_vel ? max(1.0, k * ω) : 1.0
@@ -1657,7 +2260,9 @@ function _certify_branch!(
                             wci = W_t2f[rc + i, c_im]
                             wsr = W_t2f[rs + i, c_re]
                             wsi = W_t2f[rs + i, c_im]
-                            sk += hypot(wcr - wsi, wci + wsr) + hypot(wcr + wsi, wci - wsr)
+                            sk +=
+                                _fast_hypot(wcr - wsi, wci + wsr) +
+                                _fast_hypot(wcr + wsi, wci - wsr)
                         end
                         s += wk * _INV_SQRT2 * sk
                     end
@@ -1673,14 +2278,14 @@ function _certify_branch!(
         @inbounds for j in 1:n
             s = 0.0
             for i in 1:n
-                s += abs(Q_x[1, i, j])
+                s += _fast_abs(Q_x[1, i, j])
                 for k in 1:max_q_nz_k
-                    s += 2.0 * abs(Q_x[k + 1, i, j])
+                    s += 2.0 * _fast_abs(Q_x[k + 1, i, j])
                 end
                 if has_vel
-                    s += abs(Q_dx[1, i, j])
+                    s += _fast_abs(Q_dx[1, i, j])
                     for k in 1:max_q_nz_k
-                        s += 2.0 * abs(Q_dx[k + 1, i, j])
+                        s += 2.0 * _fast_abs(Q_dx[k + 1, i, j])
                     end
                 else
                     # Check if Q_dx has any nonzero entry
@@ -1712,7 +2317,7 @@ function _certify_branch!(
             rs = 2 * k * n
             sk = 0.0
             for i in 1:n
-                sk += hypot(A_R[rc + i, j], A_R[rs + i, j])
+                sk += _fast_hypot(A_R[rc + i, j], A_R[rs + i, j])
             end
             s += _SQRT2 * wk * sk
         end
@@ -1727,7 +2332,7 @@ function _certify_branch!(
             col_s = cs + j
             s = 0.0
             for i in 1:n
-                s += hypot(A_R[i, col_c], A_R[i, col_s])
+                s += _fast_hypot(A_R[i, col_c], A_R[i, col_s])
             end
             s *= _INV_SQRT2
             for k in 1:M_cert
@@ -1741,8 +2346,8 @@ function _certify_branch!(
                     acc_s = A_R[rc + i, col_s]
                     acs_s = A_R[rs + i, col_s]
                     sk +=
-                        hypot(acc_c + acs_s, acs_c - acc_s) +
-                        hypot(acc_c - acs_s, acs_c + acc_s)
+                        _fast_hypot(acc_c + acs_s, acs_c - acc_s) +
+                        _fast_hypot(acc_c - acs_s, acs_c + acc_s)
                 end
                 s += 0.5 * wk * sk
             end
@@ -1754,10 +2359,10 @@ function _certify_branch!(
     # 7. ||a_cert||_X and radii polynomial
     a_norm = 0.0
     @inbounds for j in 1:n
-        a_norm += abs(ws.a_cur[1, j])
+        a_norm += _fast_abs(ws.a_cur[1, j])
         for k in 1:M_cert
             wk = has_vel ? max(1.0, k * ω) : 1.0
-            a_norm += 2.0 * wk * abs(ws.a_cur[k + 1, j])
+            a_norm += 2.0 * wk * _fast_abs(ws.a_cur[k + 1, j])
         end
     end
 

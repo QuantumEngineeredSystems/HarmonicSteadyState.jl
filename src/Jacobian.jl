@@ -24,20 +24,18 @@ rearranged Jacobian was cheap and wins outright everywhere else.
 """
 function _compile_Jacobian(
     eom::HarmonicEquation,
-    soltype::DataType,
+    ::Type{SolT},
     swept::OrderedDict,
     fixed::OrderedDict;
     backend=nothing,
-)
+) where {SolT}
     sym_order = _free_symbols(eom, swept)
     if any(hv -> hv.kind == LimitCycleFrequency, eom.variables)
-        return JacobianFunction(soltype)(eom.jacobian) # already a compiled gauge-fixed function, see LimitCycles
+        return JacobianFunction(SolT)(eom.jacobian) # already a compiled gauge-fixed function, see LimitCycles
     elseif isnothing(backend)
         return get_implicit_Jacobian(eom; sym_order, rules=fixed)
     else
-        return JacobianFunction(soltype)(
-            get_ad_Jacobian(eom; sym_order, rules=fixed, backend)
-        )
+        return JacobianFunction(SolT)(get_ad_Jacobian(eom; sym_order, rules=fixed, backend))
     end
 end
 

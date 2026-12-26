@@ -401,9 +401,11 @@ end
     sym_map, slp_vars, _ = _build_slp_sym_map(free_symbols, Num[], rules)
     slp_expr = _try_symbolic_to_slp(parsed, sym_map)
     if !isnothing(slp_expr)
-        spec = SLP.SystemSpec(SLP.Expression[slp_expr], slp_vars, SLP.Expression[])
+        seq = SLP.build_instruction_sequence_from_expressions(
+            SLP.Expression[slp_expr], slp_vars, SLP.Expression[], false
+        )
         is_cplx = _rules_has_complex(rules) || _expr_has_complex(parsed)
-        return _SLPScalar(spec.eval_sequence, length(free_symbols), is_cplx)
+        return _SLPScalar(seq, length(free_symbols), is_cplx)
     end
     subbed = substitute_all(parsed, rules)
     fn = Symbolics.build_function(subbed, free_symbols; expression=Val(false))
@@ -425,21 +427,21 @@ function _build_substituted(expr::String, rules, free_symbols)
                     _ast_has_complex(ex.args[2]) ||
                     _ast_has_complex(ex.args[3])
                 if !is_cplx || op_code >= 0x05
-                    spec = SLP.SystemSpec(
-                        SLP.Expression[lhs, rhs], slp_vars, SLP.Expression[]
+                    seq = SLP.build_instruction_sequence_from_expressions(
+                        SLP.Expression[lhs, rhs], slp_vars, SLP.Expression[], false
                     )
-                    return _SLPComparison(
-                        spec.eval_sequence, length(free_symbols), is_cplx, op_code
-                    )
+                    return _SLPComparison(seq, length(free_symbols), is_cplx, op_code)
                 end
             end
         end
     end
     slp_expr = _try_ast_to_slp(ex, sym_map)
     if !isnothing(slp_expr)
-        spec = SLP.SystemSpec(SLP.Expression[slp_expr], slp_vars, SLP.Expression[])
+        seq = SLP.build_instruction_sequence_from_expressions(
+            SLP.Expression[slp_expr], slp_vars, SLP.Expression[], false
+        )
         is_cplx = _rules_has_complex(rules) || _ast_has_complex(ex)
-        return _SLPScalar(spec.eval_sequence, length(free_symbols), is_cplx)
+        return _SLPScalar(seq, length(free_symbols), is_cplx)
     end
     return _build_substituted_symbolics_fallback(expr, rules, free_symbols)
 end

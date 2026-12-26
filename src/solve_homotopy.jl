@@ -269,9 +269,34 @@ If length(order) < length(array), the remaining positions are kept.
 """
 function _reorder_nested(a::Array, order::Vector{Int})
     a[1] isa Union{Array,BitVector} || return a
-    order =
-        length(order) == length(a[1]) ? order : vcat(order, setdiff(1:length(a[1]), order)) # pad if needed
-    return [el[order] for el in a]
+    n = length(a[1])
+    ord = if length(order) < n
+        full = Vector{Int}(undef, n)
+        copyto!(full, 1, order, 1, length(order))
+        pos = length(order)
+        for i in 1:n
+            if !(i in order)
+                pos += 1
+                full[pos] = i
+            end
+        end
+        full
+    else
+        order
+    end
+    is_id = true
+    @inbounds for i in 1:n
+        if ord[i] != i
+            is_id = false
+            break
+        end
+    end
+    is_id && return a
+    out = similar(a)
+    @inbounds for i in eachindex(a, out)
+        out[i] = a[i][ord]
+    end
+    return out
 end
 
 """
@@ -436,20 +461,21 @@ function _apply_wirtinger(
     length(exprs_uv) == length(vars_uv) || return fixed_sys, false
 
     vars_zw = copy(vars_uv)
-    subs_pairs = Vector{Pair{HC.Expression,HC.Expression}}(undef, 2 * length(wt.pairs))
+    subs_dict = Dict{HC.Expression,HC.Expression}()
+    sizehint!(subs_dict, 2 * length(wt.pairs))
     paired = falses(length(vars_uv))
     for (k, (i, j)) in enumerate(wt.pairs)
         zk = HC.variable(Symbol(:__hss_z_, k))
         wk = HC.variable(Symbol(:__hss_w_, k))
         vars_zw[i] = zk
         vars_zw[j] = wk
-        subs_pairs[2 * k - 1] = vars_uv[i] => (zk + wk) / 2
-        subs_pairs[2 * k] = vars_uv[j] => (zk - wk) / (2im)
+        subs_dict[vars_uv[i]] = (zk + wk) / 2
+        subs_dict[vars_uv[j]] = (zk - wk) / (2im)
         paired[i] = true
         paired[j] = true
     end
 
-    subbed = HC.Expression[HC.subs(e, subs_pairs...) for e in exprs_uv]
+    subbed = HC.subs(exprs_uv, subs_dict)
     exprs_zw = Vector{HC.Expression}(undef, length(subbed))
     for (i, j) in wt.pairs
         ei, ej = subbed[i], subbed[j]
