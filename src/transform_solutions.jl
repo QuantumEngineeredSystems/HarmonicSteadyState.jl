@@ -51,6 +51,50 @@ function get_variable_solutions(
     return vcat(sol, swept_params)
 end
 
+function _transform_solutions_kernel!(
+    transformed,
+    res::Result{D,S},
+    func,
+    pars,
+    n_vars::Int,
+    n_pars::Int,
+    branches,
+    realify::Bool,
+) where {D,S}
+    batches = collect(
+        Iterators.partition(
+            CartesianIndices(res.solutions),
+            max(1, ceil(Int, length(res.solutions) / Threads.nthreads())),
+        ),
+    )
+    Threads.@threads for batch in batches
+        _vals = Vector{S}(undef, n_vars + n_pars)
+        _rvals = realify ? Vector{real(S)}(undef, n_vars + n_pars) : nothing
+        for idx in batch
+            @inbounds for i in 1:n_pars
+                _vals[n_vars + i] = pars[i][idx[i]]
+            end
+            sols_idx = res.solutions[idx]
+            tr_idx = transformed[idx]
+            for (k, branch) in enumerate(branches)
+                sol_b = sols_idx[branch]
+                @inbounds for j in 1:n_vars
+                    _vals[j] = sol_b[j]
+                end
+                if !isnothing(_rvals)
+                    @inbounds for j in eachindex(_vals)
+                        _rvals[j] = real(_vals[j])
+                    end
+                    tr_idx[k] = func(_rvals)
+                else
+                    tr_idx[k] = func(_vals)
+                end
+            end
+        end
+    end
+    return transformed
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -61,35 +105,23 @@ Additional substitution rules can be specified in `rules` in the format `("a" =>
 function transform_solutions(
     res::Result{D,S}, func; branches=1:branch_count(res), realify=false
 ) where {D,S}
-    # preallocate an array for the numerical values, rewrite parts of it
-    # when looping through the solutions
     pars = collect(values(res.swept_parameters))
     n_vars = length(get_variables(res))
     n_pars = length(pars)
-    vtype = if isa(Base.invokelatest(func, rand(Float64, n_vars + n_pars)), Bool)
-        BitVector
-    else
-        Vector{S}
-    end
+    probe = Base.invokelatest(func, rand(Float64, n_vars + n_pars))
+    vtype = isa(probe, Bool) ? BitVector : Vector{S}
     transformed = _similar(vtype, res; branches)
-    f = realify ? v -> real.(v) : identity
-    batches = Iterators.partition(
-        CartesianIndices(res.solutions),
-        ceil(Int, length(res.solutions) / Threads.nthreads()),
+    return Base.invokelatest(
+        _transform_solutions_kernel!,
+        transformed,
+        res,
+        func,
+        pars,
+        n_vars,
+        n_pars,
+        branches,
+        realify,
     )
-    Threads.@threads for batch in collect(batches)
-        _vals = Vector{S}(undef, n_vars + n_pars)
-        for idx in batch # TODO: use get_variable_solutions
-            for i in 1:length(idx) # param values are common to all branches
-                _vals[end - n_pars + i] = pars[i][idx[i]]
-            end
-            for (k, branch) in enumerate(branches)
-                _vals[1:n_vars] .= res.solutions[idx][branch]
-                transformed[idx][k] = Base.invokelatest(func, f(_vals)) # beware, func may be mutating
-            end
-        end
-    end
-    return transformed
 end
 
 function transform_solutions(res::Result, f::String; rules=Dict(), kwargs...)
