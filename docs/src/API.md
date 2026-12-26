@@ -26,6 +26,8 @@ HarmonicSteadyState.HomotopyContinuationMethod
 WarmUp
 TotalDegree
 Polyhedral
+Monodromy
+CoordinateMode
 ```
 
 ## Analyze solutions
