@@ -540,22 +540,21 @@ end
 
 function _filter_hb_physical_chunk!(
     verifier::_ODEVerifier,
-    solutions::Array{Vector{Vector{S}},D},
+    solutions::Store,
     phys_class::Array{BitVector,D},
     pars::Vector{Vector{P}},
     n_vars::Int,
     n_pars::Int,
-    n_branches::Int,
     start_idx::Int,
     stride::Int,
     n_pts::Int,
-) where {D,S,P}
+) where {D,Store<:AbstractArray,P}
     cart = CartesianIndices(solutions)
     ws_fast = _CertWorkspace(verifier)
     ws_ref = nothing
     swept_vals = Vector{Float64}(undef, n_pars)
     free_vals = Vector{Float64}(undef, n_vars + n_pars)
-    point_verified = BitVector(undef, n_branches)
+    point_verified = BitVector()
     certified_orbits = Tuple{Int,Matrix{ComplexF64},Float64,Float64}[]
     pending = Int[]
     pending_full = Int[]
@@ -589,10 +588,12 @@ function _filter_hb_physical_chunk!(
 
         empty!(certified_orbits)
         empty!(pending)
-        fill!(point_verified, false)
         sols_idx = solutions[lin]
+        n_b = length(sols_idx)
+        resize!(point_verified, n_b)
+        fill!(point_verified, false)
 
-        for b in 1:n_branches
+        for b in 1:n_b
             phys_idx[b] || continue
             sol_b = sols_idx[b]
             @inbounds for j in 1:n_vars
@@ -667,19 +668,18 @@ function _filter_hb_physical!(res::Result)
     n_vars = length(get_variables(res))
     n_pars = length(pars)
     phys_class = res.classes["physical"]
-    n_branches = branch_count(res)
     sols = res.solutions
 
     n_pts = length(sols)
     nt = min(Threads.nthreads(), n_pts)
     if nt <= 1
         _filter_hb_physical_chunk!(
-            verifier, sols, phys_class, pars, n_vars, n_pars, n_branches, 1, 1, n_pts
+            verifier, sols, phys_class, pars, n_vars, n_pars, 1, 1, n_pts
         )
     else
         Threads.@threads for tid in 1:nt
             _filter_hb_physical_chunk!(
-                verifier, sols, phys_class, pars, n_vars, n_pars, n_branches, tid, nt, n_pts
+                verifier, sols, phys_class, pars, n_vars, n_pars, tid, nt, n_pts
             )
         end
     end
@@ -688,19 +688,18 @@ end
 
 function _certify_solutions_chunk!(
     verifier::_ODEVerifier,
-    solutions::Array{Vector{Vector{S}},D},
+    solutions::Store,
     verified::Array{BitVector,D},
     radii::Array{Vector{Float64},D},
     pars::Vector{Vector{P}},
     n_vars::Int,
     n_pars::Int,
-    n_branches::Int,
     max_harmonic::Union{Nothing,Int},
     refine::Bool,
     im_tol::Float64,
     lo::Int,
     hi::Int,
-) where {D,S,P}
+) where {D,Store<:AbstractArray,P}
     cart = CartesianIndices(solutions)
     ws = _CertWorkspace(verifier)
     swept_vals = Vector{Float64}(undef, n_pars)
@@ -712,9 +711,10 @@ function _certify_solutions_chunk!(
         sols_idx = solutions[lin]
         ver_idx = verified[lin]
         rad_idx = radii[lin]
+        n_b = length(sols_idx)
 
         has_physical = false
-        for b in 1:n_branches
+        for b in 1:n_b
             if _is_physical(sols_idx[b]; im_tol)
                 has_physical = true
                 break
@@ -734,7 +734,7 @@ function _certify_solutions_chunk!(
         ctx = _prepare_point_context(verifier, ws, swept_vals, max_harmonic, refine)
         empty!(certified_orbits)
 
-        for b in 1:n_branches
+        for b in 1:n_b
             sol = sols_idx[b]
             if !_is_physical(sol; im_tol)
                 ver_idx[b] = false
@@ -779,13 +779,12 @@ function certify_solutions!(
     pars = collect(values(res.swept_parameters))
     n_vars = length(get_variables(res))
     n_pars = length(pars)
-    n_branches = branch_count(res)
     im_tol::Float64 = something(method.im_tol, res.im_tol)
     max_harmonic = method.max_harmonic
     refine = method.refine
 
-    verified = _similar(BitVector, res)
-    radii = [fill(NaN, n_branches) for _ in CartesianIndices(res.solutions)]
+    verified = _similar_slots(BitVector, res)
+    radii = [fill(NaN, length(pt)) for pt in res.solutions]
     sols = res.solutions
 
     _run_chunks!(length(sols)) do lo, hi
@@ -797,7 +796,6 @@ function certify_solutions!(
             pars,
             n_vars,
             n_pars,
-            n_branches,
             max_harmonic,
             refine,
             im_tol,

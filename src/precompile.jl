@@ -32,6 +32,16 @@
             CompiledImplicitJacobian,
             FirstOrderSpectrum{CompiledImplicitJacobian},
             _Prob1,
+            Vector{Vector{Vector{ComplexF64}}},
+        }
+        _Res1Phys = Result{
+            1,
+            Float64,
+            Float64,
+            CompiledImplicitJacobian,
+            FirstOrderSpectrum{CompiledImplicitJacobian},
+            _Prob1,
+            Vector{PhysicalPointSolutions},
         }
 
         steady_state_pipeline =

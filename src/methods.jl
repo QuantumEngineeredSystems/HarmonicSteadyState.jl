@@ -312,13 +312,48 @@ function Monodromy(
     )
 end
 
+"""
+    AutoStart(; max_paths = 20_000_000, max_block_size = 5)
+
+Structure-aware start-system strategy for [`WarmUp`](@ref). Automatically inspects the
+polynomial system in partial Wirtinger coordinates and selects the sharpest proven-complete
+start homotopy:
+
+1. Atom-contracted Dulmage-Mendelsohn / Tarjan SCC DAG decomposition (with exact real
+   pruning across chiral/cascaded DAGs when storing physical solutions over real sweeps).
+2. Exact sweep-invariant `Aut(F)` symmetry reduction (twin cliques `S_N`, global `Z_2`
+   parity, and `S_N` cluster collapse with exact damping guard).
+3. Lazy `HomotopyContinuation.ProductStart` (`CartesianProductStarts`) for generalized
+   odd-degree balanced oscillators (`5^N` KPO, `9^N` quintic), pure non-resonant cross-Kerr
+   (`3^(N*M)`), and unconditional tree-cut DP Boundary-Pump on sparse unpumped Duffing
+   chains/trees.
+4. Wirtinger `Polyhedral` with an `O(nnz)` coordinate-zero `only_torus` screen for general
+   nonlinear, multi-harmonic, limit-cycle, and `QuantumCumulants` systems.
+
+# Fields
+$(TYPEDFIELDS)
+"""
+struct AutoStart
+    """Maximum homotopy path budget before declining with an `INCOMPLETE` certificate."""
+    max_paths::Int
+    """Maximum oscillator block size for Tree-Cut DP Boundary-Pump."""
+    max_block_size::Int
+end
+
+function AutoStart(; max_paths::Int=20_000_000, max_block_size::Int=5)
+    max_paths >= 1 || throw(ArgumentError("`max_paths` must be >= 1."))
+    max_block_size >= 1 || throw(ArgumentError("`max_block_size` must be >= 1."))
+    return AutoStart(max_paths, max_block_size)
+end
+
 _check_start_method(::HC.AbstractStartSystemAlgorithm) = nothing
 _check_start_method(::Monodromy) = nothing
+_check_start_method(::AutoStart) = nothing
 @noinline function _check_start_method(x)
     return throw(
         ArgumentError(
             "Unsupported start-system solver of type $(typeof(x)); " *
-            "expected `TotalDegree`, `Polyhedral`, or `Monodromy`.",
+            "expected `AutoStart`, `TotalDegree`, `Polyhedral`, or `Monodromy`.",
         ),
     )
 end
@@ -336,7 +371,7 @@ function _check_start_params(m::Monodromy, p::Vector{ComplexF64})
 end
 
 """
-    WarmUp(start_method=Polyhedral();
+    WarmUp(start_method=AutoStart();
            start_parameters=ComplexF64[],
            check_zero=true,
            coordinates=AutoCoordinates(),
@@ -346,11 +381,13 @@ end
            compile=HomotopyContinuation.CompileMode.INTERPRETED,
            verbose=false,
            tracker_options=HomotopyContinuation.TrackerOptions(),
-           endgame_options=HomotopyContinuation.EndgameOptions())
+           endgame_options=HomotopyContinuation.EndgameOptions(),
+           storage=AllSolutions())
 
-Solve one generic start system with `start_method` (`Polyhedral()`, `TotalDegree()`, or
-`Monodromy(...)`), then track all target sweep points via
-`HomotopyContinuation.ParameterSweep`.
+Universal smart homotopy sweep solver. Solves one generic start system using `start_method`
+([`AutoStart()`](@ref), `Polyhedral()`, `TotalDegree()`, or `Monodromy(...)`), then tracks
+all target sweep points via `HomotopyContinuation.ParameterSweep` (or streaming
+`foreach_path_view` when `storage=PhysicalOnly()`).
 
 Without explicit `start_parameters`, each non-zero parameter is drawn as a random complex
 number scaled to the largest magnitude it takes across the sweep, while parameters that are
@@ -359,14 +396,15 @@ identically zero across the sweep stay at zero.
 # Fields
 $(TYPEDFIELDS)
 """
-struct WarmUp{M,C<:AbstractCoordinates,E<:HC.AbstractExecutor} <: HomotopyContinuationMethod
+struct WarmUp{M,C<:AbstractCoordinates,E<:HC.AbstractExecutor,S<:AbstractStoragePolicy} <:
+       HomotopyContinuationMethod
     """Start-system solver used for the warm-up solve."""
     start_method::M
     """Optional start parameters for the warm-up solve."""
     start_parameters::Vector{ComplexF64}
     """Check whether the origin is an isolated root at each sweep point."""
     check_zero::Bool
-    """Coordinate formulation consulted by `Polyhedral` solves."""
+    """Coordinate formulation consulted by `Polyhedral` and `AutoStart` solves."""
     coordinates::C
     """Execution settings (`executor`, `seed`, `show_progress`) for HomotopyContinuation."""
     run::HC.RunSettings{E}
@@ -378,6 +416,8 @@ struct WarmUp{M,C<:AbstractCoordinates,E<:HC.AbstractExecutor} <: HomotopyContin
     tracker_options::HC.TrackerOptions
     """Endgame options for the parameter sweep."""
     endgame_options::HC.EndgameOptions
+    """Solution storage policy (`AllSolutions()` or `PhysicalOnly()`)."""
+    storage::S
 
     function WarmUp(
         start_method::M;
@@ -391,12 +431,13 @@ struct WarmUp{M,C<:AbstractCoordinates,E<:HC.AbstractExecutor} <: HomotopyContin
         verbose::Bool=false,
         tracker_options::HC.TrackerOptions=HC.TrackerOptions(),
         endgame_options::HC.EndgameOptions=HC.EndgameOptions(),
-    ) where {M,C<:AbstractCoordinates,E<:HC.AbstractExecutor}
+        storage::S=AllSolutions(),
+    ) where {M,C<:AbstractCoordinates,E<:HC.AbstractExecutor,S<:AbstractStoragePolicy}
         _check_start_method(start_method)
         params = ComplexF64[ComplexF64(x) for x in start_parameters]
         _check_start_params(start_method, params)
         run = HC.RunSettings(; executor, seed, show_progress)
-        return new{M,C,E}(
+        return new{M,C,E,S}(
             start_method,
             params,
             check_zero,
@@ -406,11 +447,61 @@ struct WarmUp{M,C<:AbstractCoordinates,E<:HC.AbstractExecutor} <: HomotopyContin
             verbose,
             tracker_options,
             endgame_options,
+            storage,
         )
     end
 end
 
-WarmUp(; start_method=Polyhedral(), kwargs...) = WarmUp(start_method; kwargs...)
+WarmUp(; start_method=AutoStart(), kwargs...) = WarmUp(start_method; kwargs...)
+
+"""
+    ContractiveReduction(; max_active = 5, max_boxes = 200_000, tol = 1e-10,
+                           executor = HomotopyContinuation.ThreadedExecutor(),
+                           seed = DEFAULT_SEED, show_progress = true, verbose = false)
+
+Graph-agnostic, computer-assisted proof (CAP) steady-state solver for large real nonlinear
+oscillator networks (`N = 20..1000`). Partitions variables into a small active set `A`
+(`|A| <= max_active`) and a contractive passive bath `U` certified via outward-rounded
+weighted rotated LMI (Sinkhorn + Lanczos + Rump Cholesky), eliminates `U` via the exact
+nonlinear Schur complement, and proves every real steady state in `2|A|` dimensions using
+outward-rounded Krawczyk branch-and-bound.
+
+When `A` is empty (`m = 0`), short-circuits to a single Newton solve plus outward-rounded
+uniqueness certificate (`R = 1` up to `N = 1000` in milliseconds). Returns a standard
+[`Result`](@ref) backed by [`PhysicalPointSolutions`](@ref) and a
+[`CompletenessCertificate`](@ref) with `CompletenessLevel.CERTIFIED_CAP`.
+
+# Fields
+$(TYPEDFIELDS)
+"""
+struct ContractiveReduction{E<:HC.AbstractExecutor} <: SteadyStateMethod
+    """Maximum number of active sites (`2 * max_active`-D Krawczyk ceiling; 0 for pure LMI)."""
+    max_active::Int
+    """Maximum Krawczyk branch-and-bound boxes before returning `INCOMPLETE`."""
+    max_boxes::Int
+    """Tolerance for Newton polishing and Krawczyk box separation."""
+    tol::Float64
+    """Execution settings (`executor`, `seed`, `show_progress`)."""
+    run::HC.RunSettings{E}
+    """Emit informational progress messages during the solve pipeline."""
+    verbose::Bool
+
+    function ContractiveReduction(;
+        max_active::Int=5,
+        max_boxes::Int=200_000,
+        tol::Real=1e-10,
+        executor::E=HC.ThreadedExecutor(),
+        seed::Integer=DEFAULT_SEED,
+        show_progress::Bool=true,
+        verbose::Bool=false,
+    ) where {E<:HC.AbstractExecutor}
+        max_active >= 0 || throw(ArgumentError("`max_active` must be >= 0."))
+        max_boxes >= 1 || throw(ArgumentError("`max_boxes` must be >= 1."))
+        tol > 0 || throw(ArgumentError("`tol` must be positive."))
+        run = HC.RunSettings(; executor, seed, show_progress)
+        return new{E}(max_active, max_boxes, Float64(tol), run, verbose)
+    end
+end
 
 """
     Pointwise(start_method=TotalDegree();
@@ -489,7 +580,15 @@ function Base.show(io::IO, m::WarmUp)
     println(io, "$(typeof(m)) method:")
     println(io, "Start method:   ", m.start_method)
     println(io, "Coordinates:    ", m.coordinates)
+    println(io, "Storage:        ", m.storage)
     return println(io, "Check zero:     ", m.check_zero)
+end
+
+function Base.show(io::IO, m::ContractiveReduction)
+    println(io, "$(typeof(m)) method:")
+    println(io, "Max active:     ", m.max_active)
+    println(io, "Max boxes:      ", m.max_boxes)
+    return println(io, "Tolerance:      ", m.tol)
 end
 
 function Base.show(io::IO, m::Pointwise)

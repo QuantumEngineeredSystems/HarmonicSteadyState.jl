@@ -1,7 +1,7 @@
 """
     get_steady_states(
         prob::HomotopyContinuationProblem,
-        method::HomotopyContinuationMethod=WarmUp();
+        method::SteadyStateMethod=WarmUp();
         sorting::AbstractSorting=NearestSorting(),
         classification::AbstractClassification=DefaultClassification(),
     )
@@ -15,11 +15,11 @@
     )
 
 Solve `prob` (or `eom` over `swept` with `fixed` parameters held constant) using `method`
-([`WarmUp`](@ref) or [`Pointwise`](@ref)).
+([`WarmUp`](@ref), [`Pointwise`](@ref), or [`ContractiveReduction`](@ref)).
 
 Solver execution and coordinate options (`coordinates`, `executor`, `seed`, `show_progress`,
-`compile`, `verbose`) live on `method`; Jacobian evaluation strategy (`ImplicitJacobian()`
-or `ADJacobian(backend)`) lives on [`HomotopyContinuationProblem`](@ref).
+`compile`, `verbose`, `storage`) live on `method`; Jacobian evaluation strategy
+(`ImplicitJacobian()` or `ADJacobian(backend)`) lives on [`HomotopyContinuationProblem`](@ref).
 
 ### Keyword arguments
 - `sorting`: branch-sorting strategy ([`NearestSorting()`](@ref), [`HilbertSorting()`](@ref),
@@ -29,7 +29,7 @@ or `ADJacobian(backend)`) lives on [`HomotopyContinuationProblem`](@ref).
 """
 function get_steady_states(
     prob::HomotopyContinuationProblem,
-    method::HomotopyContinuationMethod=WarmUp();
+    method::Union{HomotopyContinuationMethod,ContractiveReduction}=WarmUp();
     sorting::AbstractSorting=NearestSorting(),
     classification::AbstractClassification=DefaultClassification(),
 )
@@ -41,7 +41,7 @@ _result_im_tol(::AbstractClassification) = DEFAULT_IM_TOL
 
 function _get_steady_states(
     prob::HomotopyContinuationProblem,
-    method::HomotopyContinuationMethod,
+    method::Union{HomotopyContinuationMethod,ContractiveReduction},
     sorting::AbstractSorting,
     classification::AbstractClassification,
 )
@@ -54,8 +54,9 @@ function _get_steady_states(
     unique_fixed, input_array = _prepare_input_params(
         prob, swept_parameters, fixed_parameters
     )
+    im_tol = _result_im_tol(classification)
     method.verbose && @info "Find solutions"
-    solutions = _solve_solutions(prob, method, input_array)
+    solutions, cert = _solve_solutions(prob, method, input_array, im_tol)
 
     result = Result(
         solutions,
@@ -66,7 +67,8 @@ function _get_steady_states(
         zeros(Int64, size(solutions)...),
         prob.jacobian,
         HC.seed(method.run),
-        _result_im_tol(classification),
+        im_tol,
+        cert,
     )
 
     method.verbose && @info "Sort solutions"
@@ -80,7 +82,7 @@ end
 
 function _solve_eom_steady_states(
     eom::HarmonicEquation,
-    method::HomotopyContinuationMethod,
+    method::Union{HomotopyContinuationMethod,ContractiveReduction},
     swept::OrderedDict{Num,Vector{T}},
     fixed::OrderedDict{Num,T},
     sorting::AbstractSorting,
@@ -92,7 +94,7 @@ end
 
 function get_steady_states(
     eom::HarmonicEquation,
-    method::HomotopyContinuationMethod,
+    method::Union{HomotopyContinuationMethod,ContractiveReduction},
     @nospecialize(swept),
     @nospecialize(fixed);
     sorting::AbstractSorting=NearestSorting(),
@@ -153,14 +155,28 @@ function get_steady_states(
 end
 
 function _solve_solutions(
-    prob::HomotopyContinuationProblem, method::HomotopyContinuationMethod, input_array
+    prob::HomotopyContinuationProblem,
+    method::HomotopyContinuationMethod,
+    input_array,
+    im_tol::Float64=DEFAULT_IM_TOL,
 )
-    raw = _solve_sweep(prob, method, input_array)
-    if !any(isempty, raw)
-        return pad_solutions(raw)
+    raw, cert = _solve_sweep(prob, method, input_array, im_tol)
+    if raw isa Array{PhysicalPointSolutions}
+        return raw, cert
+    elseif !any(isempty, raw)
+        return pad_solutions(raw), cert
     elseif all(isempty, raw)
-        return raw
+        return raw, cert
     else
-        return pad_solutions(raw)
+        return pad_solutions(raw), cert
     end
+end
+
+function _solve_solutions(
+    prob::HomotopyContinuationProblem,
+    method::ContractiveReduction,
+    input_array,
+    ::Float64=DEFAULT_IM_TOL,
+)
+    return _solve_contractive_sweep(prob, method, input_array)
 end

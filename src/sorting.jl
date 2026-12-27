@@ -1,11 +1,24 @@
 _sort_solutions(solutions::Solutions(T), ::NoSorting, ::Bool) where {T} = solutions
 function _sort_solutions(
+    solutions::Array{PhysicalPointSolutions,D}, ::NoSorting, ::Bool
+) where {D}
+    return solutions
+end
+function _sort_solutions(
     solutions::Solutions(T), method::AbstractSorting, show_progress::Bool
 ) where {T}
     l = ndims(solutions)
     l == 1 && return sort_1D(solutions; show_progress)
     l == 2 && return sort_2D(solutions, method; show_progress)
     return error("do not know how to solve solution which are not 1D or 2D")
+end
+
+function _sort_solutions(
+    solutions::Array{PhysicalPointSolutions,D}, method::AbstractSorting, show_progress::Bool
+) where {D}
+    D == 1 && return _sort_physical_1D(solutions; show_progress)
+    D == 2 && return _sort_physical_2D(solutions, method; show_progress)
+    return error("do not know how to sort physical solutions with dimension $D")
 end
 
 """
@@ -560,4 +573,404 @@ function order_branches!(res::Result, order::Vector{Int})
     for key in keys(res.classes)
         res.classes[key] = _reorder_nested(res.classes[key], order)
     end
+end
+
+function order_branches!(
+    ::Result{D,Float64,P,F,Sp,Pr,Array{PhysicalPointSolutions,D}}, ::Vector{Int}
+) where {D,P,F,Sp,Pr}
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Fold-safe real Float64 branch stitching for PhysicalPointSolutions
+# ---------------------------------------------------------------------------
+
+function _exact_col_sq_dist(X::Matrix{Float64}, i::Int, Y::Matrix{Float64}, j::Int)::Float64
+    s = 0.0
+    @inbounds for r in 1:size(X, 1)
+        d = X[r, i] - Y[r, j]
+        s += d * d
+    end
+    return s
+end
+
+function _sq_dist_matrix_real(X::Matrix{Float64}, Y::Matrix{Float64})::Matrix{Float64}
+    m = size(X, 2)
+    n = size(Y, 2)
+    D = Matrix{Float64}(undef, m, n)
+    if m == 0 || n == 0
+        return D
+    end
+    if m >= 16 && n >= 16 && m <= 2000 && n <= 2000
+        # BLAS-3 GEMM with cancellation guard: recompute exact sum-of-squares when D_ij is tiny
+        mul!(D, transpose(X), Y)
+        nx = Vector{Float64}(undef, m)
+        ny = Vector{Float64}(undef, n)
+        @inbounds for i in 1:m
+            s = 0.0
+            for r in 1:size(X, 1)
+                v = X[r, i]
+                s += v * v
+            end
+            nx[i] = s
+        end
+        @inbounds for j in 1:n
+            s = 0.0
+            for r in 1:size(Y, 1)
+                v = Y[r, j]
+                s += v * v
+            end
+            ny[j] = s
+        end
+        @inbounds for j in 1:n
+            nyj = ny[j]
+            for i in 1:m
+                scale = nx[i] + nyj
+                dij = scale - 2.0 * D[i, j]
+                if dij < 1e-8 * scale || dij < 0.0
+                    dij = _exact_col_sq_dist(X, i, Y, j)
+                end
+                D[i, j] = dij
+            end
+        end
+    else
+        @inbounds for j in 1:n, i in 1:m
+            D[i, j] = _exact_col_sq_dist(X, i, Y, j)
+        end
+    end
+    return D
+end
+
+"""
+Exact minimum-weight bipartite assignment for rectangular cost matrix `C` (m x n) with
+optional unmatched edge cap `gate_sq` (implemented via augmenting paths, zero external deps).
+Returns `match_col::Vector{Int}` of length `n` where `match_col[j]` is the matched row in `1:m`
+or `0` if unmatched.
+"""
+function _min_weight_assign_gated(C::Matrix{Float64}, gate_sq::Float64)::Vector{Int}
+    m, n = size(C)
+    match_col = zeros(Int, n)
+    (m == 0 || n == 0) && return match_col
+    # Pad to square K = m + n where dummy rows/cols pay gate_sq/2 so skipping a pair costs gate_sq
+    K = max(m, n)
+    # Build K x K capped cost matrix for small problems (Hungarian / Jonker-Volgenant potential)
+    # If we allow any row/col to be unmatched at cost gate_sq, pad to (m+n) only when small,
+    # otherwise cap edge weights at gate_sq and drop edges >= gate_sq after assignment.
+    sz = m + n
+    if sz <= 64
+        A = Matrix{Float64}(undef, sz, sz)
+        @inbounds for j in 1:sz, i in 1:sz
+            if i <= m && j <= n
+                A[i, j] = min(C[i, j], gate_sq)
+            elseif i <= m && j > n
+                A[i, j] = gate_sq
+            elseif i > m && j <= n
+                A[i, j] = gate_sq
+            else
+                A[i, j] = 0.0
+            end
+        end
+        p = _hungarian_square(A)
+        @inbounds for j in 1:n
+            i = p[j]
+            if 1 <= i <= m && C[i, j] < gate_sq
+                match_col[j] = i
+            end
+        end
+        return match_col
+    end
+    # Greedy global-min fallback for large unmatched remainder
+    used_r = falses(m)
+    used_c = falses(n)
+    pairs_list = Tuple{Float64,Int,Int}[]
+    @inbounds for j in 1:n, i in 1:m
+        c = C[i, j]
+        c < gate_sq && push!(pairs_list, (c, i, j))
+    end
+    sort!(pairs_list; by=first)
+    @inbounds for (_, i, j) in pairs_list
+        if !used_r[i] && !used_c[j]
+            used_r[i] = true
+            used_c[j] = true
+            match_col[j] = i
+        end
+    end
+    return match_col
+end
+
+"""
+Exact O(N^3) shortest-augmenting-path (Hungarian) assignment on an N x N Float64 cost matrix.
+Returns `p[j] = i` (matched row for each column `j in 1:N`).
+"""
+function _hungarian_square(A::Matrix{Float64})::Vector{Int}
+    N = size(A, 1)
+    u = zeros(Float64, N + 1)
+    v = zeros(Float64, N + 1)
+    p = zeros(Int, N + 1)
+    way = zeros(Int, N + 1)
+    minv = Vector{Float64}(undef, N + 1)
+    used = falses(N + 1)
+    @inbounds for i in 1:N
+        p[1] = i
+        j0 = 1
+        fill!(minv, Inf)
+        fill!(used, false)
+        while true
+            used[j0] = true
+            i0 = p[j0]
+            delta = Inf
+            j1 = 0
+            for j in 2:(N + 1)
+                if !used[j]
+                    cur = A[i0, j - 1] - u[i0] - v[j]
+                    if cur < minv[j]
+                        minv[j] = cur
+                        way[j] = j0
+                    end
+                    if minv[j] < delta
+                        delta = minv[j]
+                        j1 = j
+                    end
+                end
+            end
+            for j in 1:(N + 1)
+                if used[j]
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else
+                    minv[j] -= delta
+                end
+            end
+            j0 = j1
+            p[j0] == 0 && break
+        end
+        while true
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+            j0 == 1 && break
+        end
+    end
+    out = Vector{Int}(undef, N)
+    @inbounds for j in 1:N
+        out[j] = p[j + 1]
+    end
+    return out
+end
+
+function _match_physical_pair(
+    prev_data::Matrix{Float64},
+    prev_bids::Vector{Int},
+    cur::PhysicalPointSolutions,
+    next_bid::Int,
+)::Tuple{PhysicalPointSolutions,Int}
+    m = size(prev_data, 2)
+    n = size(cur.data, 2)
+    if n == 0
+        return PhysicalPointSolutions(cur.data, Int[], copy(cur.orbit_sizes)), next_bid
+    end
+    if m == 0
+        bids = collect(next_bid:(next_bid + n - 1))
+        return PhysicalPointSolutions(copy(cur.data), bids, copy(cur.orbit_sizes)),
+        next_bid + n
+    end
+
+    D = _sq_dist_matrix_real(prev_data, cur.data)
+    # Adaptive fold gate: lock mutual nearest neighbors first when large, then exact Hungarian on remainder
+    # Estimate typical step scale from column minima
+    col_mins = Vector{Float64}(undef, n)
+    @inbounds for j in 1:n
+        best = Inf
+        for i in 1:m
+            d = D[i, j]
+            d < best && (best = d)
+        end
+        col_mins[j] = best
+    end
+    sorted_mins = sort(col_mins)
+    med_sq = sorted_mins[cld(n, 2)]
+    # Allow generous continuation step unless counts changed sharply; fold jumps get fresh IDs
+    max_norm_sq = 1.0
+    @inbounds for j in 1:n
+        s = 0.0
+        for r in 1:size(cur.data, 1)
+            v = cur.data[r, j]
+            s += v * v
+        end
+        s > max_norm_sq && (max_norm_sq = s)
+    end
+    gate_sq = m == n ? Inf : max(25.0 * med_sq, 0.25 * max_norm_sq, 1.0)
+
+    match_col = zeros(Int, n)
+    if m + n <= 64
+        match_col = _min_weight_assign_gated(D, gate_sq)
+    else
+        # Mutual nearest-neighbor fast pass
+        row_nn = zeros(Int, m)
+        col_nn = zeros(Int, n)
+        @inbounds for i in 1:m
+            best = Inf
+            bj = 0
+            for j in 1:n
+                d = D[i, j]
+                if d < best
+                    best = d
+                    bj = j
+                end
+            end
+            row_nn[i] = bj
+        end
+        @inbounds for j in 1:n
+            best = Inf
+            bi = 0
+            for i in 1:m
+                d = D[i, j]
+                if d < best
+                    best = d
+                    bi = i
+                end
+            end
+            col_nn[j] = bi
+        end
+        used_r = falses(m)
+        used_c = falses(n)
+        @inbounds for j in 1:n
+            i = col_nn[j]
+            if i > 0 && row_nn[i] == j && D[i, j] < gate_sq
+                match_col[j] = i
+                used_r[i] = true
+                used_c[j] = true
+            end
+        end
+        u_r = Int[i for i in 1:m if !used_r[i]]
+        u_c = Int[j for j in 1:n if !used_c[j]]
+        if !isempty(u_r) && !isempty(u_c)
+            sub_D = D[u_r, u_c]
+            sub_m = _min_weight_assign_gated(sub_D, gate_sq)
+            @inbounds for (cj, j) in enumerate(u_c)
+                ri = sub_m[cj]
+                ri > 0 && (match_col[j] = u_r[ri])
+            end
+        end
+    end
+
+    bids = Vector{Int}(undef, n)
+    cur_next = next_bid
+    @inbounds for j in 1:n
+        i = match_col[j]
+        if i > 0
+            bids[j] = prev_bids[i]
+        else
+            bids[j] = cur_next
+            cur_next += 1
+        end
+    end
+    perm = sortperm(bids)
+    sorted_bids = bids[perm]
+    sorted_data = cur.data[:, perm]
+    sorted_orbits = isempty(cur.orbit_sizes) ? Int[] : cur.orbit_sizes[perm]
+    return PhysicalPointSolutions(sorted_data, sorted_bids, sorted_orbits), cur_next
+end
+
+function _sort_physical_1D(
+    solns::Vector{PhysicalPointSolutions}; show_progress::Bool=true
+)::Vector{PhysicalPointSolutions}
+    K = length(solns)
+    K == 0 && return solns
+    out = Vector{PhysicalPointSolutions}(undef, K)
+    first_ps = solns[1]
+    n0 = length(first_ps)
+    first_bids = collect(1:n0)
+    out[1] = PhysicalPointSolutions(
+        copy(first_ps.data), first_bids, copy(first_ps.orbit_sizes)
+    )
+    next_bid = n0 + 1
+
+    bar = if show_progress && K > 1
+        Progress(K; dt=1, desc="Ordering physical branches ...", barlen=50)
+    else
+        nothing
+    end
+    for k in 2:K
+        isnothing(bar) || ProgressMeter.next!(bar)
+        prev = out[k - 1]
+        out[k], next_bid = _match_physical_pair(
+            prev.data, prev.branch_ids, solns[k], next_bid
+        )
+    end
+    return out
+end
+
+function _grid_indices_phys(sz::Tuple{Int,Int}, ::HilbertSorting)
+    Lx, Ly = sz
+    mapping = Vector{Tuple{Int,Tuple{Int,Int}}}(undef, Lx * Ly)
+    X = [0, 0]
+    k = 0
+    for j in 1:Ly, i in 1:Lx
+        k += 1
+        X[1] = i
+        X[2] = j
+        mapping[k] = (encode_hilbert(Simple2D(Int), X), (i, j))
+    end
+    sort!(mapping; by=first)
+    return Tuple{Int,Int}[el[2] for el in mapping]
+end
+
+function _grid_indices_phys(sz::Tuple{Int,Int}, ::NearestSorting)
+    Lx, Ly = sz
+    idx_pairs = Vector{Tuple{Int,Int}}(undef, Lx * Ly)
+    k = 0
+    for i in 1:Lx, j in 1:Ly
+        k += 1
+        idx_pairs[k] = (i, j)
+    end
+    return idx_pairs
+end
+
+function _sort_physical_2D(
+    solns::Matrix{PhysicalPointSolutions},
+    method::AbstractSorting=NearestSorting();
+    show_progress::Bool=true,
+)::Matrix{PhysicalPointSolutions}
+    Nx, Ny = size(solns)
+    out = Matrix{PhysicalPointSolutions}(undef, Nx, Ny)
+    isempty(solns) && return out
+    idx_pairs = _grid_indices_phys((Nx, Ny), method)
+    visited = falses(Nx, Ny)
+    i0, j0 = idx_pairs[1]
+    ps0 = solns[i0, j0]
+    n0 = length(ps0)
+    out[i0, j0] = PhysicalPointSolutions(
+        copy(ps0.data), collect(1:n0), copy(ps0.orbit_sizes)
+    )
+    visited[i0, j0] = true
+    next_bid = n0 + 1
+
+    bar = if show_progress && length(idx_pairs) > 1
+        Progress(length(idx_pairs); dt=1, desc="Ordering physical branches ...", barlen=50)
+    else
+        nothing
+    end
+    for idx in 2:length(idx_pairs)
+        isnothing(bar) || ProgressMeter.next!(bar)
+        x, y = idx_pairs[idx]
+        # Pick the visited neighbor with the most solutions (or first visited) as anchor
+        best_nx, best_ny = 0, 0
+        best_cnt = -1
+        for x2 in max(1, x - 1):min(Nx, x + 1), y2 in max(1, y - 1):min(Ny, y + 1)
+            if (x2 != x || y2 != y) && visited[x2, y2]
+                cnt = length(out[x2, y2])
+                if cnt > best_cnt
+                    best_cnt = cnt
+                    best_nx, best_ny = x2, y2
+                end
+            end
+        end
+        prev = out[best_nx, best_ny]
+        out[x, y], next_bid = _match_physical_pair(
+            prev.data, prev.branch_ids, solns[x, y], next_bid
+        )
+        visited[x, y] = true
+    end
+    return out
 end

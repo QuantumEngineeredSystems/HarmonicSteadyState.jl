@@ -96,6 +96,64 @@ function plot1D(
 
     D != 1 && error("The results are two dimensional. Consider using the `cut` keyword.")
     x = x == "default" ? string(first(keys(res.swept_parameters))) : x
+
+    # High-branch guard for PhysicalPointSolutions: avoid allocating K x n_branches NaN matrix
+    if res.solutions isa Vector{HarmonicSteadyState.PhysicalPointSolutions} &&
+        length(branches) > 64
+        p = add ? Plots.plot!() : Plots.plot()
+        fx = HarmonicSteadyState._build_substituted(x, res)
+        fy = HarmonicSteadyState._build_substituted(y, res)
+        pars = collect(values(res.swept_parameters))
+        n_vars = length(get_variables(res))
+        n_pars = length(pars)
+        pos_cls = if class == "all"
+            Vector{BitVector}[]
+        else
+            [res.classes[c] for c in HarmonicSteadyState._str_to_vec(class)]
+        end
+        neg_cls = [res.classes[c] for c in HarmonicSteadyState._str_to_vec(not_class)]
+        xs = Float64[]
+        ys = Float64[]
+        buf = Vector{Float64}(undef, n_vars + n_pars)
+        for (i, ps) in enumerate(res.solutions)
+            for p_i in 1:n_pars
+                buf[n_vars + p_i] = Float64(real(pars[p_i][i]))
+            end
+            for s in 1:length(ps)
+                ok = true
+                for cls in pos_cls
+                    cls[i][s] || (ok=false; break)
+                end
+                ok || continue
+                for cls in neg_cls
+                    cls[i][s] && (ok=false; break)
+                end
+                ok || continue
+                col = ps[s]
+                for j in 1:n_vars
+                    buf[j] = col[j]
+                end
+                vx = Float64(real(fx(buf)))
+                vy = Float64(real(fy(buf)))
+                push!(xs, vx)
+                push!(ys, vy)
+            end
+        end
+        isempty(xs) || Plots.plot!(
+            p,
+            xs,
+            ys;
+            seriestype=:scatter,
+            markersize=2,
+            markerstrokewidth=0,
+            label=false,
+            xlabel=latexify(x),
+            ylabel=latexify(y),
+            kwargs...,
+        )
+        return p
+    end
+
     X = transform_solutions(res, x; branches)
     Y = get_solutions(res, y; branches, realify=true, class, not_class)
 

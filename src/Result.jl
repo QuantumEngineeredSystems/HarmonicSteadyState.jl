@@ -8,10 +8,16 @@ $(TYPEDFIELDS)
 
 """
 mutable struct Result{
-    D,SolType<:Number,ParType<:Number,F,Spectrum,Prob<:HomotopyContinuationProblem
+    D,
+    SolType<:Number,
+    ParType<:Number,
+    F,
+    Spectrum,
+    Prob<:HomotopyContinuationProblem,
+    Store<:AbstractArray,
 }
     "The variable values of steady-state solutions."
-    solutions::Array{Vector{Vector{SolType}},D}
+    solutions::Store
     "Values of all parameters for all solutions."
     swept_parameters::OrderedDict{Num,Vector{ParType}}
     "The parameters fixed throughout the solutions."
@@ -43,6 +49,8 @@ mutable struct Result{
     seed::UInt32
     "Imaginary-part tolerance used to classify real/physical solutions."
     im_tol::Float64
+    "Machine-readable completeness audit for this solve."
+    certificate::CompletenessCertificate
 end
 
 function Result(
@@ -55,6 +63,7 @@ function Result(
     jacobian::F,
     seed::UInt32,
     im_tol::Float64=DEFAULT_IM_TOL,
+    cert::CompletenessCertificate=_default_certificate(),
 ) where {D,SolType<:Number,ParType<:Number,F,Prob<:HomotopyContinuationProblem}
     spectrum = if (isdefined(problem, :jacobian) && jacobian === problem.jacobian)
         problem.spectrum
@@ -62,7 +71,9 @@ function Result(
         FirstOrderSpectrum(jacobian)
     end
 
-    return Result{D,SolType,ParType,F,typeof(spectrum),Prob}(
+    return Result{
+        D,SolType,ParType,F,typeof(spectrum),Prob,Array{Vector{Vector{SolType}},D}
+    }(
         solutions,
         swept_parameters,
         fixed_parameters,
@@ -73,6 +84,40 @@ function Result(
         spectrum,
         seed,
         im_tol,
+        cert,
+    )
+end
+
+function Result(
+    solutions::Array{PhysicalPointSolutions,D},
+    swept_parameters::OrderedDict{Num,Vector{ParType}},
+    fixed_parameters::OrderedDict{Num,ParType},
+    problem::Prob,
+    classes::Dict{String,Array{BitVector,D}},
+    binary_labels::Array{Int64,D},
+    jacobian::F,
+    seed::UInt32,
+    im_tol::Float64=DEFAULT_IM_TOL,
+    cert::CompletenessCertificate=_default_certificate(),
+) where {D,ParType<:Number,F,Prob<:HomotopyContinuationProblem}
+    spectrum = if (isdefined(problem, :jacobian) && jacobian === problem.jacobian)
+        problem.spectrum
+    else
+        FirstOrderSpectrum(jacobian)
+    end
+
+    return Result{D,Float64,ParType,F,typeof(spectrum),Prob,Array{PhysicalPointSolutions,D}}(
+        solutions,
+        swept_parameters,
+        fixed_parameters,
+        problem,
+        classes,
+        binary_labels,
+        jacobian,
+        spectrum,
+        seed,
+        im_tol,
+        cert,
     )
 end
 
@@ -86,6 +131,7 @@ function Result(
     jacobian,
     seed,
     im_tol::Real=DEFAULT_IM_TOL,
+    cert::CompletenessCertificate=_default_certificate(),
 )
     soltype = solution_type(solutions)
     partype = parameter_type(swept_parameters, fixed_parameters)
@@ -96,7 +142,15 @@ function Result(
         FirstOrderSpectrum(jacobian)
     end
 
-    return Result{dim,soltype,partype,typeof(jacobian),typeof(spectrum),typeof(problem)}(
+    return Result{
+        dim,
+        soltype,
+        partype,
+        typeof(jacobian),
+        typeof(spectrum),
+        typeof(problem),
+        typeof(solutions),
+    }(
         solutions,
         swept_parameters,
         fixed_parameters,
@@ -107,8 +161,17 @@ function Result(
         spectrum,
         seed,
         Float64(im_tol),
+        cert,
     )
 end
+
+"""
+    certificate(res::Result) -> CompletenessCertificate
+
+Return the [`CompletenessCertificate`](@ref) recording the solver audit for `res`.
+"""
+certificate(res::Result)::CompletenessCertificate = res.certificate
+is_complete(res::Result)::Bool = is_complete(res.certificate)
 
 Symbolics.get_variables(res::Result) = get_variables(res.problem)
 
@@ -134,15 +197,25 @@ end
 
 function Base.show(io::IO, r::Result)
     println(io, "A steady state result for ", length(r.solutions), " parameter points")
-    n_branches = isempty(r.solutions) ? 0 : length(first(r.solutions))
+    n_branches = branch_count(r)
     println(io, "\nSolution branches:   ", n_branches)
     if n_branches > 0 && haskey(r.classes, "physical")
-        println(io, "   of which real:    ", count(any, get_class(r, "physical")))
+        if r.solutions isa Array{PhysicalPointSolutions}
+            println(io, "   of which real:    ", n_branches)
+        else
+            println(io, "   of which real:    ", count(any, get_class(r, "physical")))
+        end
     end
     if n_branches > 0 && haskey(r.classes, "stable")
-        println(io, "   of which stable:  ", count(any, get_class(r, "stable")))
+        if r.solutions isa Array{PhysicalPointSolutions}
+            n_stab_pts = count(any, r.classes["stable"])
+            println(io, "   pts with stable:  ", n_stab_pts)
+        else
+            println(io, "   of which stable:  ", count(any, get_class(r, "stable")))
+        end
     end
-    return println(io, "\nClasses: ", join(keys(r.classes), ", "))
+    println(io, "\nClasses: ", join(keys(r.classes), ", "))
+    return println(io, "Completeness: ", r.certificate)
 end
 
 # assume this order of variables in all compiled function (transform_solutions, Jacobians)
@@ -154,8 +227,37 @@ end
 Base.getindex(r::Result, idx) = get_single_solution(r, idx)
 Base.size(r::Result) = size(r.solutions)
 
-branch_count(r::Result) = length(r.solutions[1])
+function branch_count(r::Result)::Int
+    isempty(r.solutions) && return 0
+    return length(first(r.solutions))
+end
+
+function branch_count(
+    r::Result{D,Float64,P,F,Sp,Pr,Array{PhysicalPointSolutions,D}}
+)::Int where {D,P,F,Sp,Pr}
+    isempty(r.solutions) && return 0
+    m = 0
+    @inbounds for ps in r.solutions
+        b = _max_branch_id(ps)
+        b > m && (m = b)
+    end
+    return m
+end
+
 get_branch(r::Result, idx) = getindex.(r.solutions, idx)
+
+function get_branch(
+    r::Result{D,Float64,P,F,Sp,Pr,Array{PhysicalPointSolutions,D}}, idx::Int
+) where {D,P,F,Sp,Pr}
+    nvars = length(r.problem.variables)
+    out = Array{Vector{Float64},D}(undef, size(r.solutions))
+    @inbounds for i in eachindex(r.solutions)
+        ps = r.solutions[i]
+        slot = _branch_slot(ps, idx)
+        out[i] = slot == 0 ? fill(NaN, nvars) : Vector{Float64}(ps[slot])
+    end
+    return out
+end
 
 dimension(res::Result) = length(size(res.solutions)) # give solution dimensionality
 
@@ -175,7 +277,46 @@ Class selection done by passing `String` or `Vector{String}` as kwarg:
 - Array{Int64,D}: Sum of states after applying the specified class masks
 """
 function phase_diagram(res::Result; class="physical", not_class=[])
-    return Z = sum.(_get_mask(res, class, not_class))
+    return sum.(_get_mask(res, class, not_class))
+end
+
+function phase_diagram(
+    res::Result{D,Float64,P,F,Sp,Pr,Array{PhysicalPointSolutions,D}};
+    class="physical",
+    not_class=[],
+) where {D,P,F,Sp,Pr}
+    out = Array{Int,D}(undef, size(res.solutions))
+    if class == "all"
+        @inbounds for i in eachindex(res.solutions)
+            out[i] = length(res.solutions[i])
+        end
+        return out
+    end
+    pos_cls = [res.classes[c] for c in _str_to_vec(class)]
+    neg_cls = [res.classes[c] for c in _str_to_vec(not_class)]
+    @inbounds for i in eachindex(res.solutions)
+        r_k = length(res.solutions[i])
+        cnt = 0
+        for s in 1:r_k
+            ok = true
+            for cls in pos_cls
+                if !cls[i][s]
+                    ok = false
+                    break
+                end
+            end
+            ok || continue
+            for cls in neg_cls
+                if cls[i][s]
+                    ok = false
+                    break
+                end
+            end
+            ok && (cnt += 1)
+        end
+        out[i] = cnt
+    end
+    return out
 end
 
 function swept_parameters(res::Result{D}) where {D}
@@ -209,12 +350,46 @@ Class selection done by passing `String` or `Vector{String}` as kwarg:
   the stability criteria at each parameter value
 """
 function attractors(res::Result{D}; class="stable", not_class=[]) where {D}
-    branches = 1:branch_count(res)
     Y = _get_mask(res, class, not_class)
-
     return map(enumerate(Y)) do (idx, bools)
         return Dict(i => get_branch(res, i)[idx] for (i, bool) in pairs(bools) if bool)
-    end # map
+    end
+end
+
+function attractors(
+    res::Result{D,Float64,P,F,Sp,Pr,Array{PhysicalPointSolutions,D}};
+    class="stable",
+    not_class=[],
+) where {D,P,F,Sp,Pr}
+    pos_cls =
+        class == "all" ? Array{BitVector,D}[] : [res.classes[c] for c in _str_to_vec(class)]
+    neg_cls = [res.classes[c] for c in _str_to_vec(not_class)]
+    out = Array{Dict{Int,Vector{Float64}},D}(undef, size(res.solutions))
+    @inbounds for i in eachindex(res.solutions)
+        ps = res.solutions[i]
+        d = Dict{Int,Vector{Float64}}()
+        for s in 1:length(ps)
+            ok = true
+            for cls in pos_cls
+                if !cls[i][s]
+                    ok = false
+                    break
+                end
+            end
+            ok || continue
+            for cls in neg_cls
+                if cls[i][s]
+                    ok = false
+                    break
+                end
+            end
+            if ok
+                d[_branch_id_at_slot(ps, s)] = Vector{Float64}(ps[s])
+            end
+        end
+        out[i] = d
+    end
+    return out
 end
 
 function is_variable(res::Result, x::String)
