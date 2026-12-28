@@ -28,21 +28,11 @@ using Latexify: Latexify
             HarmonicSteadyState.PhysicalOnly,
         },
     )
-    @test all_concrete(
-        HarmonicSteadyState.ContractiveReduction{
-            HarmonicSteadyState.HomotopyContinuation.ThreadedExecutor
-        },
-    )
     @test all_concrete(HarmonicSteadyState.AutoStart)
     @test all_concrete(HarmonicSteadyState.AllSolutions)
     @test all_concrete(HarmonicSteadyState.PhysicalOnly)
     @test all_concrete(HarmonicSteadyState.CompletenessCertificate)
     @test all_concrete(HarmonicSteadyState.PhysicalPointSolutions)
-    @test all_concrete(HarmonicSteadyState.Iv)
-    @test all_concrete(HarmonicSteadyState._SiteSpec)
-    @test all_concrete(HarmonicSteadyState._ContractiveNetwork)
-    @test all_concrete(HarmonicSteadyState._LMICertificate)
-    @test all_concrete(HarmonicSteadyState._MonotoneBathEliminator)
     @test all_concrete(
         HarmonicSteadyState.Pointwise{
             HarmonicSteadyState.TotalDegree,

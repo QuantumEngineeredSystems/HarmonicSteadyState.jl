@@ -15,7 +15,7 @@
     )
 
 Solve `prob` (or `eom` over `swept` with `fixed` parameters held constant) using `method`
-([`WarmUp`](@ref), [`Pointwise`](@ref), or [`ContractiveReduction`](@ref)).
+([`WarmUp`](@ref) or [`Pointwise`](@ref)).
 
 Solver execution and coordinate options (`coordinates`, `executor`, `seed`, `show_progress`,
 `compile`, `verbose`, `storage`) live on `method`; Jacobian evaluation strategy
@@ -29,7 +29,7 @@ Solver execution and coordinate options (`coordinates`, `executor`, `seed`, `sho
 """
 function get_steady_states(
     prob::HomotopyContinuationProblem,
-    method::Union{HomotopyContinuationMethod,ContractiveReduction}=WarmUp();
+    method::HomotopyContinuationMethod=WarmUp();
     sorting::AbstractSorting=NearestSorting(),
     classification::AbstractClassification=DefaultClassification(),
 )
@@ -41,7 +41,7 @@ _result_im_tol(::AbstractClassification) = DEFAULT_IM_TOL
 
 function _get_steady_states(
     prob::HomotopyContinuationProblem,
-    method::Union{HomotopyContinuationMethod,ContractiveReduction},
+    method::HomotopyContinuationMethod,
     sorting::AbstractSorting,
     classification::AbstractClassification,
 )
@@ -82,7 +82,7 @@ end
 
 function _solve_eom_steady_states(
     eom::HarmonicEquation,
-    method::Union{HomotopyContinuationMethod,ContractiveReduction},
+    method::HomotopyContinuationMethod,
     swept::OrderedDict{Num,Vector{T}},
     fixed::OrderedDict{Num,T},
     sorting::AbstractSorting,
@@ -94,7 +94,7 @@ end
 
 function get_steady_states(
     eom::HarmonicEquation,
-    method::Union{HomotopyContinuationMethod,ContractiveReduction},
+    method::HomotopyContinuationMethod,
     @nospecialize(swept),
     @nospecialize(fixed);
     sorting::AbstractSorting=NearestSorting(),
@@ -170,13 +170,4 @@ function _solve_solutions(
     else
         return pad_solutions(raw), cert
     end
-end
-
-function _solve_solutions(
-    prob::HomotopyContinuationProblem,
-    method::ContractiveReduction,
-    input_array,
-    ::Float64=DEFAULT_IM_TOL,
-)
-    return _solve_contractive_sweep(prob, method, input_array)
 end

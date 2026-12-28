@@ -27,7 +27,6 @@ WarmUp
 AutoStart
 Pointwise
 Monodromy
-ContractiveReduction
 HarmonicSteadyState.AbstractStoragePolicy
 AllSolutions
 PhysicalOnly

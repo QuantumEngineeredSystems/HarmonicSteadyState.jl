@@ -455,55 +455,6 @@ end
 WarmUp(; start_method=AutoStart(), kwargs...) = WarmUp(start_method; kwargs...)
 
 """
-    ContractiveReduction(; max_active = 5, max_boxes = 200_000, tol = 1e-10,
-                           executor = HomotopyContinuation.ThreadedExecutor(),
-                           seed = DEFAULT_SEED, show_progress = true, verbose = false)
-
-Graph-agnostic, computer-assisted proof (CAP) steady-state solver for large real nonlinear
-oscillator networks (`N = 20..1000`). Partitions variables into a small active set `A`
-(`|A| <= max_active`) and a contractive passive bath `U` certified via outward-rounded
-weighted rotated LMI (Sinkhorn + Lanczos + Rump Cholesky), eliminates `U` via the exact
-nonlinear Schur complement, and proves every real steady state in `2|A|` dimensions using
-outward-rounded Krawczyk branch-and-bound.
-
-When `A` is empty (`m = 0`), short-circuits to a single Newton solve plus outward-rounded
-uniqueness certificate (`R = 1` up to `N = 1000` in milliseconds). Returns a standard
-[`Result`](@ref) backed by [`PhysicalPointSolutions`](@ref) and a
-[`CompletenessCertificate`](@ref) with `CompletenessLevel.CERTIFIED_CAP`.
-
-# Fields
-$(TYPEDFIELDS)
-"""
-struct ContractiveReduction{E<:HC.AbstractExecutor} <: SteadyStateMethod
-    """Maximum number of active sites (`2 * max_active`-D Krawczyk ceiling; 0 for pure LMI)."""
-    max_active::Int
-    """Maximum Krawczyk branch-and-bound boxes before returning `INCOMPLETE`."""
-    max_boxes::Int
-    """Tolerance for Newton polishing and Krawczyk box separation."""
-    tol::Float64
-    """Execution settings (`executor`, `seed`, `show_progress`)."""
-    run::HC.RunSettings{E}
-    """Emit informational progress messages during the solve pipeline."""
-    verbose::Bool
-
-    function ContractiveReduction(;
-        max_active::Int=5,
-        max_boxes::Int=200_000,
-        tol::Real=1e-10,
-        executor::E=HC.ThreadedExecutor(),
-        seed::Integer=DEFAULT_SEED,
-        show_progress::Bool=true,
-        verbose::Bool=false,
-    ) where {E<:HC.AbstractExecutor}
-        max_active >= 0 || throw(ArgumentError("`max_active` must be >= 0."))
-        max_boxes >= 1 || throw(ArgumentError("`max_boxes` must be >= 1."))
-        tol > 0 || throw(ArgumentError("`tol` must be positive."))
-        run = HC.RunSettings(; executor, seed, show_progress)
-        return new{E}(max_active, max_boxes, Float64(tol), run, verbose)
-    end
-end
-
-"""
     Pointwise(start_method=TotalDegree();
               coordinates=AutoCoordinates(),
               executor=HomotopyContinuation.ThreadedExecutor(),
@@ -582,13 +533,6 @@ function Base.show(io::IO, m::WarmUp)
     println(io, "Coordinates:    ", m.coordinates)
     println(io, "Storage:        ", m.storage)
     return println(io, "Check zero:     ", m.check_zero)
-end
-
-function Base.show(io::IO, m::ContractiveReduction)
-    println(io, "$(typeof(m)) method:")
-    println(io, "Max active:     ", m.max_active)
-    println(io, "Max boxes:      ", m.max_boxes)
-    return println(io, "Tolerance:      ", m.tol)
 end
 
 function Base.show(io::IO, m::Pointwise)

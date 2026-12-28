@@ -74,7 +74,7 @@ struct CompletenessCertificate
     method::String
     """Total homotopy paths tracked (0 for non-homotopy solvers)."""
     paths_tracked::Int64
-    """Unique finite solutions recovered (or certified real roots for `ContractiveReduction`)."""
+    """Unique finite solutions recovered."""
     unique_finite::Int64
     """Paths classified as diverging to infinity."""
     at_infinity::Int64
@@ -84,7 +84,7 @@ struct CompletenessCertificate
     unresolved_collisions::Int64
     """Number of unverified interval boxes remaining at termination."""
     boxes_unverified::Int64
-    """Certified LMI contraction margin `mu_cert` for `ContractiveReduction`, or `NaN` for `WarmUp`."""
+    """Certified contraction margin for certified real-root solvers, or `NaN` for homotopy solvers."""
     margin::Float64
 end
 

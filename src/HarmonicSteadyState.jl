@@ -67,10 +67,6 @@ include("homotopy/wirtinger.jl")
 include("homotopy/structure.jl")
 include("homotopy/monodromy.jl")
 include("homotopy/sweep.jl")
-include("contractive/interval.jl")
-include("contractive/lmi.jl")
-include("contractive/bus.jl")
-include("contractive/krawczyk.jl")
 include("homotopy/solve.jl")
 include("sorting.jl")
 include("classification.jl")
@@ -94,7 +90,6 @@ export HarmonicEquation # for Meanfield equations
 export WarmUp
 export Pointwise
 export AutoStart
-export ContractiveReduction
 export AllSolutions, PhysicalOnly
 export TotalDegree
 export Polyhedral
