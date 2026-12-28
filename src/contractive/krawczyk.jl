@@ -1,5 +1,5 @@
 # General Certified Real Nonlinear Schur-Complement + Krawczyk Branch-and-Bound Engine
-# for Solver 2 (`ContractiveReduction`). Zero external dependencies.
+# for `ContractiveReduction`. Zero external dependencies.
 
 # ---------------------------------------------------------------------------
 # Sitewise Nonlinearity Evaluators (Float64 & Outward-Rounded Iv)
@@ -1703,7 +1703,7 @@ function _solve_contractive_sweep(
             continue
         end
 
-        # Phase 2: Standard LMI failed -> Try Regime IIa Explicit Linear-Hub DecoupledFiberEliminator
+        # Phase 2: Standard LMI failed -> Try explicit linear-hub DecoupledFiberEliminator
         df_elim = _try_build_decoupled_fiber_eliminator(net, nvars)
         if !isnothing(df_elim)
             used_decoupled_fiber = true

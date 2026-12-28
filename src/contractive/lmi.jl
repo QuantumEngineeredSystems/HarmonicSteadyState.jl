@@ -1,5 +1,5 @@
-# Sitewise polynomial model extraction and < 10 ms Auto-Partitioner + Rump Cholesky LMI
-# for Solver 2 (`ContractiveReduction`). Zero external dependencies (no SparseArrays/Graphs).
+# Sitewise polynomial model extraction, Auto-Partitioner, and Rump Cholesky LMI
+# for `ContractiveReduction`. Zero external dependencies (no SparseArrays/Graphs).
 
 # Site nonlinearity type code (concrete enum, zero Symbol/Any dispatch)
 module _SiteNLKind

@@ -1,4 +1,4 @@
-# Cavity-Bus & Hybrid Sparse-Lattice+Bus Eliminators for Solver 2 (`ContractiveReduction`).
+# Cavity-bus and hybrid sparse-lattice+bus eliminators for `ContractiveReduction`.
 # Zero external dependencies; strictly concrete structs behind `_AbstractFiberEliminator`.
 
 abstract type _AbstractFiberEliminator end

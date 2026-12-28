@@ -801,7 +801,7 @@ function _prepare_start_parameters(
         return method.start_parameters
     end
     p = ComplexF64.(random_start_parameters(parameter_values, rng))
-    # Keep fixed transcendental parameters exact real to avoid cos/sin/exp overflow (Trap #9)
+    # Keep fixed transcendental parameters exact real to avoid cos/sin/exp overflow
     frozen_fixed, _ = _transcendental_param_indices(problem)
     for fi in frozen_fixed
         par = problem.parameters[fi]

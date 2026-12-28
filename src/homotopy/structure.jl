@@ -1,7 +1,7 @@
-# Structure analysis and proven-complete start-system synthesis for Solver 1 (WarmUp(AutoStart())).
+# Structure analysis and proven-complete start-system synthesis for `WarmUp(AutoStart())`.
 
 # ---------------------------------------------------------------------------
-# 1. Atom-Contracted Tarjan SCC DAG Decomposition (Trap #1: never split (z, w))
+# 1. Atom-Contracted Tarjan SCC DAG Decomposition (preserving conjugate (z, w) pairs)
 # ---------------------------------------------------------------------------
 
 struct _AtomSCC

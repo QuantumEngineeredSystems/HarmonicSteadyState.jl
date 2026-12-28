@@ -1,5 +1,5 @@
 # Zero-dependency outward-rounded IEEE-754 interval arithmetic, max-heap, and n-D Krawczyk
-# operator for Solver 2 (`ContractiveReduction`).
+# operator for `ContractiveReduction`.
 
 struct Iv
     lo::Float64
