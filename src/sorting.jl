@@ -35,6 +35,14 @@ function sort_solutions(
     return _sort_solutions(solutions, method, show_progress)
 end
 
+function sort_solutions(
+    solutions::Array{PhysicalPointSolutions,D},
+    method::AbstractSorting=NearestSorting();
+    show_progress::Bool=true,
+) where {D}
+    return _sort_solutions(solutions, method, show_progress)
+end
+
 _sort_solutions!(res::Result, ::NoSorting, ::Bool) = res.solutions
 function _sort_solutions!(res::Result, method::AbstractSorting, show_progress::Bool)
     return res.solutions .= _sort_solutions(res.solutions, method, show_progress)
@@ -410,7 +418,7 @@ function sort_1D(solns::Solutions(T); show_progress=true) where {T<:Number}
 end
 
 """Get mapping between 2D indexes (parameter space) and a 1D Hilbert curve"""
-function hilbert_indices(solns::Solutions(T)) where {T}
+function hilbert_indices(solns::AbstractMatrix)
     Lx, Ly = size(solns)
     mapping = Vector{Tuple{Int,Tuple{Int,Int}}}(undef, Lx * Ly)
     X = [0, 0]
@@ -429,7 +437,7 @@ function hilbert_indices(solns::Solutions(T)) where {T}
 end
 
 "Generates a list of index pairs for a 2D array of solutions."
-function naive_indices(solns::Solutions(T)) where {T}
+function naive_indices(solns::AbstractMatrix)
     Lx, Ly = size(solns)
     idx_pairs = Vector{Tuple{Int,Int}}(undef, Lx * Ly)
     k = 0
@@ -454,8 +462,8 @@ function get_nn_2D(idx::Vector{Int}, Nx::Int, Ny::Int)
     return neighbors
 end
 
-_grid_indices(solns::Solutions(T), ::HilbertSorting) where {T} = hilbert_indices(solns)
-_grid_indices(solns::Solutions(T), ::NearestSorting) where {T} = naive_indices(solns)
+_grid_indices(solns::AbstractMatrix, ::HilbertSorting) = hilbert_indices(solns)
+_grid_indices(solns::AbstractMatrix, ::NearestSorting) = naive_indices(solns)
 
 """
     $(TYPEDSIGNATURES)
@@ -661,21 +669,27 @@ function _min_weight_assign_gated(C::Matrix{Float64}, gate_sq::Float64)::Vector{
         end
         return match_col
     end
-    # Pad to square K = m + n where dummy rows/cols pay gate_sq/2 so skipping a pair costs gate_sq
-    K = max(m, n)
-    # Build K x K capped cost matrix for small problems (Hungarian / Jonker-Volgenant potential)
-    # If we allow any row/col to be unmatched at cost gate_sq, pad to (m+n) only when small,
-    # otherwise cap edge weights at gate_sq and drop edges >= gate_sq after assignment.
+    # Pad to square (m + n) for exact maximum-cardinality, minimum-weight gated assignment:
+    # every skipped node pays `big = (min(m, n) + 1) * cap` (> sum of all valid edges),
+    # while invalid edges (>= gate_sq) pay `3 * big` (> 2 * big for skipping both endpoints).
     sz = m + n
     if sz <= 64
+        cap = if isfinite(gate_sq)
+            max(gate_sq, 1.0)
+        else
+            max(1.0, 2.0 * maximum(x -> isfinite(x) ? x : 0.0, C; init=1.0))
+        end
+        big_cost = (min(m, n) + 1) * cap
+        invalid_cost = 3.0 * big_cost
         A = Matrix{Float64}(undef, sz, sz)
         @inbounds for j in 1:sz, i in 1:sz
             if i <= m && j <= n
-                A[i, j] = min(C[i, j], gate_sq)
+                c = C[i, j]
+                A[i, j] = (isfinite(c) && c < gate_sq) ? c : invalid_cost
             elseif i <= m && j > n
-                A[i, j] = gate_sq
+                A[i, j] = big_cost
             elseif i > m && j <= n
-                A[i, j] = gate_sq
+                A[i, j] = big_cost
             else
                 A[i, j] = 0.0
             end
@@ -683,7 +697,7 @@ function _min_weight_assign_gated(C::Matrix{Float64}, gate_sq::Float64)::Vector{
         p = _hungarian_square(A)
         @inbounds for j in 1:n
             i = p[j]
-            if 1 <= i <= m && C[i, j] < gate_sq
+            if 1 <= i <= m && isfinite(C[i, j]) && C[i, j] < gate_sq
                 match_col[j] = i
             end
         end
@@ -812,10 +826,10 @@ function _match_physical_pair(
     end
     gate_sq = m == n ? Inf : max(25.0 * med_sq, 0.25 * max_norm_sq, 1.0)
 
-    match_col = zeros(Int, n)
-    if m + n <= 64
-        match_col = _min_weight_assign_gated(D, gate_sq)
+    match_col = if m + n <= 64
+        _min_weight_assign_gated(D, gate_sq)
     else
+        mc = zeros(Int, n)
         # Mutual nearest-neighbor fast pass
         row_nn = zeros(Int, m)
         col_nn = zeros(Int, n)
@@ -848,7 +862,7 @@ function _match_physical_pair(
         @inbounds for j in 1:n
             i = col_nn[j]
             if i > 0 && row_nn[i] == j && D[i, j] < gate_sq
-                match_col[j] = i
+                mc[j] = i
                 used_r[i] = true
                 used_c[j] = true
             end
@@ -860,9 +874,10 @@ function _match_physical_pair(
             sub_m = _min_weight_assign_gated(sub_D, gate_sq)
             @inbounds for (cj, j) in enumerate(u_c)
                 ri = sub_m[cj]
-                ri > 0 && (match_col[j] = u_r[ri])
+                ri > 0 && (mc[j] = u_r[ri])
             end
         end
+        mc
     end
 
     bids = Vector{Int}(undef, n)
@@ -912,32 +927,6 @@ function _sort_physical_1D(
     return out
 end
 
-function _grid_indices_phys(sz::Tuple{Int,Int}, ::HilbertSorting)
-    Lx, Ly = sz
-    mapping = Vector{Tuple{Int,Tuple{Int,Int}}}(undef, Lx * Ly)
-    X = [0, 0]
-    k = 0
-    for j in 1:Ly, i in 1:Lx
-        k += 1
-        X[1] = i
-        X[2] = j
-        mapping[k] = (encode_hilbert(Simple2D(Int), X), (i, j))
-    end
-    sort!(mapping; by=first)
-    return Tuple{Int,Int}[el[2] for el in mapping]
-end
-
-function _grid_indices_phys(sz::Tuple{Int,Int}, ::NearestSorting)
-    Lx, Ly = sz
-    idx_pairs = Vector{Tuple{Int,Int}}(undef, Lx * Ly)
-    k = 0
-    for i in 1:Lx, j in 1:Ly
-        k += 1
-        idx_pairs[k] = (i, j)
-    end
-    return idx_pairs
-end
-
 function _sort_physical_2D(
     solns::Matrix{PhysicalPointSolutions},
     method::AbstractSorting=NearestSorting();
@@ -946,7 +935,7 @@ function _sort_physical_2D(
     Nx, Ny = size(solns)
     out = Matrix{PhysicalPointSolutions}(undef, Nx, Ny)
     isempty(solns) && return out
-    idx_pairs = _grid_indices_phys((Nx, Ny), method)
+    idx_pairs = _grid_indices(solns, method)
     visited = falses(Nx, Ny)
     i0, j0 = idx_pairs[1]
     ps0 = solns[i0, j0]

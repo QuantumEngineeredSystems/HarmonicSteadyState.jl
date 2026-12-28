@@ -27,7 +27,12 @@ end
 Stream homotopy endpoints through `HomotopyContinuation.foreach_path_view`, retaining only
 real physical steady states in compact [`PhysicalPointSolutions`](@ref) columns (`Float64`,
 zero `NaN` padding). When `verify = true`, runs `CompactDigest` collision auditing and
-Krawczyk/Newton reality verification.
+Newton reality verification.
+
+For `S_N` and `S_c x S_{N-c}` twin-clique reductions (where `N!` permutations cannot be
+enumerated), each column stores one canonical representative per permutation orbit and its
+multiplicity is recorded in `ps.orbit_sizes`. All other solvers (including `Z_2` and `C_N`
+symmetries) expand full physical steady-state sets.
 """
 struct PhysicalOnly <: AbstractStoragePolicy
     verify::Bool
@@ -146,7 +151,11 @@ function Base.show(io::IO, c::CompletenessCertificate)
         ", complete=",
         is_complete(c),
     )
-    if c.paths_tracked > 0
+    is_cap =
+        c.level == CompletenessLevel.CERTIFIED_CAP ||
+        c.boxes_unverified > 0 ||
+        isfinite(c.margin)
+    if !is_cap
         print(
             io,
             ", paths=",
@@ -212,7 +221,7 @@ Base.IndexStyle(::Type{PhysicalPointSolutions}) = IndexLinear()
     return @view ps.data[:, i]
 end
 
-solution_type(::AbstractArray{PhysicalPointSolutions}) = Float64
+solution_type(::Type{<:AbstractArray{PhysicalPointSolutions}}) = Float64
 
 @inline function _branch_slot(ps::PhysicalPointSolutions, branch::Int)::Int
     if isempty(ps.branch_ids)
@@ -238,6 +247,26 @@ end
     return @inbounds ps.branch_ids[end]
 end
 
-function _branch_ids(ps::PhysicalPointSolutions)
-    return isempty(ps.branch_ids) ? (1:size(ps.data, 2)) : ps.branch_ids
+function _empty_solutions(::PhysicalOnly, parameter_values, nvars::Int)
+    return [PhysicalPointSolutions(nvars) for _ in CartesianIndices(parameter_values)]
+end
+function _empty_solutions(::AllSolutions, parameter_values, ::Int)
+    return [Vector{ComplexF64}[] for _ in CartesianIndices(parameter_values)]
+end
+
+_check_all_solutions_budget(::PhysicalOnly, ::Int, ::Int, ::Int) = nothing
+function _check_all_solutions_budget(
+    storage::AllSolutions, n_pts::Int, n_sols::Int, nvars::Int
+)
+    est_bytes = Int64(n_pts) * Int64(n_sols) * Int64(nvars) * 16
+    if est_bytes > storage.max_bytes
+        throw(
+            ArgumentError(
+                "AllSolutions storage would allocate ~$(round(est_bytes / 1e9; digits=2)) GB " *
+                "(exceeds max_bytes=$(storage.max_bytes)). Pass `storage=PhysicalOnly()` " *
+                "to `WarmUp` or raise `AllSolutions(; max_bytes=...)`.",
+            ),
+        )
+    end
+    return nothing
 end

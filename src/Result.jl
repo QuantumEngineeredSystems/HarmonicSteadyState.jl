@@ -54,7 +54,7 @@ mutable struct Result{
 end
 
 function Result(
-    solutions::Array{Vector{Vector{SolType}},D},
+    solutions::Store,
     swept_parameters::OrderedDict{Num,Vector{ParType}},
     fixed_parameters::OrderedDict{Num,ParType},
     problem::Prob,
@@ -64,49 +64,23 @@ function Result(
     seed::UInt32,
     im_tol::Float64=DEFAULT_IM_TOL,
     cert::CompletenessCertificate=_default_certificate(),
-) where {D,SolType<:Number,ParType<:Number,F,Prob<:HomotopyContinuationProblem}
+) where {
+    D,
+    ParType<:Number,
+    F,
+    Prob<:HomotopyContinuationProblem,
+    Store<:Union{
+        Array{PhysicalPointSolutions,D},Array{Vector{Vector{T}},D} where {T<:Number}
+    },
+}
+    SolType = solution_type(Store)
     spectrum = if (isdefined(problem, :jacobian) && jacobian === problem.jacobian)
         problem.spectrum
     else
         FirstOrderSpectrum(jacobian)
     end
 
-    return Result{
-        D,SolType,ParType,F,typeof(spectrum),Prob,Array{Vector{Vector{SolType}},D}
-    }(
-        solutions,
-        swept_parameters,
-        fixed_parameters,
-        problem,
-        classes,
-        binary_labels,
-        jacobian,
-        spectrum,
-        seed,
-        im_tol,
-        cert,
-    )
-end
-
-function Result(
-    solutions::Array{PhysicalPointSolutions,D},
-    swept_parameters::OrderedDict{Num,Vector{ParType}},
-    fixed_parameters::OrderedDict{Num,ParType},
-    problem::Prob,
-    classes::Dict{String,Array{BitVector,D}},
-    binary_labels::Array{Int64,D},
-    jacobian::F,
-    seed::UInt32,
-    im_tol::Float64=DEFAULT_IM_TOL,
-    cert::CompletenessCertificate=_default_certificate(),
-) where {D,ParType<:Number,F,Prob<:HomotopyContinuationProblem}
-    spectrum = if (isdefined(problem, :jacobian) && jacobian === problem.jacobian)
-        problem.spectrum
-    else
-        FirstOrderSpectrum(jacobian)
-    end
-
-    return Result{D,Float64,ParType,F,typeof(spectrum),Prob,Array{PhysicalPointSolutions,D}}(
+    return Result{D,SolType,ParType,F,typeof(spectrum),Prob,Store}(
         solutions,
         swept_parameters,
         fixed_parameters,
@@ -262,11 +236,37 @@ end
 
 dimension(res::Result) = length(size(res.solutions)) # give solution dimensionality
 
+function _resolve_class_masks(
+    res::Result{D}, class, not_class
+)::Tuple{Vector{Array{BitVector,D}},Vector{Array{BitVector,D}}} where {D}
+    pos_cls = if class == "all"
+        Array{BitVector,D}[]
+    else
+        Array{BitVector,D}[res.classes[c] for c in _str_to_vec(class)]
+    end
+    neg_cls = Array{BitVector,D}[res.classes[c] for c in _str_to_vec(not_class)]
+    return pos_cls, neg_cls
+end
+
+@inline function _slot_in_classes(
+    pos_cls::Vector{Array{BitVector,D}}, neg_cls::Vector{Array{BitVector,D}}, i, slot::Int
+)::Bool where {D}
+    @inbounds for cls in pos_cls
+        cls[i][slot] || return false
+    end
+    @inbounds for cls in neg_cls
+        cls[i][slot] && return false
+    end
+    return true
+end
+
 """
     phase_diagram(res::Result{D}; class="physical", not_class=[]) where {D}
 
 Calculate the phase diagram from a `Result` object by summing over the number of
-states at each swept parameters.
+states at each swept parameters. For `S_N` twin-clique quotient results stored under
+[`PhysicalOnly`](@ref), each stored column represents one canonical permutation orbit
+whose multiplicity is recorded in `res.solutions[i].orbit_sizes`.
 
 # Keyword arguments
 Class selection done by passing `String` or `Vector{String}` as kwarg:
@@ -293,27 +293,12 @@ function phase_diagram(
         end
         return out
     end
-    pos_cls = class == "all" ? BitVector[] : [res.classes[c] for c in _str_to_vec(class)]
-    neg_cls = [res.classes[c] for c in _str_to_vec(not_class)]
+    pos_cls, neg_cls = _resolve_class_masks(res, class, not_class)
     @inbounds for i in eachindex(res.solutions)
         r_k = length(res.solutions[i])
         cnt = 0
         for s in 1:r_k
-            ok = true
-            for cls in pos_cls
-                if !cls[i][s]
-                    ok = false
-                    break
-                end
-            end
-            ok || continue
-            for cls in neg_cls
-                if cls[i][s]
-                    ok = false
-                    break
-                end
-            end
-            ok && (cnt += 1)
+            _slot_in_classes(pos_cls, neg_cls, i, s) && (cnt += 1)
         end
         out[i] = cnt
     end
@@ -362,29 +347,13 @@ function attractors(
     class="stable",
     not_class=[],
 ) where {D,P,F,Sp,Pr}
-    pos_cls =
-        class == "all" ? Array{BitVector,D}[] : [res.classes[c] for c in _str_to_vec(class)]
-    neg_cls = [res.classes[c] for c in _str_to_vec(not_class)]
+    pos_cls, neg_cls = _resolve_class_masks(res, class, not_class)
     out = Array{Dict{Int,Vector{Float64}},D}(undef, size(res.solutions))
     @inbounds for i in eachindex(res.solutions)
         ps = res.solutions[i]
         d = Dict{Int,Vector{Float64}}()
         for s in 1:length(ps)
-            ok = true
-            for cls in pos_cls
-                if !cls[i][s]
-                    ok = false
-                    break
-                end
-            end
-            ok || continue
-            for cls in neg_cls
-                if cls[i][s]
-                    ok = false
-                    break
-                end
-            end
-            if ok
+            if _slot_in_classes(pos_cls, neg_cls, i, s)
                 d[_branch_id_at_slot(ps, s)] = Vector{Float64}(ps[s])
             end
         end

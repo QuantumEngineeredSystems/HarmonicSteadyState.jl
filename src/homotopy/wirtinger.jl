@@ -154,12 +154,19 @@ function _rational_nullspace(A::Matrix{Int})::Vector{Vector{Rational{Int}}}
         for (r, pc) in enumerate(pivot_cols)
             v_big[pc] = -M[r, free_c]
         end
-        # Clear denominator so integer charge vectors fit in Rational{Int}
+        # Clear denominator and divide out common gcd so primitive charge vectors fit in Rational{Int}
         den = one(BigInt)
         for x in v_big
             den = lcm(den, denominator(x))
         end
-        v = Rational{Int}[Rational{Int}(numerator(x * den), 1) for x in v_big]
+        nums = BigInt[numerator(x * den) for x in v_big]
+        g = reduce(gcd, nums; init=zero(BigInt))
+        if g > 1
+            for i in eachindex(nums)
+                nums[i] = div(nums[i], g)
+            end
+        end
+        v = Rational{Int}[Rational{Int}(n, 1) for n in nums]
         push!(basis, v)
     end
     return basis

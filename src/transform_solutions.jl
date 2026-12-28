@@ -40,7 +40,10 @@ function get_single_solution(res::Result, index)
     if res.solutions isa Array{PhysicalPointSolutions}
         position = solution_position(res.solutions, index)
         ps = res.solutions[position]
-        return [get_single_solution(res; index=index, branch=b) for b in _branch_ids(ps)]
+        return [
+            get_single_solution(res; index=index, branch=_branch_id_at_slot(ps, s)) for
+            s in 1:length(ps)
+        ]
     end
     return [
         get_single_solution(res; index=index, branch=b) for b in 1:length(res.solutions[1])
@@ -69,51 +72,6 @@ function get_variable_solutions(
         (i, key) in enumerate(keys(res.swept_parameters))
     ]
     return vcat(sol, swept_params)
-end
-
-function _classify_phys_slp_cmp_chunk!(
-    ::Type{ET},
-    transformed::Array{BitVector,D},
-    solutions::Array{PhysicalPointSolutions,D},
-    func::CompiledComparison,
-    pars::Vector{Vector{P}},
-    n_vars::Int,
-    n_pars::Int,
-    phys_mask::Union{Nothing,Array{BitVector,D}},
-    lo::Int,
-    hi::Int,
-) where {ET,D,P}
-    cart = CartesianIndices(solutions)
-    interp = SLP.Interpreter(Vector{ET}, func.seq)
-    out_buf = Vector{ET}(undef, 2)
-    eval_buf = Vector{ET}(undef, func.nvars)
-    op = func.op
-    for lin in lo:hi
-        idx = cart[lin]
-        if func.nvars > 0
-            @inbounds for i in 1:n_pars
-                eval_buf[n_vars + i] = ET(real(pars[i][idx[i]]))
-            end
-        end
-        ps = solutions[lin]
-        tr_idx = transformed[lin]
-        pm_idx = phys_mask === nothing ? nothing : phys_mask[lin]
-        for s in 1:length(ps)
-            if pm_idx !== nothing && !@inbounds(pm_idx[s])
-                tr_idx[s] = false
-                continue
-            end
-            col = ps[s]
-            if func.nvars > 0
-                @inbounds for j in 1:n_vars
-                    eval_buf[j] = ET(col[j])
-                end
-            end
-            SLP.execute!(out_buf, interp, eval_buf)
-            tr_idx[s] = _apply_slp_cmp(op, out_buf[1], out_buf[2])
-        end
-    end
-    return nothing
 end
 
 function _transform_slp_chunk!(
@@ -204,30 +162,53 @@ function _transform_slp_cmp_chunk!(
         sols_idx = solutions[lin]
         tr_idx = transformed[lin]
         pm_idx = phys_mask === nothing ? nothing : phys_mask[lin]
-        for (k, branch) in enumerate(branches)
-            slot = is_phys ? _branch_slot(sols_idx, branch) : branch
-            if slot == 0
-                tr_idx[k] = false
-                continue
-            end
-            if pm_idx !== nothing && !@inbounds(pm_idx[slot])
-                tr_idx[k] = false
-                continue
-            end
-            sol_b = sols_idx[slot]
-            if func.nvars > 0
-                if realify
-                    @inbounds for j in 1:n_vars
-                        eval_buf[j] = ET(real(sol_b[j]))
-                    end
-                else
-                    @inbounds for j in 1:n_vars
-                        eval_buf[j] = ET(sol_b[j])
+        if branches === nothing
+            for s in 1:length(sols_idx)
+                if pm_idx !== nothing && !@inbounds(pm_idx[s])
+                    tr_idx[s] = false
+                    continue
+                end
+                sol_b = sols_idx[s]
+                if func.nvars > 0
+                    if realify
+                        @inbounds for j in 1:n_vars
+                            eval_buf[j] = ET(real(sol_b[j]))
+                        end
+                    else
+                        @inbounds for j in 1:n_vars
+                            eval_buf[j] = ET(sol_b[j])
+                        end
                     end
                 end
+                SLP.execute!(out_buf, interp, eval_buf)
+                tr_idx[s] = _apply_slp_cmp(op, out_buf[1], out_buf[2])
             end
-            SLP.execute!(out_buf, interp, eval_buf)
-            tr_idx[k] = _apply_slp_cmp(op, out_buf[1], out_buf[2])
+        else
+            for (k, branch) in enumerate(branches)
+                slot = is_phys ? _branch_slot(sols_idx, branch) : branch
+                if slot == 0
+                    tr_idx[k] = false
+                    continue
+                end
+                if pm_idx !== nothing && !@inbounds(pm_idx[slot])
+                    tr_idx[k] = false
+                    continue
+                end
+                sol_b = sols_idx[slot]
+                if func.nvars > 0
+                    if realify
+                        @inbounds for j in 1:n_vars
+                            eval_buf[j] = ET(real(sol_b[j]))
+                        end
+                    else
+                        @inbounds for j in 1:n_vars
+                            eval_buf[j] = ET(sol_b[j])
+                        end
+                    end
+                end
+                SLP.execute!(out_buf, interp, eval_buf)
+                tr_idx[k] = _apply_slp_cmp(op, out_buf[1], out_buf[2])
+            end
         end
     end
     return nothing
@@ -705,33 +686,14 @@ function _get_mask(
     n_br = length(br_vec)
     sols = res.solutions
     out = Array{BitVector,D}(undef, size(sols))
-    pos_cls = if classes == "all"
-        Array{BitVector,D}[]
-    else
-        [res.classes[c] for c in _str_to_vec(classes)]
-    end
-    neg_cls = [res.classes[c] for c in _str_to_vec(not_classes)]
+    pos_cls, neg_cls = _resolve_class_masks(res, classes, not_classes)
     @inbounds for i in eachindex(sols)
         ps = sols[i]
         bv = falses(n_br)
         for (k, b) in enumerate(br_vec)
             slot = _branch_slot(ps, b)
             slot == 0 && continue
-            ok = true
-            for cls in pos_cls
-                if !cls[i][slot]
-                    ok = false
-                    break
-                end
-            end
-            ok || continue
-            for cls in neg_cls
-                if cls[i][slot]
-                    ok = false
-                    break
-                end
-            end
-            bv[k] = ok
+            bv[k] = _slot_in_classes(pos_cls, neg_cls, i, slot)
         end
         out[i] = bv
     end

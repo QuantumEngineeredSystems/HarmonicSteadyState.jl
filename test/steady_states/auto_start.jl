@@ -435,7 +435,149 @@ end
         @test is_complete(r_cn)
         @test certificate(r_cn).method == "auto_cn_product_5^4"
         @test certificate(r_cn).paths_tracked < 200
-        @test sum(r_cn.solutions[1].orbit_sizes) ==
-            length(_extract_real_all_auto(r_cn_ref, 1))
+        @test isempty(r_cn.solutions[1].orbit_sizes)
+        @test _same_real_set_auto(
+            _extract_real_phys_auto(r_cn, 1), _extract_real_all_auto(r_cn_ref, 1)
+        )
+    end
+
+    @testset "Symmetry, Coupling, Option Forwarding & Support Guards" begin
+        # 1. Asymmetric 2D sweep whose first and last corners share ω1 == ω2 must NOT trigger C_N
+        @variables t ω1 ω2 γ α λ J F
+        @variables r1(t) r2(t) r3(t) r4(t)
+        rs4 = [r1, r2, r3, r4]
+        eqs_asym = [
+            d(rs4[i], t, 2) +
+            γ * d(rs4[i], t) +
+            ((isodd(i) ? ω1 : ω2)^2 - λ * cos(2 * t)) * rs4[i] +
+            α * rs4[i]^3 +
+            J * (rs4[mod1(i - 1, 4)] + rs4[mod1(i + 1, 4)]) ~ F * cos(t) for i in 1:4
+        ]
+        de_asym = DifferentialEquation(eqs_asym, rs4)
+        for ri in rs4
+            add_harmonic!(de_asym, ri, 1)
+        end
+        heq_asym = get_harmonic_equations(de_asym)
+        swept_asym = OrderedDict(ω1 => [1.0, 1.05], ω2 => [1.0, 1.05])
+        fixed_asym = OrderedDict(γ => 0.05, α => 1.0, λ => 0.22, J => 0.02, F => 0.02)
+        r_asym = get_steady_states(
+            heq_asym,
+            WarmUp(AutoStart(); storage=PhysicalOnly(), show_progress=false),
+            swept_asym,
+            fixed_asym;
+            sorting=NoSorting(),
+        )
+        r_asym_ref = get_steady_states(
+            heq_asym,
+            WarmUp(Polyhedral(); show_progress=false),
+            swept_asym,
+            fixed_asym;
+            sorting=NoSorting(),
+        )
+        @test is_complete(r_asym)
+        @test !startswith(certificate(r_asym).method, "auto_cn_")
+        for idx in eachindex(r_asym.solutions)
+            @test _same_real_set_auto(
+                _extract_real_phys_auto(r_asym, idx),
+                _extract_real_all_auto(r_asym_ref, idx),
+            )
+        end
+
+        # 2. Parametric/anisotropic inter-oscillator clique coupling must set k_max == 5
+        N_p = 6
+        @variables t ω γ α J F
+        xp = [declare_variable("xp$i", t) for i in 1:N_p]
+        eqs_pc = [
+            d(xp[i], t, 2) +
+            γ * d(xp[i], t) +
+            1.0^2 * xp[i] +
+            α * xp[i]^3 +
+            J * cos(2 * ω * t) * sum(xp[j] for j in 1:N_p if j != i) ~ F * cos(ω * t) for
+            i in 1:N_p
+        ]
+        de_pc = DifferentialEquation(eqs_pc, xp)
+        for xi in xp
+            add_harmonic!(de_pc, xi, ω)
+        end
+        heq_pc = get_harmonic_equations(de_pc)
+        prob_pc = HarmonicSteadyState.HomotopyContinuationProblem(
+            heq_pc,
+            OrderedDict(ω => [1.05]),
+            OrderedDict(γ => 0.02, α => 1.0, J => 0.05, F => 0.03),
+        )
+        p_pc = ComplexF64[1.05, 0.02, 1.0, 0.05, 0.03]
+        wc_pc = HarmonicSteadyState._build_wirtinger_cache(prob_pc, AutoCoordinates(), p_pc)
+        is_cl, _, _, k_max = HarmonicSteadyState._detect_clique_collapse(
+            prob_pc, wc_pc.transform, [real.(p_pc)], wc_pc.system_zw
+        )
+        @test is_cl && k_max == 5
+
+        # 3. Undamped S_6 clique must be rejected by the damping guard
+        eqs_ud = [
+            d(xp[i], t, 2) + 1.0^2 * xp[i] + α * xp[i]^3 -
+            J * sum(xp[j] for j in 1:N_p if j != i) ~ F * cos(ω * t) for i in 1:N_p
+        ]
+        de_ud = DifferentialEquation(eqs_ud, xp)
+        for xi in xp
+            add_harmonic!(de_ud, xi, ω)
+        end
+        heq_ud = get_harmonic_equations(de_ud)
+        prob_ud = HarmonicSteadyState.HomotopyContinuationProblem(
+            heq_ud, OrderedDict(ω => [1.12]), OrderedDict(α => 1.0, J => 0.003, F => 0.035)
+        )
+        p_ud = ComplexF64[1.12, 1.0, 0.003, 0.035]
+        wc_ud = HarmonicSteadyState._build_wirtinger_cache(prob_ud, AutoCoordinates(), p_ud)
+        is_cl_ud, _, _, _ = HarmonicSteadyState._detect_clique_collapse(
+            prob_ud, wc_ud.transform, [real.(p_ud)], wc_ud.system_zw
+        )
+        @test !is_cl_ud
+
+        # 4. _safe_only_torus ignores 1e-16 cancellation dust on constant term
+        sup_dust = [Int32[1 0; 0 0], Int32[0 0; 1 0]]
+        coef_dust = [ComplexF64[1.0, 1e-16], ComplexF64[1.0, 1e-16]]
+        @test !HarmonicSteadyState._safe_only_torus(sup_dust, coef_dust, 2)
+        coef_real = [ComplexF64[1.0, 1.0], ComplexF64[1.0, 1.0]]
+        @test HarmonicSteadyState._safe_only_torus(sup_dust, coef_real, 2)
+
+        # 5. Explicit start_parameters with a zero coupling entry does not corrupt AutoStart
+        @variables t ω γ α J F
+        @variables za(t) zb(t)
+        de_z0 = DifferentialEquation(
+            [
+                d(za, t, 2) + γ * d(za, t) + 1.0^2 * za + α * za^3 + J * zb ~
+                F * cos(ω * t),
+                d(zb, t, 2) + γ * d(zb, t) + 1.05^2 * zb + α * zb^3 + J * za ~
+                F * cos(ω * t),
+            ],
+            [za, zb],
+        )
+        add_harmonic!(de_z0, za, ω)
+        add_harmonic!(de_z0, zb, ω)
+        heq_z0 = get_harmonic_equations(de_z0)
+        # Parameter order in problem: varied [ω], fixed [γ, α, J, F]; zero out J in start_parameters
+        r_z0 = get_steady_states(
+            heq_z0,
+            WarmUp(
+                AutoStart();
+                start_parameters=ComplexF64[1.0 + 0.1im, 0.05, 1.0, 0.0, 0.1],
+                storage=PhysicalOnly(),
+                show_progress=false,
+                tracker_options=HC.TrackerOptions(; max_steps=20_000),
+            ),
+            OrderedDict(ω => [1.05]),
+            OrderedDict(γ => 0.05, α => 1.0, J => 0.1, F => 0.1);
+            sorting=NoSorting(),
+        )
+        r_z0_ref = get_steady_states(
+            heq_z0,
+            WarmUp(Polyhedral(); show_progress=false),
+            OrderedDict(ω => [1.05]),
+            OrderedDict(γ => 0.05, α => 1.0, J => 0.1, F => 0.1);
+            sorting=NoSorting(),
+        )
+        @test is_complete(r_z0)
+        @test _same_real_set_auto(
+            _extract_real_phys_auto(r_z0, 1), _extract_real_all_auto(r_z0_ref, 1)
+        )
     end
 end

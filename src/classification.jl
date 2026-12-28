@@ -56,6 +56,86 @@ function classify_solutions(res::Result, func; physical=true)
     end
 end
 
+function _classify_phys_func_chunk!(
+    out::Array{BitVector,D},
+    sols::Array{PhysicalPointSolutions,D},
+    f::F,
+    pars::Vector{Vector{P}},
+    n_vars::Int,
+    n_pars::Int,
+    phys::Union{Nothing,Array{BitVector,D}},
+    lo::Int,
+    hi::Int,
+) where {D,F,P}
+    cart = CartesianIndices(sols)
+    vals = Vector{Float64}(undef, n_vars + n_pars)
+    for lin in lo:hi
+        idx = cart[lin]
+        @inbounds for i in 1:n_pars
+            vals[n_vars + i] = Float64(real(pars[i][idx[i]]))
+        end
+        ps = sols[lin]
+        out_i = out[lin]
+        pm_i = phys === nothing ? nothing : phys[lin]
+        for s in 1:length(ps)
+            if pm_i !== nothing && !@inbounds(pm_i[s])
+                out_i[s] = false
+                continue
+            end
+            col = ps[s]
+            @inbounds for j in 1:n_vars
+                vals[j] = col[j]
+            end
+            out_i[s] = Bool(f(vals))
+        end
+    end
+    return nothing
+end
+
+function _classify_phys_scalar_chunk!(
+    ::Type{ET},
+    out::Array{BitVector,D},
+    sols::Array{PhysicalPointSolutions,D},
+    f::CompiledScalar,
+    pars::Vector{Vector{P}},
+    n_vars::Int,
+    n_pars::Int,
+    phys::Union{Nothing,Array{BitVector,D}},
+    lo::Int,
+    hi::Int,
+) where {ET,D,P}
+    cart = CartesianIndices(sols)
+    interp = SLP.Interpreter(Vector{ET}, f.seq)
+    out_buf = Vector{ET}(undef, 1)
+    eval_buf = Vector{ET}(undef, f.nvars)
+    for lin in lo:hi
+        idx = cart[lin]
+        if f.nvars > 0
+            @inbounds for i in 1:n_pars
+                eval_buf[n_vars + i] = ET(real(pars[i][idx[i]]))
+            end
+        end
+        ps = sols[lin]
+        out_i = out[lin]
+        pm_i = phys === nothing ? nothing : phys[lin]
+        for s in 1:length(ps)
+            if pm_i !== nothing && !@inbounds(pm_i[s])
+                out_i[s] = false
+                continue
+            end
+            col = ps[s]
+            if f.nvars > 0
+                @inbounds for j in 1:n_vars
+                    eval_buf[j] = ET(col[j])
+                end
+            end
+            SLP.execute!(out_buf, interp, eval_buf)
+            out_i[s] = Bool(out_buf[1])
+        end
+    end
+    return nothing
+end
+
 function classify_solutions(
     res::Result{D,Float64,P,F,Sp,Pr,Array{PhysicalPointSolutions,D}}, func; physical=true
 ) where {D,P,F,Sp,Pr}
@@ -69,11 +149,35 @@ function classify_solutions(
     if f isa CompiledComparison
         _run_chunks!(length(sols)) do lo, hi
             if f.is_complex
-                _classify_phys_slp_cmp_chunk!(
+                _transform_slp_cmp_chunk!(
+                    ComplexF64,
+                    out,
+                    sols,
+                    f,
+                    pars,
+                    n_vars,
+                    n_pars,
+                    nothing,
+                    true,
+                    phys,
+                    lo,
+                    hi,
+                )
+            else
+                _transform_slp_cmp_chunk!(
+                    Float64, out, sols, f, pars, n_vars, n_pars, nothing, true, phys, lo, hi
+                )
+            end
+        end
+        return out
+    elseif f isa CompiledScalar
+        _run_chunks!(length(sols)) do lo, hi
+            if f.is_complex
+                _classify_phys_scalar_chunk!(
                     ComplexF64, out, sols, f, pars, n_vars, n_pars, phys, lo, hi
                 )
             else
-                _classify_phys_slp_cmp_chunk!(
+                _classify_phys_scalar_chunk!(
                     Float64, out, sols, f, pars, n_vars, n_pars, phys, lo, hi
                 )
             end
@@ -81,28 +185,7 @@ function classify_solutions(
         return out
     end
     _run_chunks!(length(sols)) do lo, hi
-        cart = CartesianIndices(sols)
-        _vals = Vector{Float64}(undef, n_vars + n_pars)
-        for lin in lo:hi
-            idx = cart[lin]
-            @inbounds for i in 1:n_pars
-                _vals[n_vars + i] = Float64(real(pars[i][idx[i]]))
-            end
-            ps = sols[lin]
-            out_i = out[lin]
-            pm_i = phys === nothing ? nothing : phys[lin]
-            for s in 1:length(ps)
-                if pm_i !== nothing && !@inbounds(pm_i[s])
-                    out_i[s] = false
-                    continue
-                end
-                col = ps[s]
-                @inbounds for j in 1:n_vars
-                    _vals[j] = col[j]
-                end
-                out_i[s] = Bool(f(_vals))
-            end
-        end
+        return _classify_phys_func_chunk!(out, sols, f, pars, n_vars, n_pars, phys, lo, hi)
     end
     return out
 end
@@ -341,19 +424,39 @@ function filter_result!(
     res::Result{D,Float64,P,F,Sp,Pr,Array{PhysicalPointSolutions,D}}, class::String
 ) where {D,P,F,Sp,Pr}
     cls = res.classes[class]
-    new_sols = similar(res.solutions)
+    # Keep every branch ID that satisfies `class` at least once across the sweep (matching AllSolutions).
+    keep_branches = Set{Int}()
     @inbounds for i in eachindex(res.solutions)
         ps = res.solutions[i]
-        keep = findall(cls[i])
+        ci = cls[i]
+        for s in 1:length(ps)
+            ci[s] && push!(keep_branches, _branch_id_at_slot(ps, s))
+        end
+    end
+    new_sols = similar(res.solutions)
+    keep_masks = Array{BitVector,D}(undef, size(res.solutions))
+    @inbounds for i in eachindex(res.solutions)
+        ps = res.solutions[i]
+        n = length(ps)
+        km = BitVector(undef, n)
+        for s in 1:n
+            km[s] = _branch_id_at_slot(ps, s) in keep_branches
+        end
+        keep_masks[i] = km
+        keep = findall(km)
         new_data = ps.data[:, keep]
-        new_bids = isempty(ps.branch_ids) ? Int[] : ps.branch_ids[keep]
+        new_bids = if isempty(ps.branch_ids) && length(keep) == n
+            Int[]
+        else
+            Int[_branch_id_at_slot(ps, s) for s in keep]
+        end
         new_orbits = isempty(ps.orbit_sizes) ? Int[] : ps.orbit_sizes[keep]
         new_sols[i] = PhysicalPointSolutions(new_data, new_bids, new_orbits)
     end
     res.solutions = new_sols
     for c in keys(res.classes)
         old_c = res.classes[c]
-        res.classes[c] = [old_c[i][cls[i]] for i in CartesianIndices(old_c)]
+        res.classes[c] = [old_c[i][keep_masks[i]] for i in CartesianIndices(old_c)]
     end
     return nothing
 end

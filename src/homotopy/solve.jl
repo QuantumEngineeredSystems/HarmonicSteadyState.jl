@@ -161,13 +161,8 @@ function _solve_solutions(
     im_tol::Float64=DEFAULT_IM_TOL,
 )
     raw, cert = _solve_sweep(prob, method, input_array, im_tol)
-    if raw isa Array{PhysicalPointSolutions}
+    if raw isa Array{PhysicalPointSolutions} || all(isempty, raw)
         return raw, cert
-    elseif !any(isempty, raw)
-        return pad_solutions(raw), cert
-    elseif all(isempty, raw)
-        return raw, cert
-    else
-        return pad_solutions(raw), cert
     end
+    return pad_solutions(raw), cert
 end

@@ -64,6 +64,49 @@ function _is_labeled(p::Plots.Plot, idx::Int64)
     return in(string(idx), [sub[:label] for sub in p.series_list])
 end
 
+function _collect_plot1d_physical_segments(
+    res::Result{1},
+    fx::FX,
+    fy::FY,
+    pos_cls::Vector{Vector{BitVector}},
+    neg_cls::Vector{Vector{BitVector}},
+    branch_set::Set{Int},
+)::Tuple{Dict{Int,Vector{Float64}},Dict{Int,Vector{Float64}}} where {FX,FY}
+    pars = collect(values(res.swept_parameters))
+    n_vars = length(get_variables(res))
+    n_pars = length(pars)
+    seg_x = Dict{Int,Vector{Float64}}()
+    seg_y = Dict{Int,Vector{Float64}}()
+    last_step = Dict{Int,Int}()
+    buf = Vector{Float64}(undef, n_vars + n_pars)
+    for (i, ps) in enumerate(res.solutions)
+        @inbounds for p_i in 1:n_pars
+            buf[n_vars + p_i] = Float64(real(pars[p_i][i]))
+        end
+        for s in 1:length(ps)
+            bid = HarmonicSteadyState._branch_id_at_slot(ps, s)
+            bid in branch_set || continue
+            HarmonicSteadyState._slot_in_classes(pos_cls, neg_cls, i, s) || continue
+            col = ps[s]
+            @inbounds for j in 1:n_vars
+                buf[j] = col[j]
+            end
+            vx = Float64(real(fx(buf)))
+            vy = Float64(real(fy(buf)))
+            bx = get!(seg_x, bid, Float64[])
+            by = get!(seg_y, bid, Float64[])
+            if haskey(last_step, bid) && last_step[bid] != i - 1
+                push!(bx, NaN)
+                push!(by, NaN)
+            end
+            push!(bx, vx)
+            push!(by, vy)
+            last_step[bid] = i
+        end
+    end
+    return seg_x, seg_y
+end
+
 function plot1D(
     res::Result{D};
     x::String="default",
@@ -102,55 +145,17 @@ function plot1D(
     if res.solutions isa Vector{HarmonicSteadyState.PhysicalPointSolutions} &&
         length(branches) > 64
         p = add ? Plots.plot!() : Plots.plot()
-        fx = HarmonicSteadyState._build_substituted(x, res)
-        fy = HarmonicSteadyState._build_substituted(y, res)
-        pars = collect(values(res.swept_parameters))
-        n_vars = length(get_variables(res))
-        n_pars = length(pars)
-        pos_cls = if class == "all"
-            Vector{BitVector}[]
-        else
-            [res.classes[c] for c in HarmonicSteadyState._str_to_vec(class)]
-        end
-        neg_cls = [res.classes[c] for c in HarmonicSteadyState._str_to_vec(not_class)]
+        fx = HarmonicSteadyState._real_scalar_evaluator(
+            HarmonicSteadyState._build_substituted(x, res)
+        )
+        fy = HarmonicSteadyState._real_scalar_evaluator(
+            HarmonicSteadyState._build_substituted(y, res)
+        )
+        pos_cls, neg_cls = HarmonicSteadyState._resolve_class_masks(res, class, not_class)
         branch_set = Set{Int}(branches)
-        seg_x = Dict{Int,Vector{Float64}}()
-        seg_y = Dict{Int,Vector{Float64}}()
-        last_step = Dict{Int,Int}()
-        buf = Vector{Float64}(undef, n_vars + n_pars)
-        for (i, ps) in enumerate(res.solutions)
-            for p_i in 1:n_pars
-                buf[n_vars + p_i] = Float64(real(pars[p_i][i]))
-            end
-            for s in 1:length(ps)
-                bid = HarmonicSteadyState._branch_id_at_slot(ps, s)
-                bid in branch_set || continue
-                ok = true
-                for cls in pos_cls
-                    cls[i][s] || (ok=false; break)
-                end
-                ok || continue
-                for cls in neg_cls
-                    cls[i][s] && (ok=false; break)
-                end
-                ok || continue
-                col = ps[s]
-                for j in 1:n_vars
-                    buf[j] = col[j]
-                end
-                vx = Float64(real(fx(buf)))
-                vy = Float64(real(fy(buf)))
-                bx = get!(seg_x, bid, Float64[])
-                by = get!(seg_y, bid, Float64[])
-                if haskey(last_step, bid) && last_step[bid] != i - 1
-                    push!(bx, NaN)
-                    push!(by, NaN)
-                end
-                push!(bx, vx)
-                push!(by, vy)
-                last_step[bid] = i
-            end
-        end
+        seg_x, seg_y = _collect_plot1d_physical_segments(
+            res, fx, fy, pos_cls, neg_cls, branch_set
+        )
         xs = Float64[]
         ys = Float64[]
         for bid in sort!(collect(keys(seg_x)))

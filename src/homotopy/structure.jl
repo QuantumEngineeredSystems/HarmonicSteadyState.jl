@@ -240,12 +240,17 @@ Prove via O(nnz) unit propagation whether EVERY complex solution `x in C^n` of t
 parameter-free system `sys` must satisfy `x_k != 0` for all `k = 1:n`.
 Returns `true` only when `x_k = 0` is algebraically refuted for every `k` (100% sound).
 """
-function _safe_only_torus(supports::Vector{Matrix{Int32}}, nvars::Int)::Bool
+function _safe_only_torus(
+    supports::Vector{Matrix{Int32}}, coeffs::Vector{<:AbstractVector}, nvars::Int
+)::Bool
     neqs = length(supports)
     neqs == 0 && return false
     has_const = falses(neqs)
     @inbounds for i in 1:neqs
         exps = supports[i]
+        cs = coeffs[i]
+        scale_i = maximum(abs, cs; init=0.0)
+        tol_i = 1e-12 * scale_i
         for col in 1:size(exps, 2)
             all_z = true
             for v in 1:nvars
@@ -254,7 +259,7 @@ function _safe_only_torus(supports::Vector{Matrix{Int32}}, nvars::Int)::Bool
                     break
                 end
             end
-            if all_z
+            if all_z && abs(cs[col]) > tol_i
                 has_const[i] = true
                 break
             end
@@ -787,27 +792,30 @@ end
 
 """
 Test whether `problem.system` has exact sweep-invariant global `Z_2` sign symmetry
-`F(-x; p) == -F(x; p)` across the entire sweep (verified numerically at first and last points).
+`F(-x; p) == -F(x; p)` across the entire sweep.
 """
 function _detect_global_z2_symmetry(
     problem::HomotopyContinuationProblem,
     parameter_values,
-    start_parameters::Union{Nothing,AbstractVector{<:Number}}=nothing,
+    start_parameters::Union{Nothing,AbstractVector{<:Number}}=nothing;
+    sys=problem.system,
 )::Bool
     nvars = HC.nvariables(problem.system)
     nvars == 0 && return false
-    p_checks = Vector{Vector{ComplexF64}}()
-    push!(p_checks, ComplexF64.(first(parameter_values)))
-    if length(parameter_values) > 1
-        push!(p_checks, ComplexF64.(last(parameter_values)))
-    end
-    isnothing(start_parameters) || push!(p_checks, ComplexF64.(start_parameters))
     rng = Random.MersenneTwister(0x22f2a101)
     x = randn(rng, Float64, nvars)
     nx = -x
-    for p in p_checks
-        y = HC.evaluate(problem.system, x, p)
-        ny = HC.evaluate(problem.system, nx, p)
+    for p in parameter_values
+        pc = ComplexF64.(p)
+        y = HC.evaluate(sys, x, pc)
+        ny = HC.evaluate(sys, nx, pc)
+        scale = max(1.0, maximum(abs, y))
+        maximum(abs, ny .+ y) <= 1e-11 * scale || return false
+    end
+    if !isnothing(start_parameters)
+        pc = ComplexF64.(start_parameters)
+        y = HC.evaluate(sys, x, pc)
+        ny = HC.evaluate(sys, nx, pc)
         scale = max(1.0, maximum(abs, y))
         maximum(abs, ny .+ y) <= 1e-11 * scale || return false
     end
@@ -816,19 +824,17 @@ end
 
 """
 Test whether a Wirtinger system on `n_osc >= 4` oscillators has exact sweep-invariant
-cyclic shift symmetry `C_N` (`osc o -> mod1(o + 1, n_osc)`).
+cyclic shift symmetry `C_N` (`osc o -> mod1(o + 1, n_osc)`) across every sweep point.
 """
 function _detect_cn_ring(
-    problem::HomotopyContinuationProblem, wt::WirtingerTransform, parameter_values
+    problem::HomotopyContinuationProblem,
+    wt::WirtingerTransform,
+    parameter_values;
+    sys=problem.system,
 )::Bool
     n_osc = length(wt.pairs)
     nvars = HC.nvariables(problem.system)
     (n_osc >= 4 && 2 * n_osc == nvars) || return false
-    p_checks = if length(parameter_values) == 1
-        [parameter_values[1]]
-    else
-        [first(parameter_values), last(parameter_values)]
-    end
     rng = Random.MersenneTwister(0xc4c11c01)
     x = randn(rng, Float64, nvars)
     x_cyc = copy(x)
@@ -839,12 +845,13 @@ function _detect_cn_ring(
         x_cyc[ib] = x[ia]
         x_cyc[jb] = x[ja]
     end
-    for p in p_checks
-        y = HC.evaluate(problem.system, x, p)
-        y_cyc = HC.evaluate(problem.system, x_cyc, p)
+    y_exp = Vector{ComplexF64}(undef, nvars)
+    for p in parameter_values
+        pc = ComplexF64.(p)
+        y = HC.evaluate(sys, x, pc)
+        y_cyc = HC.evaluate(sys, x_cyc, pc)
         scale = max(1.0, maximum(abs, y))
-        y_exp = copy(y)
-        for o in 1:n_osc
+        @inbounds for o in 1:n_osc
             o_next = mod1(o + 1, n_osc)
             ia, ja = wt.pairs[o]
             ib, jb = wt.pairs[o_next]
@@ -891,65 +898,79 @@ function _cn_necklace_mask(n_osc::Int, base::Int)::BitVector
 end
 
 """
-Deduplicate physical roots modulo cyclic shift `C_N` and compute exact cyclic orbit sizes
-`orbit_size(x)` (minimal shift `s | N` with `shift^s(x) ≈ x`).
+Expand physical roots found from a `C_N` cyclic-necklace quotient by applying all `N`
+cyclic shifts and deduplicating, restoring the exact full physical steady-state set.
 """
-function _dedup_cn_orbits(
-    sols::Vector{Vector{Float64}}, wt::WirtingerTransform; tol::Float64=1e-5
-)::Tuple{Vector{Vector{Float64}},Vector{Int}}
+function _expand_cn_orbits(
+    sols::Vector{Vector{Float64}}, wt::WirtingerTransform; tol::Float64=1e-6
+)::Vector{Vector{Float64}}
     n_osc = length(wt.pairs)
     nvars = 2 * n_osc
-    reps = Vector{Float64}[]
-    orbits = Int[]
-    buf = Vector{Float64}(undef, nvars)
+    expanded = Vector{Float64}[]
+    sizehint!(expanded, n_osc * length(sols))
     for x in sols
-        n2 = 0.0
-        @inbounds for r in 1:nvars
-            n2 += x[r] * x[r]
-        end
-        thresh = (tol * tol) * max(1.0, n2)
-        dup = false
-        for rep in reps
-            for s in 0:(n_osc - 1)
-                d2 = 0.0
-                @inbounds for o in 1:n_osc
-                    o2 = mod1(o + s, n_osc)
-                    ia, ja = wt.pairs[o]
-                    ib, jb = wt.pairs[o2]
-                    du = x[ia] - rep[ib]
-                    dv = x[ja] - rep[jb]
-                    d2 += du * du + dv * dv
-                end
-                if d2 <= thresh
-                    dup = true
-                    break
-                end
-            end
-            dup && break
-        end
-        dup && continue
-        # Compute exact cyclic orbit size
-        orb = n_osc
+        push!(expanded, x)
         for s in 1:(n_osc - 1)
-            n_osc % s == 0 || continue
-            d2 = 0.0
+            xs = Vector{Float64}(undef, nvars)
             @inbounds for o in 1:n_osc
                 o2 = mod1(o + s, n_osc)
                 ia, ja = wt.pairs[o]
                 ib, jb = wt.pairs[o2]
-                du = x[ia] - x[ib]
-                dv = x[ja] - x[jb]
-                d2 += du * du + dv * dv
+                xs[ib] = x[ia]
+                xs[jb] = x[ja]
             end
-            if d2 <= thresh
-                orb = s
-                break
-            end
+            push!(expanded, xs)
         end
-        push!(reps, x)
-        push!(orbits, orb)
     end
-    return reps, orbits
+    return _dedup_real_solutions!(expanded; tol)
+end
+
+function _build_decoupled_product_start(
+    vars::Vector{HC.Expression},
+    pairs::Vector{Tuple{Int,Int}},
+    local_p::Vector{Int},
+    with_pump::Bool,
+    rng::Random.AbstractRNG,
+    tracker_options::HC.TrackerOptions,
+    endgame_options::HC.EndgameOptions;
+    identical_atoms::Bool=false,
+)::HC.ProductStart{HC.System,HC.CartesianProductStarts}
+    nvars = length(vars)
+    n_osc = length(pairs)
+    start_exprs = Vector{HC.Expression}(undef, nvars)
+    block_vars = Vector{Vector{Int}}(undef, n_osc)
+    block_roots = Vector{Matrix{ComplexF64}}(undef, n_osc)
+    if identical_atoms
+        z0, w0 = vars[pairs[1][1]], vars[pairs[1][2]]
+        fz0, fw0, mat0 = _solve_local_atom_roots(z0, w0, local_p[1], with_pump, rng)
+        for o in 1:n_osc
+            idx_z, iw = pairs[o]
+            if o == 1
+                start_exprs[idx_z] = fz0
+                start_exprs[iw] = fw0
+            else
+                smap = Dict{HC.Expression,HC.Expression}(z0 => vars[idx_z], w0 => vars[iw])
+                start_exprs[idx_z] = HC.subs(fz0, smap)
+                start_exprs[iw] = HC.subs(fw0, smap)
+            end
+            block_vars[o] = Int[idx_z, iw]
+            block_roots[o] = copy(mat0)
+        end
+    else
+        for o in 1:n_osc
+            idx_z, iw = pairs[o]
+            fz, fw, mat = _solve_local_atom_roots(
+                vars[idx_z], vars[iw], local_p[o], with_pump, rng
+            )
+            start_exprs[idx_z] = fz
+            start_exprs[iw] = fw
+            block_vars[o] = Int[idx_z, iw]
+            block_roots[o] = mat
+        end
+    end
+    G = HC.System(start_exprs; variables=vars)
+    starts = HC.CartesianProductStarts(block_vars, block_roots)
+    return HC.ProductStart(G, starts; tracker_options, endgame_options)
 end
 
 """
@@ -967,7 +988,9 @@ function _try_build_product_start(
     rng::Random.AbstractRNG;
     allow_z2::Bool=false,
     allow_cn::Bool=false,
-)::Tuple{Any,String,Int,Int}
+    tracker_options::HC.TrackerOptions=HC.TrackerOptions(),
+    endgame_options::HC.EndgameOptions=HC.EndgameOptions(),
+)::Tuple{Union{Nothing,HC.ProductStart{HC.System,HC.CartesianProductStarts}},String,Int,Int}
     vars = collect(HC.variables(fixed_zw))
     exprs = HC.expressions(fixed_zw)
     nvars = length(vars)
@@ -982,49 +1005,23 @@ function _try_build_product_start(
     if info.is_pure_cross_kerr
         est_paths = _safe_pow(3, n_osc, alg.max_paths + 1)
         est_paths > alg.max_paths && return nothing, "exceeds_max_paths", est_paths, 0
-        start_exprs = Vector{HC.Expression}(undef, nvars)
-        block_vars = Vector{Vector{Int}}(undef, n_osc)
-        block_roots = Vector{Matrix{ComplexF64}}(undef, n_osc)
-        if allow_cn && n_osc >= 4 && est_paths <= 500_000
-            # Identical atom across all sites preserves C_N equivariance
-            fz0, fw0, mat0 = _solve_local_atom_roots(
-                vars[pairs[1][1]], vars[pairs[1][2]], 1, false, rng
-            )
-            z0, w0 = vars[pairs[1][1]], vars[pairs[1][2]]
-            for o in 1:n_osc
-                idx_z, iw = pairs[o]
-                if o == 1
-                    start_exprs[idx_z] = fz0
-                    start_exprs[iw] = fw0
-                else
-                    smap = Dict{HC.Expression,HC.Expression}(
-                        z0 => vars[idx_z], w0 => vars[iw]
-                    )
-                    start_exprs[idx_z] = HC.subs(fz0, smap)
-                    start_exprs[iw] = HC.subs(fw0, smap)
-                end
-                block_vars[o] = Int[idx_z, iw]
-                block_roots[o] = copy(mat0)
-            end
-            G = HC.System(start_exprs; variables=vars)
-            starts = HC.CartesianProductStarts(block_vars, block_roots)
-            return HC.ProductStart(G, starts),
-            "auto_cn_product_cross_kerr_3^$n_osc", length(starts),
-            2
+        use_cn = allow_cn && n_osc >= 4 && est_paths <= 500_000
+        ps = _build_decoupled_product_start(
+            vars,
+            pairs,
+            fill(1, n_osc),
+            false,
+            rng,
+            tracker_options,
+            endgame_options;
+            identical_atoms=use_cn,
+        )
+        lbl = if use_cn
+            "auto_cn_product_cross_kerr_3^$n_osc"
+        else
+            "auto_product_cross_kerr_3^$n_osc"
         end
-        for o in 1:n_osc
-            idx_z, iw = pairs[o]
-            fz, fw, mat = _solve_local_atom_roots(vars[idx_z], vars[iw], 1, false, rng)
-            start_exprs[idx_z] = fz
-            start_exprs[iw] = fw
-            block_vars[o] = Int[idx_z, iw]
-            block_roots[o] = mat
-        end
-        G = HC.System(start_exprs; variables=vars)
-        starts = HC.CartesianProductStarts(block_vars, block_roots)
-        return HC.ProductStart(G, starts),
-        "auto_product_cross_kerr_3^$n_osc", length(starts),
-        0
+        return ps, lbl, length(ps.starts), (use_cn ? 2 : 0)
     end
 
     # Check if Tree-Cut DP Boundary-Pump wins on an unpumped cubic forest/tree (N >= 4)
@@ -1120,7 +1117,7 @@ function _try_build_product_start(
                 if ok_bp && total_paths < naive_5n
                     G = HC.System(start_exprs; variables=vars)
                     starts = HC.CartesianProductStarts(block_vars, block_roots)
-                    return HC.ProductStart(G, starts),
+                    return HC.ProductStart(G, starts; tracker_options, endgame_options),
                     "auto_tree_cut_bp_$(length(blocks))blk", length(starts),
                     0
                 end
@@ -1145,30 +1142,18 @@ function _try_build_product_start(
             all_same_p = all(==(info.local_p[1]), info.local_p)
             # Option A: C_N cyclic ring equivariant necklace quotient (N-fold speedup!)
             if allow_cn && all_same_p && n_osc >= 4 && est_paths <= 500_000
-                start_exprs = Vector{HC.Expression}(undef, nvars)
-                block_vars = Vector{Vector{Int}}(undef, n_osc)
-                block_roots = Vector{Matrix{ComplexF64}}(undef, n_osc)
-                z0, w0 = vars[pairs[1][1]], vars[pairs[1][2]]
-                fz0, fw0, mat0 = _solve_local_atom_roots(z0, w0, info.local_p[1], true, rng)
-                for o in 1:n_osc
-                    idx_z, iw = pairs[o]
-                    if o == 1
-                        start_exprs[idx_z] = fz0
-                        start_exprs[iw] = fw0
-                    else
-                        smap = Dict{HC.Expression,HC.Expression}(
-                            z0 => vars[idx_z], w0 => vars[iw]
-                        )
-                        start_exprs[idx_z] = HC.subs(fz0, smap)
-                        start_exprs[iw] = HC.subs(fw0, smap)
-                    end
-                    block_vars[o] = Int[idx_z, iw]
-                    block_roots[o] = copy(mat0)
-                end
-                G = HC.System(start_exprs; variables=vars)
-                starts = HC.CartesianProductStarts(block_vars, block_roots)
+                ps = _build_decoupled_product_start(
+                    vars,
+                    pairs,
+                    info.local_p,
+                    true,
+                    rng,
+                    tracker_options,
+                    endgame_options;
+                    identical_atoms=true,
+                )
                 lbl = all_cubic ? "auto_cn_product_5^$n_osc" : "auto_cn_product_$est_paths"
-                return HC.ProductStart(G, starts), lbl, length(starts), 2
+                return ps, lbl, length(ps.starts), 2
             end
 
             # Option B: Lazy global Z_2 half-range quotient (exact 2x path reduction)
@@ -1199,28 +1184,18 @@ function _try_build_product_start(
                     else
                         "auto_z2_product_$est_paths"
                     end
-                    return HC.ProductStart(G, starts), lbl, length(starts), 1
+                    return HC.ProductStart(G, starts; tracker_options, endgame_options),
+                    lbl, length(starts),
+                    1
                 end
             end
 
             # Option C: Standard decoupled ProductStart
-            start_exprs = Vector{HC.Expression}(undef, nvars)
-            block_vars = Vector{Vector{Int}}(undef, n_osc)
-            block_roots = Vector{Matrix{ComplexF64}}(undef, n_osc)
-            for o in 1:n_osc
-                idx_z, iw = pairs[o]
-                fz, fw, mat = _solve_local_atom_roots(
-                    vars[idx_z], vars[iw], info.local_p[o], true, rng
-                )
-                start_exprs[idx_z] = fz
-                start_exprs[iw] = fw
-                block_vars[o] = Int[idx_z, iw]
-                block_roots[o] = mat
-            end
-            G = HC.System(start_exprs; variables=vars)
-            starts = HC.CartesianProductStarts(block_vars, block_roots)
+            ps = _build_decoupled_product_start(
+                vars, pairs, info.local_p, true, rng, tracker_options, endgame_options
+            )
             lbl = all_cubic ? "auto_product_5^$n_osc" : "auto_product_odd_deg_$est_paths"
-            return HC.ProductStart(G, starts), lbl, length(starts), 0
+            return ps, lbl, length(ps.starts), 0
         end
     end
 
@@ -1251,19 +1226,16 @@ function _detect_clique_collapse(
     problem::HomotopyContinuationProblem,
     wt::WirtingerTransform,
     parameter_values,
-    p_generic::AbstractVector{<:Number},
+    fixed_zw::HC.System;
+    sys=problem.system,
 )::Tuple{Bool,Vector{Int},Vector{Int},Int}
     n_osc = length(wt.pairs)
     nvars = HC.nvariables(problem.system)
     (n_osc >= 6 && 2 * n_osc == nvars) || return false, Int[], Int[], 0
-    p_checks = if length(parameter_values) == 1
-        [parameter_values[1]]
-    else
-        [first(parameter_values), last(parameter_values)]
-    end
+    p_checks = [ComplexF64.(p) for p in parameter_values]
     rng = Random.MersenneTwister(0x51a9c11c)
     x = randn(rng, Float64, nvars)
-    ys = [HC.evaluate(problem.system, x, p) for p in p_checks]
+    ys = [HC.evaluate(sys, x, p) for p in p_checks]
     scales = [max(1.0, maximum(abs, y)) for y in ys]
 
     function are_twins(a::Int, b::Int)::Bool
@@ -1273,7 +1245,7 @@ function _detect_clique_collapse(
         x_sw[ia], x_sw[ib] = x[ib], x[ia]
         x_sw[ja], x_sw[jb] = x[jb], x[ja]
         for (pi, p) in enumerate(p_checks)
-            y_sw = HC.evaluate(problem.system, x_sw, p)
+            y_sw = HC.evaluate(sys, x_sw, p)
             y_exp = copy(ys[pi])
             y_exp[ia], y_exp[ib] = y_exp[ib], y_exp[ia]
             y_exp[ja], y_exp[jb] = y_exp[jb], y_exp[ja]
@@ -1317,17 +1289,20 @@ function _detect_clique_collapse(
 
     # Verify structural requirements on the clique oscillators (cubic local nonlinearity,
     # linear coupling to all other clique members and to core oscillators) at generic
-    # start parameters so swept parameters crossing zero at midpoint are not missed.
-    fixed_uv = HC.fix_parameters(problem.system, p_generic)
-    fixed_zw, used = _apply_wirtinger(fixed_uv, wt, WirtingerCoordinates())
-    used || return false, Int[], Int[], 0
+    # Wirtinger start parameters so swept parameters crossing zero at midpoint are not missed.
     supports, coeffs = SLP.support_coefficients(
         HC.expressions(fixed_zw), collect(HC.variables(fixed_zw))
     )
     var_to_osc = zeros(Int, nvars)
+    var_is_z = falses(nvars)
     for (o, (idx_z, iw)) in enumerate(wt.pairs)
         var_to_osc[idx_z] = o
         var_to_osc[iw] = o
+        var_is_z[idx_z] = true
+    end
+    in_clique = falses(n_osc)
+    for o in clique_oscs
+        in_clique[o] = true
     end
     rep = clique_oscs[1]
     idx_z_r, iw_r = wt.pairs[rep]
@@ -1341,15 +1316,27 @@ function _detect_clique_collapse(
         for col in 1:size(exps, 2)
             tot = 0
             other = false
+            other_v = 0
             for v in 1:nvars
                 e = Int(exps[v, col])
                 e == 0 && continue
                 tot += e
-                var_to_osc[v] != rep && (other = true)
+                if var_to_osc[v] != rep
+                    other = true
+                    other_v = v
+                end
             end
             if other
                 # Inter-oscillator coupling must be strictly linear (total degree 1)
                 tot == 1 || return false, Int[], Int[], 0
+                # Parametric/anisotropic clique coupling (z_i with w_j or w_i with z_j)
+                # injects an effective local pump -(J/2)*w_i into the fixed-mean site equation.
+                if in_clique[var_to_osc[other_v]] && (
+                    (eq_idx == idx_z_r && !var_is_z[other_v]) ||
+                    (eq_idx == iw_r && var_is_z[other_v])
+                )
+                    has_pump = true
+                end
             else
                 if tot == 3
                     if Int(exps[prim, col]) == 2 && Int(exps[part, col]) == 1
@@ -1373,10 +1360,6 @@ function _detect_clique_collapse(
     (has_cubic_z && has_cubic_w) || return false, Int[], Int[], 0
 
     # Also verify core equations couple linearly to clique oscillators
-    in_clique = falses(n_osc)
-    for o in clique_oscs
-        in_clique[o] = true
-    end
     for co in core_oscs
         ic, jc = wt.pairs[co]
         for eq_idx in (ic, jc)
@@ -1398,20 +1381,25 @@ function _detect_clique_collapse(
     end
 
     # Damping guard on unpumped cliques across every sweep point:
-    # require nonzero effective damping Im(conj(a_cub) * b_eff) != 0 and tr(J_11 - J_12) != 0
+    # require isotropic linear block (no hidden effective pump) and nonzero effective damping
+    # Im(conj(a_cub) * b_eff) != 0 and tr(J_11 - J_12) != 0.
     if !has_pump
         (i1, j1) = wt.pairs[clique_oscs[1]]
         (i2, j2) = wt.pairs[clique_oscs[2]]
         z0 = zeros(Float64, nvars)
-        for p in parameter_values
-            J0 = HC.jacobian(problem.system, z0, p)
+        for p in p_checks
+            J0 = HC.jacobian(sys, z0, p)
             d11 = J0[i1, i1] - J0[i1, i2]
             d12 = J0[i1, j1] - J0[i1, j2]
             d21 = J0[j1, i1] - J0[j1, i2]
             d22 = J0[j1, j1] - J0[j1, j2]
+            if abs(d11 - d22) > 1e-9 * max(1.0, abs(d11), abs(d22)) ||
+                abs(d12 + d21) > 1e-9 * max(1.0, abs(d12), abs(d21))
+                has_pump = true
+                break
+            end
             tr_eff = d11 + d22
-            # In isotropic (u, v) -> z = u + i*v, linear coeff is b_eff = (d11+d22)/2 + i*(d21-d12)/2
-            b_eff = ComplexF64(0.5 * tr_eff, 0.5 * (d21 - d12))
+            b_eff = ComplexF64(0.5 * real(tr_eff), 0.5 * real(d21 - d12))
             if abs(tr_eff) <= 1e-10 || abs(imag(conj(a_cub_z) * b_eff)) <= 1e-10
                 return false, Int[], Int[], 0
             end
@@ -1465,6 +1453,7 @@ function _solve_clique_collapse(
     problem::HomotopyContinuationProblem,
     wt::WirtingerTransform,
     parameter_values,
+    start_parameters::Vector{ComplexF64},
     core_oscs::Vector{Int},
     clique_oscs::Vector{Int},
     k_max::Int,
@@ -1497,13 +1486,7 @@ function _solve_clique_collapse(
     total_col = Int64(0)
     targets_vec = vec(parameter_values)
     rng = Random.MersenneTwister(HC.seed(run))
-    p_start = ComplexF64.(random_start_parameters(parameter_values, rng))
-    frozen_fixed, _ = _transcendental_param_indices(problem)
-    for fi in frozen_fixed
-        par = problem.parameters[fi]
-        haskey(problem.fixed_parameters, par) &&
-            (p_start[fi] = ComplexF64(problem.fixed_parameters[par]))
-    end
+    p_start = start_parameters
 
     max_k = min(k_max, n_big)
     partitions = Vector{Int}[]
@@ -1709,20 +1692,7 @@ function _solve_clique_collapse(
                             full_v[jo] = vc
                         end
                     end
-                    v_norm_sq = max(1.0, sum(x -> x * x, full_v))
-                    dup = false
-                    for existing in pt_sols[pt]
-                        d2 = 0.0
-                        @inbounds for r in 1:nvars
-                            diff = existing[r] - full_v[r]
-                            d2 += diff * diff
-                        end
-                        if d2 < 1e-10 * v_norm_sq
-                            dup = true
-                            break
-                        end
-                    end
-                    if !dup
+                    if !_contains_near_real(pt_sols[pt], full_v, 1e-10)
                         push!(pt_sols[pt], full_v)
                         push!(pt_orbits[pt], orb)
                     end
@@ -1950,6 +1920,52 @@ function _detect_fill_safe_linear_schur(
     return elim_vars, keep_vars, pivot_eqs, rem_eqs
 end
 
+function _schur_blocks(
+    sys,
+    z0::Vector{Float64},
+    p::Vector{ComplexF64},
+    pivot_eqs::Vector{Int},
+    elim_vars::Vector{Int},
+    keep_vars::Vector{Int},
+    rem_eqs::Vector{Int},
+)
+    J0 = HC.jacobian(sys, z0, p)
+    F0 = HC.evaluate(sys, z0, p)
+    M1 = ComplexF64[J0[r, c] for r in pivot_eqs, c in elim_vars]
+    sv = svdvals(M1)
+    (isempty(sv) || sv[end] <= 1e-10 * max(1.0, sv[1])) && return nothing
+    A1N = ComplexF64[J0[r, c] for r in pivot_eqs, c in keep_vars]
+    b1 = ComplexF64[F0[r] for r in pivot_eqs]
+    M2 = ComplexF64[J0[r, c] for r in rem_eqs, c in elim_vars]
+    F_lu = LinearAlgebra.lu(M1)
+    S = -M2 * (F_lu \ A1N)
+    c_vec = -M2 * (F_lu \ b1)
+    return F_lu, A1N, b1, S, c_vec
+end
+
+function _pack_schur_params(
+    p_base::AbstractVector,
+    S::Matrix{ComplexF64},
+    c_vec::Vector{ComplexF64},
+    S_nz::Vector{Tuple{Int,Int}},
+    c_nz::Vector{Int},
+)::Vector{ComplexF64}
+    np = length(p_base)
+    ns = length(S_nz)
+    nc = length(c_nz)
+    out = Vector{ComplexF64}(undef, np + ns + nc)
+    @inbounds for k in 1:np
+        out[k] = ComplexF64(p_base[k])
+    end
+    @inbounds for (k, (i, j)) in enumerate(S_nz)
+        out[np + k] = S[i, j]
+    end
+    @inbounds for (k, i) in enumerate(c_nz)
+        out[np + ns + k] = c_vec[i]
+    end
+    return out
+end
+
 """
 Execute Fill-Safe Linear Schur Pre-Elimination on `problem`:
 eliminates `elim_vars` numerically via `M_1(p_k)^{-1}` at each sweep point (zero symbolic
@@ -1968,7 +1984,8 @@ function _try_linear_schur_solve(
     storage::AbstractStoragePolicy,
     im_tol::Float64,
     tracker_opts::HC.TrackerOptions=HC.TrackerOptions(),
-    endgame_opts::HC.EndgameOptions=HC.EndgameOptions(),
+    endgame_opts::HC.EndgameOptions=HC.EndgameOptions();
+    sys=problem.system,
 )
     elim_vars, keep_vars, pivot_eqs, rem_eqs = _detect_fill_safe_linear_schur(
         problem, start_parameters, parameter_values
@@ -1981,46 +1998,29 @@ function _try_linear_schur_solve(
     targets_vec = vec(parameter_values)
     n_pts = length(targets_vec)
 
-    # Extract numerical linear blocks at every sweep point and verify conditioning
+    # Extract numerical linear blocks at start & every sweep point and verify conditioning
     z0 = zeros(Float64, nvars)
-    M1_list = Vector{Matrix{ComplexF64}}(undef, n_pts)
+    st_blocks = _schur_blocks(
+        sys, z0, start_parameters, pivot_eqs, elim_vars, keep_vars, rem_eqs
+    )
+    isnothing(st_blocks) && return nothing, nothing
+    _, _, _, S_st, c_st = st_blocks
+
+    F_lu_list = Vector{LinearAlgebra.LU{ComplexF64,Matrix{ComplexF64},Vector{Int}}}(
+        undef, n_pts
+    )
     A1N_list = Vector{Matrix{ComplexF64}}(undef, n_pts)
     b1_list = Vector{Vector{ComplexF64}}(undef, n_pts)
     S_list = Vector{Matrix{ComplexF64}}(undef, n_pts)
     c_list = Vector{Vector{ComplexF64}}(undef, n_pts)
 
     for (ti, p) in enumerate(targets_vec)
-        pc = ComplexF64.(p)
-        J0 = HC.jacobian(problem.system, z0, pc)
-        F0 = HC.evaluate(problem.system, z0, pc)
-        M1 = ComplexF64[J0[r, c] for r in pivot_eqs, c in elim_vars]
-        sv = svdvals(M1)
-        (isempty(sv) || sv[end] <= 1e-10 * max(1.0, sv[1])) && return nothing, nothing
-        A1N = ComplexF64[J0[r, c] for r in pivot_eqs, c in keep_vars]
-        b1 = ComplexF64[F0[r] for r in pivot_eqs]
-        M2 = ComplexF64[J0[r, c] for r in rem_eqs, c in elim_vars]
-        F_lu = LinearAlgebra.lu(M1)
-        S = -M2 * (F_lu \ A1N)
-        c_vec = -M2 * (F_lu \ b1)
-        M1_list[ti] = M1
-        A1N_list[ti] = A1N
-        b1_list[ti] = b1
-        S_list[ti] = S
-        c_list[ti] = c_vec
+        blks = _schur_blocks(
+            sys, z0, ComplexF64.(p), pivot_eqs, elim_vars, keep_vars, rem_eqs
+        )
+        isnothing(blks) && return nothing, nothing
+        F_lu_list[ti], A1N_list[ti], b1_list[ti], S_list[ti], c_list[ti] = blks
     end
-
-    # Also compute generic start Schur matrices at start_parameters
-    J_st = HC.jacobian(problem.system, z0, start_parameters)
-    F_st = HC.evaluate(problem.system, z0, start_parameters)
-    M1_st = ComplexF64[J_st[r, c] for r in pivot_eqs, c in elim_vars]
-    sv_st = svdvals(M1_st)
-    (isempty(sv_st) || sv_st[end] <= 1e-10 * max(1.0, sv_st[1])) && return nothing, nothing
-    A1N_st = ComplexF64[J_st[r, c] for r in pivot_eqs, c in keep_vars]
-    b1_st = ComplexF64[F_st[r] for r in pivot_eqs]
-    M2_st = ComplexF64[J_st[r, c] for r in rem_eqs, c in elim_vars]
-    F_lu_st = LinearAlgebra.lu(M1_st)
-    S_st = -M2_st * (F_lu_st \ A1N_st)
-    c_st = -M2_st * (F_lu_st \ b1_st)
 
     # Identify structurally nonzero entries of S and c across start + sweep
     S_nz = Tuple{Int,Int}[]
@@ -2056,17 +2056,13 @@ function _try_linear_schur_solve(
     red_exprs = HC.Expression[HC.expand(e) for e in red_exprs]
     red_sys = HC.System(red_exprs; variables=red_vars, parameters=red_pars)
 
-    # Build augmented start & target parameter vectors
-    p_red_start = ComplexF64[
-        start_parameters..., (S_st[i, j] for (i, j) in S_nz)..., (c_st[i] for i in c_nz)...
-    ]
+    # Build augmented start & target parameter vectors without generator splatting
+    p_red_start = _pack_schur_params(start_parameters, S_st, c_st, S_nz, c_nz)
     p_red_targets = Vector{Vector{ComplexF64}}(undef, n_pts)
     for ti in 1:n_pts
-        p_red_targets[ti] = ComplexF64[
-            ComplexF64.(targets_vec[ti])...,
-            (S_list[ti][i, j] for (i, j) in S_nz)...,
-            (c_list[ti][i] for i in c_nz)...,
-        ]
+        p_red_targets[ti] = _pack_schur_params(
+            targets_vec[ti], S_list[ti], c_list[ti], S_nz, c_nz
+        )
     end
 
     # Local Wirtinger pairs inside keep_vars (only when equations stay aligned with keep_vars)
@@ -2086,7 +2082,14 @@ function _try_linear_schur_solve(
     red_zw, used_w = _apply_wirtinger(fixed_red_start, wt_red, AutoCoordinates())
     rng = Random.MersenneTwister(HC.seed(run))
     prod_s, prod_lbl, n_prod, _ = if used_w
-        _try_build_product_start(red_zw, red_pairs, alg, rng)
+        _try_build_product_start(
+            red_zw,
+            red_pairs,
+            alg,
+            rng;
+            tracker_options=tracker_opts,
+            endgame_options=endgame_opts,
+        )
     else
         (nothing, "", 0, 0)
     end
@@ -2097,35 +2100,20 @@ function _try_linear_schur_solve(
             method="auto_linear_schur_exceeds_max_paths",
             paths_tracked=0,
         )
-        if storage isa PhysicalOnly
-            return [
-                PhysicalPointSolutions(nvars) for _ in CartesianIndices(parameter_values)
-            ],
-            cert
-        else
-            return [Vector{ComplexF64}[] for _ in CartesianIndices(parameter_values)], cert
-        end
+        return _empty_solutions(storage, parameter_values, nvars), cert
     end
     exec = HC.executor(run)
     compiled_st = _compile_system(red_zw, compile, exec)
     res0 = if prod_s !== nothing
-        prod_alg = HC.ProductStart(
-            prod_s.start_system,
-            prod_s.starts;
-            tracker_options=tracker_opts,
-            endgame_options=endgame_opts,
-        )
-        HC.solve(
-            compiled_st, prod_alg; executor=exec, seed=HC.seed(run), show_progress=false
-        )
+        HC.solve(compiled_st, prod_s; executor=exec, seed=HC.seed(run), show_progress=false)
     else
-        sup_r, _ = SLP.support_coefficients(
+        sup_r, coef_r = SLP.support_coefficients(
             HC.expressions(red_zw), collect(HC.variables(red_zw))
         )
         HC.solve(
             compiled_st,
             HC.Polyhedral(;
-                only_torus=_safe_only_torus(sup_r, nN),
+                only_torus=_safe_only_torus(sup_r, coef_r, nN),
                 tracker_options=tracker_opts,
                 endgame_options=endgame_opts,
             );
@@ -2139,6 +2127,8 @@ function _try_linear_schur_solve(
     warmup_paths = Int64(HC.npaths(res0))
     tot_fail = Int64(HC.statistics(res0).failed)
     tot_col = Int64(HC.statistics(res0).coincident_paths)
+
+    _check_all_solutions_budget(storage, n_pts, length(start_sols), nvars)
 
     collector = _SweepResultCollector(Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
     sweep_alg = HC.ParameterSweep(
@@ -2160,14 +2150,22 @@ function _try_linear_schur_solve(
     tot_col += Int64(collector.coincident[])
 
     # Back-substitute x_L = -M1 \ (A1N * x_N + b1) into full nvars vector
-    full_cache = HC.NewtonCache(problem.system)
+    lvl = if (tot_fail == 0 && tot_col == 0)
+        CompletenessLevel.PROVEN_HOMOTOPY
+    else
+        CompletenessLevel.INCOMPLETE
+    end
+    tot_paths = warmup_paths + Int64(length(start_sols)) * Int64(n_pts)
+    method_str = "auto_linear_schur_$(nL)elim"
+
     if storage isa PhysicalOnly
+        full_cache = HC.NewtonCache(problem.system)
         out_phys = Array{PhysicalPointSolutions,ndims(parameter_values)}(
             undef, size(parameter_values)
         )
         tot_uniq = Int64(0)
         for ti in 1:n_pts
-            F_lu = LinearAlgebra.lu(M1_list[ti])
+            F_lu = F_lu_list[ti]
             A1N = A1N_list[ti]
             b1 = b1_list[ti]
             reals = Vector{Float64}[]
@@ -2194,15 +2192,10 @@ function _try_linear_schur_solve(
             out_phys[ti] = PhysicalPointSolutions(deduped, nvars)
             tot_uniq += length(deduped)
         end
-        lvl = if (tot_fail == 0 && tot_col == 0)
-            CompletenessLevel.PROVEN_HOMOTOPY
-        else
-            CompletenessLevel.INCOMPLETE
-        end
         cert = CompletenessCertificate(;
             level=lvl,
-            method="auto_linear_schur_$(nL)elim",
-            paths_tracked=warmup_paths + Int64(length(start_sols)) * Int64(n_pts),
+            method=method_str,
+            paths_tracked=tot_paths,
             unique_finite=tot_uniq,
             failed=tot_fail,
             unresolved_collisions=tot_col,
@@ -2214,7 +2207,7 @@ function _try_linear_schur_solve(
         )
         tot_uniq = Int64(0)
         for ti in 1:n_pts
-            F_lu = LinearAlgebra.lu(M1_list[ti])
+            F_lu = F_lu_list[ti]
             A1N = A1N_list[ti]
             b1 = b1_list[ti]
             sols_ti = Vector{ComplexF64}[]
@@ -2234,15 +2227,10 @@ function _try_linear_schur_solve(
             out_all[ti] = sols_ti
             tot_uniq += length(sols_ti)
         end
-        lvl = if (tot_fail == 0 && tot_col == 0)
-            CompletenessLevel.PROVEN_HOMOTOPY
-        else
-            CompletenessLevel.INCOMPLETE
-        end
         cert = CompletenessCertificate(;
             level=lvl,
-            method="auto_linear_schur_$(nL)elim",
-            paths_tracked=warmup_paths + Int64(length(start_sols)) * Int64(n_pts),
+            method=method_str,
+            paths_tracked=tot_paths,
             unique_finite=tot_uniq,
             failed=tot_fail,
             unresolved_collisions=tot_col,

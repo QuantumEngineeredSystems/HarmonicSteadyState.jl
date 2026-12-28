@@ -319,15 +319,18 @@ Structure-aware start-system strategy for [`WarmUp`](@ref). Automatically inspec
 polynomial system in partial Wirtinger coordinates and selects the sharpest proven-complete
 start homotopy:
 
-1. Atom-contracted Dulmage-Mendelsohn / Tarjan SCC DAG decomposition (with exact real
+1. Exact sweep-invariant `S_N` and `S_c x S_{N-c}` twin-clique cluster collapse (with
+   exact damping guard; stores one canonical representative per permutation orbit in
+   `PhysicalOnly()` with multiplicities in `orbit_sizes`).
+2. Atom-contracted Dulmage-Mendelsohn / Tarjan SCC DAG decomposition (with exact real
    pruning across chiral/cascaded DAGs when storing physical solutions over real sweeps).
-2. Exact sweep-invariant `Aut(F)` symmetry reduction (twin cliques `S_N`, global `Z_2`
-   parity, and `S_N` cluster collapse with exact damping guard).
-3. Lazy `HomotopyContinuation.ProductStart` (`CartesianProductStarts`) for generalized
+3. Fill-safe interface-checked Linear Schur pre-elimination of linear bath/cavity modes.
+4. Lazy `HomotopyContinuation.ProductStart` (`CartesianProductStarts`) for generalized
    odd-degree balanced oscillators (`5^N` KPO, `9^N` quintic), pure non-resonant cross-Kerr
-   (`3^(N*M)`), and unconditional tree-cut DP Boundary-Pump on sparse unpumped Duffing
-   chains/trees.
-4. Wirtinger `Polyhedral` with an `O(nnz)` coordinate-zero `only_torus` screen for general
+   (`3^(N*M)`), unconditional tree-cut DP Boundary-Pump on sparse unpumped Duffing
+   chains/trees, and exact `Z_2` half-range / `C_N` cyclic-necklace reductions (expanded
+   back to full physical solutions).
+5. Wirtinger `Polyhedral` with an `O(nnz)` coordinate-zero `only_torus` screen for general
    nonlinear, multi-harmonic, limit-cycle, and `QuantumCumulants` systems.
 
 # Fields
