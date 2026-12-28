@@ -186,14 +186,14 @@ function _detect_u1_charges(
         size(exps, 2) <= 1 && continue
         # Reference effective pair charges for monomial 1
         ref = Vector{Int}(undef, npairs)
-        @inbounds for (k, (iz, iw)) in enumerate(wt.pairs)
-            ref[k] = Int(exps[iz, 1]) - Int(exps[iw, 1])
+        @inbounds for (k, (idx_z, iw)) in enumerate(wt.pairs)
+            ref[k] = Int(exps[idx_z, 1]) - Int(exps[iw, 1])
         end
         for col in 2:size(exps, 2)
             diff_row = Vector{Int}(undef, npairs)
             nz = false
-            @inbounds for (k, (iz, iw)) in enumerate(wt.pairs)
-                d = (Int(exps[iz, col]) - Int(exps[iw, col])) - ref[k]
+            @inbounds for (k, (idx_z, iw)) in enumerate(wt.pairs)
+                d = (Int(exps[idx_z, col]) - Int(exps[iw, col])) - ref[k]
                 diff_row[k] = d
                 nz |= (d != 0)
             end

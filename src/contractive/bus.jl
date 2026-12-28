@@ -642,7 +642,7 @@ function _krawczyk_bnb!(
                         DR_loc[1, 2] = j12
                         DR_loc[2, 1] = j21
                         DR_loc[2, 2] = j22
-                        st = _krawczyk_nd!(box_loc, cS, Iv[rc1, rc2], DR_loc)
+                        st = _krawczyk_box!(box_loc, cS, Iv[rc1, rc2], DR_loc)
                         if st == 1
                             # Deduplicate strictly by overlapping certified box + identical branch IDs
                             dup_cert = false

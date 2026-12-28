@@ -38,15 +38,15 @@ PhysicalOnly(; verify::Bool=true) = PhysicalOnly(verify)
     CompletenessLevel
 
 Scoped enum indicating the epistemic completeness status recorded in a
-[`CompletenessCertificate`](@ref):
+[`HarmonicSteadyState.CompletenessCertificate`](@ref):
 - `CompletenessLevel.CERTIFIED_CAP`: unconditional computer-assisted proof via
   outward-rounded interval arithmetic and weighted rotated LMI contraction.
 - `CompletenessLevel.PROVEN_HOMOTOPY`: complete algebraic homotopy tracking with zero
   failed paths and zero unresolved collisions.
 - `CompletenessLevel.INCOMPLETE`: solver hit a certified complexity ceiling, unverified
   boxes, failed paths, or unresolved collisions.
-- `CompletenessLevel.HEURISTIC`: non-exhaustive method (for example, [`Monodromy`](@ref)
-  without a proven root count).
+- `CompletenessLevel.HEURISTIC`: non-exhaustive method (for example,
+  [`HarmonicSteadyState.Monodromy`](@ref) without a proven root count).
 """
 module CompletenessLevel
 @enum T::UInt8 begin

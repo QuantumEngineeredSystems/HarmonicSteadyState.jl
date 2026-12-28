@@ -932,7 +932,7 @@ function _fast_linear_schur_krawczyk!(
         _iv_in(0.0, mv) || return :excluded, 0
     end
 
-    st = _krawczyk_nd!(box, cA, R_c_iv, DR_iv)
+    st = _krawczyk_box!(box, cA, R_c_iv, DR_iv)
     st == 0 && return :excluded, 0
     st == 1 && return :certified, 0
 
@@ -989,7 +989,7 @@ function _exact_nonlinear_schur_krawczyk!(
         for (ia, s) in enumerate(elim.cert.A)
             _add_site_nl_jac_iv!(DR_iv, elim.A_off[ia], elim.net.sites[s], box)
         end
-        st = _krawczyk_nd!(box, cA, R_c_iv, DR_iv)
+        st = _krawczyk_box!(box, cA, R_c_iv, DR_iv)
         return st == 0 ? :excluded : (st == 1 ? :certified : :undecided)
     end
 
@@ -1154,7 +1154,7 @@ function _exact_nonlinear_schur_krawczyk!(
         end
     end
 
-    st = _krawczyk_nd!(box, cA, R_c_iv, DR_iv)
+    st = _krawczyk_box!(box, cA, R_c_iv, DR_iv)
     return st == 0 ? :excluded : (st == 1 ? :certified : :undecided)
 end
 

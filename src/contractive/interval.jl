@@ -203,7 +203,7 @@ end
 # (also tightens `box` in-place via intersection K(box) ∩ box!)
 # ---------------------------------------------------------------------------
 
-function _krawczyk_nd!(
+function _krawczyk_box!(
     box::Vector{Iv}, x0::Vector{Float64}, F0::Vector{Iv}, DF_iv::Matrix{Iv}
 )::Int
     n = length(box)

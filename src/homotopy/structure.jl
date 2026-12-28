@@ -7,7 +7,7 @@
 struct _AtomSCC
     var_indices::Vector{Int}    # indices in original variable order
     eq_indices::Vector{Int}     # indices in original equation order
-    pair_indices::Vector{Tuple{Int,Int}} # local (iz, iw) pairs inside this SCC
+    pair_indices::Vector{Tuple{Int,Int}} # local (idx_z, iw) pairs inside this SCC
 end
 
 """
@@ -102,7 +102,7 @@ function _hopcroft_karp(adj::Vector{Vector{Int}}, n::Int)
 end
 
 """
-Contract Wirtinger conjugate pairs `(iz, iw)` into single atom supernodes, compute a
+Contract Wirtinger conjugate pairs `(idx_z, iw)` into single atom supernodes, compute a
 permutation-invariant Dulmage-Mendelsohn matching via Hopcroft-Karp, and run Tarjan's SCC
 algorithm on the atom dependency graph (zero external dependencies).
 Returns topologically ordered SCCs `[C_1, ..., C_L]` where upstream SCCs come first.
@@ -117,10 +117,10 @@ function _atom_contracted_sccs(sys_zw::HC.System, wt::WirtingerTransform)::Vecto
     # Map each variable index to its atom supernode ID (equation atoms share conjugate pairs)
     var_to_atom = zeros(Int, nvars)
     atom_vars = Vector{Int}[]
-    for (iz, iw) in wt.pairs
-        push!(atom_vars, Int[iz, iw])
+    for (idx_z, iw) in wt.pairs
+        push!(atom_vars, Int[idx_z, iw])
         aid = length(atom_vars)
-        var_to_atom[iz] = aid
+        var_to_atom[idx_z] = aid
         var_to_atom[iw] = aid
     end
     for v in 1:nvars
@@ -349,10 +349,10 @@ function _analyze_oscillator_support(
     end
     var_to_osc = zeros(Int, nvars)
     is_z = falses(nvars)
-    for (o, (iz, iw)) in enumerate(pairs)
-        var_to_osc[iz] = o
+    for (o, (idx_z, iw)) in enumerate(pairs)
+        var_to_osc[idx_z] = o
         var_to_osc[iw] = o
-        is_z[iz] = true
+        is_z[idx_z] = true
     end
 
     local_p = zeros(Int, n_osc)
@@ -364,12 +364,12 @@ function _analyze_oscillator_support(
     eligible = true
 
     for o in 1:n_osc
-        iz, iw = pairs[o]
-        # Pass 1: find local balanced degree p_o on f_{iz} and f_{iw}
+        idx_z, iw = pairs[o]
+        # Pass 1: find local balanced degree p_o on f_{idx_z} and f_{iw}
         p_z = 0
         p_w = 0
         for (eq_idx, primary_v, partner_v, is_z_eq) in
-            ((iz, iz, iw, true), (iw, iw, iz, false))
+            ((idx_z, idx_z, iw, true), (iw, iw, idx_z, false))
             exps = supports[eq_idx]
             for col in 1:size(exps, 2)
                 tot = 0
@@ -407,7 +407,7 @@ function _analyze_oscillator_support(
         max_deg = 2 * p_z + 1
 
         # Pass 2: verify every monomial satisfies degree & coupling structure
-        for (eq_idx, primary_v, partner_v) in ((iz, iz, iw), (iw, iw, iz))
+        for (eq_idx, primary_v, partner_v) in ((idx_z, idx_z, iw), (iw, iw, idx_z))
             exps = supports[eq_idx]
             for col in 1:size(exps, 2)
                 tot = 0
@@ -992,16 +992,18 @@ function _try_build_product_start(
             )
             z0, w0 = vars[pairs[1][1]], vars[pairs[1][2]]
             for o in 1:n_osc
-                iz, iw = pairs[o]
+                idx_z, iw = pairs[o]
                 if o == 1
-                    start_exprs[iz] = fz0
+                    start_exprs[idx_z] = fz0
                     start_exprs[iw] = fw0
                 else
-                    smap = Dict{HC.Expression,HC.Expression}(z0 => vars[iz], w0 => vars[iw])
-                    start_exprs[iz] = HC.subs(fz0, smap)
+                    smap = Dict{HC.Expression,HC.Expression}(
+                        z0 => vars[idx_z], w0 => vars[iw]
+                    )
+                    start_exprs[idx_z] = HC.subs(fz0, smap)
                     start_exprs[iw] = HC.subs(fw0, smap)
                 end
-                block_vars[o] = Int[iz, iw]
+                block_vars[o] = Int[idx_z, iw]
                 block_roots[o] = copy(mat0)
             end
             G = HC.System(start_exprs; variables=vars)
@@ -1011,11 +1013,11 @@ function _try_build_product_start(
             2
         end
         for o in 1:n_osc
-            iz, iw = pairs[o]
-            fz, fw, mat = _solve_local_atom_roots(vars[iz], vars[iw], 1, false, rng)
-            start_exprs[iz] = fz
+            idx_z, iw = pairs[o]
+            fz, fw, mat = _solve_local_atom_roots(vars[idx_z], vars[iw], 1, false, rng)
+            start_exprs[idx_z] = fz
             start_exprs[iw] = fw
-            block_vars[o] = Int[iz, iw]
+            block_vars[o] = Int[idx_z, iw]
             block_roots[o] = mat
         end
         G = HC.System(start_exprs; variables=vars)
@@ -1060,9 +1062,9 @@ function _try_build_product_start(
                     b_var_idx = Int[]
                     in_blk = falses(nvars)
                     for o in blk
-                        iz, iw = pairs[o]
-                        push!(b_var_idx, iz, iw)
-                        in_blk[iz] = true
+                        idx_z, iw = pairs[o]
+                        push!(b_var_idx, idx_z, iw)
+                        in_blk[idx_z] = true
                         in_blk[iw] = true
                     end
                     # Zero out variables outside this block
@@ -1072,16 +1074,16 @@ function _try_build_product_start(
                     end
                     blk_exprs = HC.Expression[]
                     for o in blk
-                        iz, iw = pairs[o]
-                        ez = HC.expand(HC.subs(exprs[iz], zero_map))
+                        idx_z, iw = pairs[o]
+                        ez = HC.expand(HC.subs(exprs[idx_z], zero_map))
                         ew = HC.expand(HC.subs(exprs[iw], zero_map))
                         if is_boundary[o] && !info.has_pump[o]
                             λ1 = complex(randn(rng), randn(rng))
                             λ2 = complex(randn(rng), randn(rng))
                             ez = HC.expand(ez + λ1 * vars[iw])
-                            ew = HC.expand(ew + λ2 * vars[iz])
+                            ew = HC.expand(ew + λ2 * vars[idx_z])
                         end
-                        start_exprs[iz] = ez
+                        start_exprs[idx_z] = ez
                         start_exprs[iw] = ew
                         push!(blk_exprs, ez, ew)
                     end
@@ -1149,18 +1151,18 @@ function _try_build_product_start(
                 z0, w0 = vars[pairs[1][1]], vars[pairs[1][2]]
                 fz0, fw0, mat0 = _solve_local_atom_roots(z0, w0, info.local_p[1], true, rng)
                 for o in 1:n_osc
-                    iz, iw = pairs[o]
+                    idx_z, iw = pairs[o]
                     if o == 1
-                        start_exprs[iz] = fz0
+                        start_exprs[idx_z] = fz0
                         start_exprs[iw] = fw0
                     else
                         smap = Dict{HC.Expression,HC.Expression}(
-                            z0 => vars[iz], w0 => vars[iw]
+                            z0 => vars[idx_z], w0 => vars[iw]
                         )
-                        start_exprs[iz] = HC.subs(fz0, smap)
+                        start_exprs[idx_z] = HC.subs(fz0, smap)
                         start_exprs[iw] = HC.subs(fw0, smap)
                     end
-                    block_vars[o] = Int[iz, iw]
+                    block_vars[o] = Int[idx_z, iw]
                     block_roots[o] = copy(mat0)
                 end
                 G = HC.System(start_exprs; variables=vars)
@@ -1176,17 +1178,17 @@ function _try_build_product_start(
                 block_roots = Vector{Matrix{ComplexF64}}(undef, n_osc)
                 ok_z2 = true
                 for o in 1:n_osc
-                    iz, iw = pairs[o]
+                    idx_z, iw = pairs[o]
                     fz, fw, mat, ok = _solve_local_atom_roots_z2(
-                        vars[iz], vars[iw], info.local_p[o], rng
+                        vars[idx_z], vars[iw], info.local_p[o], rng
                     )
                     if !ok
                         ok_z2 = false
                         break
                     end
-                    start_exprs[iz] = fz
+                    start_exprs[idx_z] = fz
                     start_exprs[iw] = fw
-                    block_vars[o] = Int[iz, iw]
+                    block_vars[o] = Int[idx_z, iw]
                     block_roots[o] = mat
                 end
                 if ok_z2
@@ -1206,13 +1208,13 @@ function _try_build_product_start(
             block_vars = Vector{Vector{Int}}(undef, n_osc)
             block_roots = Vector{Matrix{ComplexF64}}(undef, n_osc)
             for o in 1:n_osc
-                iz, iw = pairs[o]
+                idx_z, iw = pairs[o]
                 fz, fw, mat = _solve_local_atom_roots(
-                    vars[iz], vars[iw], info.local_p[o], true, rng
+                    vars[idx_z], vars[iw], info.local_p[o], true, rng
                 )
-                start_exprs[iz] = fz
+                start_exprs[idx_z] = fz
                 start_exprs[iw] = fw
-                block_vars[o] = Int[iz, iw]
+                block_vars[o] = Int[idx_z, iw]
                 block_roots[o] = mat
             end
             G = HC.System(start_exprs; variables=vars)
@@ -1323,17 +1325,17 @@ function _detect_clique_collapse(
         HC.expressions(fixed_zw), collect(HC.variables(fixed_zw))
     )
     var_to_osc = zeros(Int, nvars)
-    for (o, (iz, iw)) in enumerate(wt.pairs)
-        var_to_osc[iz] = o
+    for (o, (idx_z, iw)) in enumerate(wt.pairs)
+        var_to_osc[idx_z] = o
         var_to_osc[iw] = o
     end
     rep = clique_oscs[1]
-    iz_r, iw_r = wt.pairs[rep]
+    idx_z_r, iw_r = wt.pairs[rep]
     has_cubic_z = false
     has_cubic_w = false
     has_pump = false
     a_cub_z = zero(ComplexF64)
-    for (eq_idx, prim, part) in ((iz_r, iz_r, iw_r), (iw_r, iw_r, iz_r))
+    for (eq_idx, prim, part) in ((idx_z_r, idx_z_r, iw_r), (iw_r, iw_r, idx_z_r))
         exps = supports[eq_idx]
         cs = coeffs[eq_idx]
         for col in 1:size(exps, 2)
@@ -1351,7 +1353,7 @@ function _detect_clique_collapse(
             else
                 if tot == 3
                     if Int(exps[prim, col]) == 2 && Int(exps[part, col]) == 1
-                        if eq_idx == iz_r
+                        if eq_idx == idx_z_r
                             has_cubic_z = true
                             a_cub_z += ComplexF64(cs[col])
                         else
@@ -1790,9 +1792,9 @@ function _detect_fill_safe_linear_schur(
     sample_sups = Vector{Vector{Matrix{Int32}}}([supports])
     if !isnothing(parameter_values) && !isempty(parameter_values)
         for pt in (first(parameter_values), last(parameter_values))
-            fpt = HC.fix_parameters(problem.system, ComplexF64.(pt))
+            fixed_pt = HC.fix_parameters(problem.system, ComplexF64.(pt))
             spt, _ = SLP.support_coefficients(
-                HC.expressions(fpt), collect(HC.variables(fpt))
+                HC.expressions(fixed_pt), collect(HC.variables(fixed_pt))
             )
             push!(sample_sups, spt)
         end
@@ -2071,9 +2073,9 @@ function _try_linear_schur_solve(
     red_pairs = Tuple{Int,Int}[]
     if keep_vars == rem_eqs
         keep_map = Dict{Int,Int}(v => idx for (idx, v) in enumerate(keep_vars))
-        for (iz, iw) in wt.pairs
-            if haskey(keep_map, iz) && haskey(keep_map, iw)
-                push!(red_pairs, (keep_map[iz], keep_map[iw]))
+        for (idx_z, iw) in wt.pairs
+            if haskey(keep_map, idx_z) && haskey(keep_map, iw)
+                push!(red_pairs, (keep_map[idx_z], keep_map[iw]))
             end
         end
     end
