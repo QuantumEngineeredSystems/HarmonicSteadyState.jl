@@ -246,21 +246,25 @@ end
 
 function _compute_apriori_box(net::_ContractiveNetwork)::Tuple{Vector{Float64},Bool}
     N = net.n_sites
-    # Compute sitewise coercive leading degree & coefficient:
+    # Compute sitewise coercive leading degree & coefficient using rigorous Frobenius/Iv bounds:
     # For each nonlinear site: ||N_s(x)|| >= c_lead * ||x||^deg - c_sub * ||x||^(deg-2)
-    # For each linear site:    ||x_s|| <= ||L_self^{-1}||_2 * (||b_s|| + sum ||L_{s,s2}|| R[s2])
+    # For each linear site:    ||x_s|| <= ||L_self^{-1}||_F * (||b_s|| + sum ||L_{s,s2}||_F R[s2])
     R = fill(10.0, N)
     off_nrm = [Tuple{Int,Float64}[] for _ in 1:N]
     for s in 1:N, (s2, L_off) in net.off_blocks[s]
-        push!(off_nrm[s], (s2, nextfloat(opnorm(L_off, 2))))
+        push!(off_nrm[s], (s2, _iv_frob_hi(L_off)))
     end
     lin_inv_nrm = fill(NaN, N)
+    self_nrm = Vector{Float64}(undef, N)
+    b_nrms = Vector{Float64}(undef, N)
     for s in 1:N
         st = net.sites[s]
+        self_nrm[s] = _iv_frob_hi(st.L_self)
+        b_nrms[s] = _iv_vec_norm_hi(st.b_self)
         if st.kind == _SiteNLKind.LINEAR
-            sv = svdvals(st.L_self)
-            (isempty(sv) || sv[end] <= 1e-12) && return R, false
-            lin_inv_nrm[s] = nextfloat(1.0 / prevfloat(sv[end]))
+            inv_hi, ok_inv = _iv_small_inv_norm_hi(st.L_self)
+            ok_inv || return R, false
+            lin_inv_nrm[s] = inv_hi
         end
     end
 
@@ -269,10 +273,10 @@ function _compute_apriori_box(net::_ContractiveNetwork)::Tuple{Vector{Float64},B
         Rn = copy(R)
         for s in 1:N
             st = net.sites[s]
-            b_nrm = nextfloat(LinearAlgebra.norm(st.b_self))
+            b_nrm = b_nrms[s]
             coup = 0.0
             for (s2, cn) in off_nrm[s]
-                coup = nextfloat(coup + cn * R[s2])
+                coup = nextfloat(coup + nextfloat(cn * R[s2]))
             end
             rhs = nextfloat(b_nrm + coup)
             if st.kind == _SiteNLKind.LINEAR
@@ -280,7 +284,7 @@ function _compute_apriori_box(net::_ContractiveNetwork)::Tuple{Vector{Float64},B
                 (!isfinite(Rn[s]) || Rn[s] > 1e12) && return R, false
                 continue
             end
-            l_nrm = nextfloat(opnorm(st.L_self, 2))
+            l_nrm = self_nrm[s]
             if st.kind == _SiteNLKind.CUBIC_VDP
                 ρ = hypot(st.β3, st.η3)
                 ρ > 1e-14 || return R, false
@@ -332,8 +336,7 @@ function _compute_apriori_box(net::_ContractiveNetwork)::Tuple{Vector{Float64},B
         ok = true
         for s in 1:N
             st = net.sites[s]
-            b_nrm = nextfloat(LinearAlgebra.norm(st.b_self))
-            rhs = Iv(b_nrm)
+            rhs = Iv(b_nrms[s])
             for (s2, cn) in off_nrm[s]
                 rhs = rhs + Iv(cn) * Iv(R[s2])
             end
@@ -347,24 +350,22 @@ function _compute_apriori_box(net::_ContractiveNetwork)::Tuple{Vector{Float64},B
                 end
                 continue
             end
-            l_nrm = nextfloat(opnorm(st.L_self, 2))
+            l_nrm = self_nrm[s]
             if st.kind == _SiteNLKind.CUBIC_VDP
-                ρ_lo = prevfloat(hypot(st.β3, st.η3))
+                ρ_lo = _iv_sqrt_nonneg(_iv_sqr(Iv(st.β3)) + _iv_sqr(Iv(st.η3))).lo
                 lhs = Iv(ρ_lo) * _iv_pow(R_iv, 3) - Iv(l_nrm) * R_iv
-                dlhs = Iv(3.0 * ρ_lo) * _iv_sqr(R_iv) - Iv(l_nrm)
+                dlhs = (3.0 * Iv(ρ_lo)) * _iv_sqr(R_iv) - Iv(l_nrm)
             elseif st.kind == _SiteNLKind.QUINTIC_CQ
-                a5 = abs(st.β5)
-                a3 = abs(st.β3)
-                lhs =
-                    Iv(a5) * _iv_pow(R_iv, 5) - Iv(a3) * _iv_pow(R_iv, 3) - Iv(l_nrm) * R_iv
+                a5 = Iv(abs(st.β5))
+                a3 = Iv(abs(st.β3))
+                lhs = a5 * _iv_pow(R_iv, 5) - a3 * _iv_pow(R_iv, 3) - Iv(l_nrm) * R_iv
                 dlhs =
-                    Iv(5.0 * a5) * _iv_pow(R_iv, 4) - Iv(3.0 * a3) * _iv_sqr(R_iv) -
-                    Iv(l_nrm)
+                    (5.0 * a5) * _iv_pow(R_iv, 4) - (3.0 * a3) * _iv_sqr(R_iv) - Iv(l_nrm)
             else
-                ac = 0.25 * abs(st.α_cub)
-                bq = 2.0 * abs(st.β_quad)
-                lhs = Iv(ac) * _iv_pow(R_iv, 3) - Iv(bq) * _iv_sqr(R_iv) - Iv(l_nrm) * R_iv
-                dlhs = Iv(3.0 * ac) * _iv_sqr(R_iv) - Iv(2.0 * bq) * R_iv - Iv(l_nrm)
+                ac = 0.25 * Iv(abs(st.α_cub))
+                bq = 2.0 * Iv(abs(st.β_quad))
+                lhs = ac * _iv_pow(R_iv, 3) - bq * _iv_sqr(R_iv) - Iv(l_nrm) * R_iv
+                dlhs = (3.0 * ac) * _iv_sqr(R_iv) - (2.0 * bq) * R_iv - Iv(l_nrm)
             end
             if !((lhs - rhs).lo > 0.0 && dlhs.lo > 0.0)
                 R[s] = nextfloat(1.05 * R[s] + 0.1)
@@ -648,7 +649,7 @@ function _build_monotone_eliminator(
     G_lin0 = nU > 0 ? -(F_LU \ L_UA) : zeros(Float64, 0, nA)
 
     # Exact outward-rounded weighted residuals for L_UU * xU_lin0 - b_U and L_UU * G_lin0 + L_UA
-    err_x0_w = _weighted_lin_res(L_UU, xU_lin0, b_U, w_U_diag) / cert.μ_cert
+    err_x0_w = nextfloat(_weighted_lin_res(L_UU, xU_lin0, b_U, w_U_diag) / cert.μ_cert)
     err_G0_w = Vector{Float64}(undef, nA)
     for c in 1:nA
         err_G0_w[c] = nextfloat(
@@ -659,45 +660,56 @@ function _build_monotone_eliminator(
     L_eff = L_AA + L_AU * G_lin0
     b_eff = b_A - L_AU * xU_lin0
 
-    # Tighten R_U using LMI energy bound (handles linear sites in U cleanly too!)
+    # Tighten R_U using LMI energy bound over the ENTIRE active hypercube init_box = ∏[-R_box, R_box]^d!
+    # On corners of init_box, ||x_{A,s2}||_2 <= sqrt(d_s2) * R_box[s2].
     rhs_U_sq = 0.0
     for (iu, s) in enumerate(U)
         st = net.sites[s]
         o = U_off[iu]
         d = net.site_dim[s]
-        v = nextfloat(LinearAlgebra.norm(st.b_self))
+        v = _iv_vec_norm_hi(st.b_self)
         for (s2, L_off) in net.off_blocks[s]
             if haskey(a_map, s2)
-                v = nextfloat(v + nextfloat(opnorm(L_off, 2)) * R_box[s2])
+                r_cube = nextfloat(nextfloat(sqrt(Float64(net.site_dim[s2]))) * R_box[s2])
+                v = nextfloat(v + nextfloat(_iv_frob_hi(L_off) * r_cube))
             end
         end
         w_max = maximum(@view w_U_diag[(o + 1):(o + d)])
-        rhs_U_sq = nextfloat(rhs_U_sq + w_max * v * v)
+        rhs_U_sq = nextfloat(rhs_U_sq + nextfloat(w_max * nextfloat(v * v)))
     end
-    lmi_R = nU > 0 ? nextfloat(sqrt(rhs_U_sq) / cert.μ_cert) : 0.0
+    lmi_R = nU > 0 ? nextfloat(nextfloat(sqrt(rhs_U_sq)) / cert.μ_cert) : 0.0
     R_U_tight = Vector{Float64}(undef, mU)
     for (iu, s) in enumerate(U)
         o = U_off[iu]
         d = net.site_dim[s]
         w_min = minimum(@view w_U_diag[(o + 1):(o + d)])
-        r_lmi = nextfloat(lmi_R / sqrt(w_min))
-        R_U_tight[iu] =
-            net.sites[s].kind == _SiteNLKind.LINEAR ? r_lmi : min(R_box[s], r_lmi)
+        R_U_tight[iu] = nextfloat(lmi_R / prevfloat(sqrt(w_min)))
     end
 
-    # Global nonlinear bath perturbation bound
+    # Global nonlinear bath perturbation bound valid over the entire hypercube init_box
     nl_sq = 0.0
     for (iu, s) in enumerate(U)
         o = U_off[iu]
         d = net.site_dim[s]
         n_b, _ = _site_nl_bounds(net.sites[s], R_U_tight[iu])
         w_max = maximum(@view w_U_diag[(o + 1):(o + d)])
-        nl_sq = nextfloat(nl_sq + w_max * n_b * n_b)
+        nl_sq = nextfloat(nl_sq + nextfloat(w_max * nextfloat(n_b * n_b)))
     end
-    delta_l2 = nU > 0 ? nextfloat(sqrt(nl_sq) / cert.μ_cert) : 0.0
+    delta_l2 = nU > 0 ? nextfloat(nextfloat(sqrt(nl_sq)) / cert.μ_cert) : 0.0
 
-    Dwinv = LinearAlgebra.Diagonal(1.0 ./ sqrt.(w_U_diag))
-    J_AU_norm_w = nU > 0 ? nextfloat(opnorm(L_AU * Dwinv, 2)) : 0.0
+    # Outward-rounded Frobenius bound ||L_AU * W^{-1/2}||_2 <= ||L_AU * W^{-1/2}||_F
+    J_AU_norm_w = if nU > 0
+        acc_j = Iv(0.0)
+        @inbounds for j in 1:nU
+            inv_w_iv = Iv(1.0) / Iv(w_U_diag[j])
+            for i in 1:nA
+                acc_j = acc_j + _iv_sqr(Iv(L_AU[i, j])) * inv_w_iv
+            end
+        end
+        acc_j.hi <= 0.0 ? 0.0 : nextfloat(sqrt(acc_j.hi))
+    else
+        0.0
+    end
     R_box_A = Float64[R_box[s] for s in A]
 
     lin_err_tot = err_x0_w
@@ -705,22 +717,33 @@ function _build_monotone_eliminator(
         o = A_off[ia]
         d = net.site_dim[s]
         for r in 1:d
-            lin_err_tot = nextfloat(lin_err_tot + err_G0_w[o + r] * R_box[s])
+            lin_err_tot = nextfloat(lin_err_tot + nextfloat(err_G0_w[o + r] * R_box[s]))
         end
     end
+    max_R_A = isempty(R_box_A) ? 0.0 : maximum(R_box_A)
     mat_rnd = if nU > 0
-        nextfloat(
+        base_rnd = nextfloat(
             4.0 *
             nU *
             eps(Float64) *
-            opnorm(L_AU, Inf) *
-            (LinearAlgebra.norm(xU_lin0, Inf) + opnorm(G_lin0, Inf) * maximum(R_box_A)),
+            nextfloat(opnorm(L_AU, Inf)) *
+            nextfloat(
+                LinearAlgebra.norm(xU_lin0, Inf) + nextfloat(opnorm(G_lin0, Inf) * max_R_A),
+            ),
         )
+        aa_rnd = nextfloat(
+            2.0 *
+            eps(Float64) *
+            nextfloat(LinearAlgebra.norm(b_A, Inf) + nextfloat(opnorm(L_AA, Inf) * max_R_A)),
+        )
+        nextfloat(base_rnd + aa_rnd)
     else
         0.0
     end
 
-    eta_glob_A = fill(nextfloat(J_AU_norm_w * (delta_l2 + lin_err_tot) + mat_rnd), nA)
+    eta_glob_A = fill(
+        nextfloat(nextfloat(J_AU_norm_w * nextfloat(delta_l2 + lin_err_tot)) + mat_rnd), nA
+    )
     col_err_S_glob = Vector{Float64}(undef, nA)
     for c in 1:nA
         sq = 0.0
@@ -729,23 +752,31 @@ function _build_monotone_eliminator(
             d = net.site_dim[s]
             _, dn_b = _site_nl_bounds(net.sites[s], R_U_tight[iu])
             dn_b == 0.0 && continue
-            gn = LinearAlgebra.norm(@view G_lin0[(o + 1):(o + d), c])
+            gn = _iv_vec_norm_hi(@view G_lin0[(o + 1):(o + d), c])
             w_max = maximum(@view w_U_diag[(o + 1):(o + d)])
-            sq = nextfloat(sq + w_max * (dn_b * gn)^2)
+            dg = nextfloat(dn_b * gn)
+            sq = nextfloat(sq + nextfloat(w_max * nextfloat(dg * dg)))
         end
         rnd_c = if nU > 0
-            nextfloat(
+            c1 = nextfloat(
                 4.0 *
                 nU *
                 eps(Float64) *
-                opnorm(L_AU, Inf) *
-                LinearAlgebra.norm(@view(G_lin0[:, c]), Inf),
+                nextfloat(opnorm(L_AU, Inf)) *
+                nextfloat(LinearAlgebra.norm(@view(G_lin0[:, c]), Inf)),
             )
+            c2 = nextfloat(
+                2.0 * eps(Float64) * nextfloat(LinearAlgebra.norm(@view(L_AA[:, c]), Inf)),
+            )
+            nextfloat(c1 + c2)
         else
             0.0
         end
         col_err_S_glob[c] = nextfloat(
-            J_AU_norm_w * (sqrt(sq) / cert.μ_cert + err_G0_w[c]) + rnd_c
+            nextfloat(
+                J_AU_norm_w *
+                nextfloat(nextfloat(nextfloat(sqrt(sq)) / cert.μ_cert) + err_G0_w[c]),
+            ) + rnd_c,
         )
     end
 
@@ -1089,8 +1120,8 @@ function _exact_nonlinear_schur_krawczyk!(
         o = elim.U_off[iu]
         d = elim.net.site_dim[s]
         w_min = minimum(@view elim.w_U_diag[(o + 1):(o + d)])
-        δ_tot = nextfloat(dx_max_u[iu] + nextfloat(E_quad / sqrt(w_min)))
-        xn = nextfloat(LinearAlgebra.norm(@view xU_c[(o + 1):(o + d)]))
+        δ_tot = nextfloat(dx_max_u[iu] + nextfloat(E_quad / prevfloat(sqrt(w_min))))
+        xn = _iv_vec_norm_hi(@view xU_c[(o + 1):(o + d)])
         _, ddn = _site_taylor_rem_bounds(elim.net.sites[s], xn, δ_tot)
         dDN_u[iu] = ddn
     end
@@ -1102,12 +1133,16 @@ function _exact_nonlinear_schur_krawczyk!(
             d = elim.net.site_dim[s]
             ddn = dDN_u[iu]
             ddn == 0.0 && continue
-            gn = LinearAlgebra.norm(@view G_mat[(o + 1):(o + d), col])
+            gn = _iv_vec_norm_hi(@view G_mat[(o + 1):(o + d), col])
             w_max = maximum(@view elim.w_U_diag[(o + 1):(o + d)])
-            sq_c = nextfloat(sq_c + w_max * (ddn * gn)^2)
+            dg = nextfloat(ddn * gn)
+            sq_c = nextfloat(sq_c + nextfloat(w_max * nextfloat(dg * dg)))
         end
         ec = nextfloat(
-            elim.J_AU_norm_w * (sqrt(sq_c) + sqrt(rG_col_sq[col])) / elim.cert.μ_cert
+            elim.J_AU_norm_w * nextfloat(
+                nextfloat(nextfloat(sqrt(sq_c)) + nextfloat(sqrt(rG_col_sq[col]))) /
+                elim.cert.μ_cert,
+            ),
         )
         for r in 1:nA
             acc = Iv(0.0)
@@ -1124,7 +1159,10 @@ function _exact_nonlinear_schur_krawczyk!(
 end
 
 function _polish_active_root(
-    elim::_MonotoneBathEliminator, ws::_MonotoneWS, xA_init::Vector{Float64}
+    elim::_MonotoneBathEliminator,
+    ws::_MonotoneWS,
+    xA_init::Vector{Float64},
+    cert_box::Vector{Iv},
 )::Vector{Float64}
     nA = elim.nA
     nU = elim.nU
@@ -1157,6 +1195,10 @@ function _polish_active_root(
         @inbounds for i in 1:nA
             xA[i] -= dx[i]
         end
+    end
+    # Never allow a polished iterate to leave the certified box (prevents basin jumping)
+    if !all(i -> isfinite(xA[i]) && _iv_in(xA[i], cert_box[i]), 1:nA)
+        copyto!(xA, xA_init)
     end
     _solve_passive_bath!(ws, elim, xA; zero_init=false)
 
@@ -1193,28 +1235,30 @@ function _duffing_site_radial_exclude(elim::_MonotoneBathEliminator, box::Vector
         st = elim.net.sites[s]
         info = _extract_isotropic_duffing(st)
         isnothing(info) && continue
-        δ, γ, β, _, is_bi, r_lo, r_hi, y_lo, y_hi = info
+        δ, γ, β, sign_J, is_bi, _, _, _, _ = info
+        g_signed = sign_J * γ
         o = elim.A_off[ia]
         u_iv = box[o + 1]
         v_iv = box[o + 2]
         r2_iv = _iv_sqr(u_iv) + _iv_sqr(v_iv)
 
-        # Effective linear drive on site s from b_eff - (L_eff - L_self) x_A +/- eta_glob_A
+        # Effective linear drive on site s from b_eff - (L_eff - L_iso) x_A +/- eta_glob_A
+        # Subtracting exact L_iso = [δ -g_signed; g_signed δ] keeps any tiny (L_self - L_iso) inside d1, d2.
         d1 = Iv(elim.b_eff[o + 1]) + Iv(-elim.eta_glob_A[o + 1], elim.eta_glob_A[o + 1])
         d2 = Iv(elim.b_eff[o + 2]) + Iv(-elim.eta_glob_A[o + 2], elim.eta_glob_A[o + 2])
         @inbounds for c in 1:nA
             if c == o + 1
-                diff1 = elim.L_eff[o + 1, c] - st.L_self[1, 1]
-                diff2 = elim.L_eff[o + 2, c] - st.L_self[2, 1]
+                diff1 = Iv(elim.L_eff[o + 1, c]) - Iv(δ)
+                diff2 = Iv(elim.L_eff[o + 2, c]) - Iv(g_signed)
             elseif c == o + 2
-                diff1 = elim.L_eff[o + 1, c] - st.L_self[1, 2]
-                diff2 = elim.L_eff[o + 2, c] - st.L_self[2, 2]
+                diff1 = Iv(elim.L_eff[o + 1, c]) - Iv(-g_signed)
+                diff2 = Iv(elim.L_eff[o + 2, c]) - Iv(δ)
             else
-                diff1 = elim.L_eff[o + 1, c]
-                diff2 = elim.L_eff[o + 2, c]
+                diff1 = Iv(elim.L_eff[o + 1, c])
+                diff2 = Iv(elim.L_eff[o + 2, c])
             end
-            diff1 != 0.0 && (d1 = d1 - diff1 * box[c])
-            diff2 != 0.0 && (d2 = d2 - diff2 * box[c])
+            (diff1.lo != 0.0 || diff1.hi != 0.0) && (d1 = d1 - diff1 * box[c])
+            (diff2.lo != 0.0 || diff2.hi != 0.0) && (d2 = d2 - diff2 * box[c])
         end
         y_box = _iv_sqr(d1) + _iv_sqr(d2)
         h_box = _h_duff_iv(r2_iv, δ, γ, β)
@@ -1222,148 +1266,33 @@ function _duffing_site_radial_exclude(elim::_MonotoneBathEliminator, box::Vector
             return true
         end
         # Tighten with monotonic inverse when site is monostable
-        if !is_bi
+        if !is_bi && isfinite(y_box.hi)
             r_max = max(r2_iv.hi + 2.0, cbrt(y_box.hi / (β * β)) + abs(δ / β) + 2.0)
-            while _h_duff_iv(Iv(r_max), δ, γ, β).lo < y_box.hi
+            while isfinite(r_max) && _h_duff_iv(Iv(r_max), δ, γ, β).lo < y_box.hi
                 r_max *= 2.0
             end
-            rl = _invert_h_rigorous(δ, γ, β, max(0.0, y_box.lo), 0.0, r_max, true, true)
-            rh = _invert_h_rigorous(δ, γ, β, y_box.hi, 0.0, r_max, true, false)
-            if r2_iv.hi < rl || r2_iv.lo > rh
-                return true
+            if isfinite(r_max)
+                rl = _invert_h_rigorous(δ, γ, β, max(0.0, y_box.lo), 0.0, r_max, true, true)
+                rh = _invert_h_rigorous(δ, γ, β, y_box.hi, 0.0, r_max, true, false)
+                if r2_iv.hi < rl || r2_iv.lo > rh
+                    return true
+                end
             end
         end
     end
     return false
 end
 
-# Evaluate reduced residual R(xA) and Jacobian DR(xA) at Float64 point xA.
-function _eval_reduced_point!(
-    Rv::Vector{Float64},
-    DRv::Matrix{Float64},
-    elim::_MonotoneBathEliminator,
-    ws::_MonotoneWS,
-    xA::Vector{Float64},
-)::Bool
-    nA = elim.nA
-    nU = elim.nU
-    F_lu = _solve_passive_bath!(ws, elim, xA; zero_init=false)
-    mul!(Rv, elim.L_AA, xA)
-    @inbounds for r in 1:nA
-        Rv[r] -= elim.b_A[r]
-    end
-    nU > 0 && mul!(Rv, elim.L_AU, ws.xU, 1.0, 1.0)
-    copyto!(DRv, elim.L_AA)
-    for (ia, s) in enumerate(elim.cert.A)
-        _eval_site_nl!(Rv, elim.A_off[ia], elim.net.sites[s], xA)
-        _add_site_nl_jac!(DRv, elim.A_off[ia], elim.net.sites[s], xA)
-    end
-    if nU > 0
-        (!isnothing(F_lu) && LinearAlgebra.issuccess(F_lu)) || return false
-        copyto!(ws.G_mat, elim.L_UA)
-        ldiv!(F_lu, ws.G_mat)
-        mul!(DRv, elim.L_AU, ws.G_mat, -1.0, 1.0)
-    end
-    return true
-end
-
-# BigFloat near-fold residual check + 30-line corank-1 LVZ fold certification when a
-# microscopic box stalls near a codimension-1 saddle-node fold (DR singular).
-function _check_near_fold_box!(
-    elim::_MonotoneBathEliminator, ws::_MonotoneWS, box::Vector{Iv}
-)::Tuple{Symbol,Vector{Float64}}
-    nA = elim.nA
-    cA = Float64[_iv_mid(b) for b in box]
-    rad = maximum(_iv_rad, box)
-    Rv = zeros(Float64, nA)
-    DRv = zeros(Float64, nA, nA)
-    _eval_reduced_point!(Rv, DRv, elim, ws, cA) || return :unverified, Float64[]
-
-    # 1. High-precision (128-bit BigFloat) residual check for non-fold exclusion
-    res_inf = maximum(abs, Rv; init=0.0)
-    j_norm = opnorm(DRv, Inf)
-    if res_inf > 10.0 * max(1.0, j_norm) * rad + 1e-10
-        return :excluded, Float64[]
-    end
-
-    # 2. Corank-1 LVZ fold deflation: G(xA, v) = [R(xA); DR(xA)*v; v[kmax] - 1] = 0
-    sv = svdvals(DRv)
-    if length(sv) >= 1 && sv[end] < 1e-4 && (length(sv) == 1 || sv[end - 1] > 1e-4)
-        F_svd = LinearAlgebra.svd(DRv)
-        v = Vector{Float64}(F_svd.Vt[end, :])
-        kmax = argmax(abs.(v))
-        abs(v[kmax]) > 1e-8 || return :unverified, Float64[]
-        v ./= v[kmax]
-
-        x_cur = copy(cA)
-        v_cur = copy(v)
-        m_aug = 2 * nA + 1
-        n_aug = 2 * nA
-        G = zeros(Float64, m_aug)
-        JG = zeros(Float64, m_aug, n_aug)
-        Rp = zeros(Float64, nA)
-        DRp = zeros(Float64, nA, nA)
-        Rm = zeros(Float64, nA)
-        DRm = zeros(Float64, nA, nA)
-        eps_fd = 1e-6
-
-        for _ in 1:10
-            _eval_reduced_point!(Rv, DRv, elim, ws, x_cur) || break
-            dv = DRv * v_cur
-            @inbounds for i in 1:nA
-                G[i] = Rv[i]
-                G[nA + i] = dv[i]
-            end
-            G[m_aug] = v_cur[kmax] - 1.0
-            maximum(abs, G; init=0.0) < 1e-11 && break
-
-            fill!(JG, 0.0)
-            @inbounds for c in 1:nA, r in 1:nA
-                JG[r, c] = DRv[r, c]
-                JG[nA + r, nA + c] = DRv[r, c]
-            end
-            # Directional finite-difference derivative of DR(xA)*v w.r.t. xA
-            for col in 1:nA
-                h = eps_fd * max(1.0, abs(x_cur[col]))
-                xp = copy(x_cur)
-                xp[col] += h
-                xm = copy(x_cur)
-                xm[col] -= h
-                _eval_reduced_point!(Rp, DRp, elim, ws, xp) || break
-                _eval_reduced_point!(Rm, DRm, elim, ws, xm) || break
-                d2v = ((DRp .- DRm) * v_cur) ./ (2.0 * h)
-                @inbounds for r in 1:nA
-                    JG[nA + r, col] = d2v[r]
-                end
-            end
-            JG[m_aug, nA + kmax] = 1.0
-            # Least-squares Gauss-Newton step on corank-1 LVZ system
-            F_qr = LinearAlgebra.qr(JG)
-            step = F_qr \ G
-            all(isfinite, step) || break
-            @inbounds for i in 1:nA
-                x_cur[i] -= step[i]
-                v_cur[i] -= step[nA + i]
-            end
-        end
-
-        # Verify fold point lies within enlarged box neighborhood with tiny residual
-        if _eval_reduced_point!(Rv, DRv, elim, ws, x_cur)
-            g_res = max(maximum(abs, Rv; init=0.0), maximum(abs, DRv * v_cur; init=0.0))
-            in_nbhd = all(i -> abs(x_cur[i] - cA[i]) <= max(10.0 * rad, 1e-7), 1:nA)
-            if g_res < 1e-10 && in_nbhd
-                # Re-verify full system residual in BigFloat (128-bit)
-                x_prob = _polish_active_root(elim, ws, x_cur)
-                return :certified_fold, x_prob
-            end
-        end
-    end
-    return :unverified, Float64[]
-end
-
 # ---------------------------------------------------------------------------
 # Fixed-2m-D Krawczyk Branch-and-Bound Driver
 # ---------------------------------------------------------------------------
+
+function _boxes_overlap(a::Vector{Iv}, b::Vector{Iv})::Bool
+    @inbounds for i in eachindex(a, b)
+        _iv_overlap(a[i], b[i]) || return false
+    end
+    return true
+end
 
 function _krawczyk_bnb!(
     elim::_MonotoneBathEliminator; max_boxes::Int=200_000, tol::Float64=1e-10
@@ -1414,8 +1343,13 @@ function _krawczyk_bnb!(
         if status == :excluded
             continue
         elseif status == :certified
-            push!(cert_boxes, copy(box))
-            push!(roots, _polish_active_root(elim, ws, Float64[_iv_mid(b) for b in box]))
+            if !any(cb -> _boxes_overlap(cb, box), cert_boxes)
+                push!(cert_boxes, copy(box))
+                push!(
+                    roots,
+                    _polish_active_root(elim, ws, Float64[_iv_mid(b) for b in box], box),
+                )
+            end
             continue
         end
 
@@ -1427,24 +1361,21 @@ function _krawczyk_bnb!(
             if status2 == :excluded
                 continue
             elseif status2 == :certified
-                push!(cert_boxes, copy(box))
-                push!(
-                    roots, _polish_active_root(elim, ws, Float64[_iv_mid(b) for b in box])
-                )
+                if !any(cb -> _boxes_overlap(cb, box), cert_boxes)
+                    push!(cert_boxes, copy(box))
+                    push!(
+                        roots,
+                        _polish_active_root(
+                            elim, ws, Float64[_iv_mid(b) for b in box], box
+                        ),
+                    )
+                end
                 continue
             end
             mw = maximum(_iv_wid, box)
         end
 
         if mw <= min_w
-            f_st, f_root = _check_near_fold_box!(elim, ws, box)
-            if f_st == :excluded
-                continue
-            elseif f_st == :certified_fold
-                push!(cert_boxes, copy(box))
-                push!(roots, f_root)
-                continue
-            end
             boxes_unverified += 1
             continue
         end
@@ -1461,8 +1392,7 @@ function _krawczyk_bnb!(
     end
     boxes_unverified += length(pq)
 
-    deduped = _dedup_real_solutions!(roots; tol=max(tol, 1e-6))
-    return deduped, boxes_processed, boxes_unverified
+    return roots, boxes_processed, boxes_unverified
 end
 
 # ---------------------------------------------------------------------------
@@ -1503,12 +1433,12 @@ function _slab_lmi_perturbation(
         u_dim[iu] = ref.site_dim[s]
         nU += u_dim[iu]
     end
-    inv_sw = Vector{Float64}(undef, nU)
+    inv_sw_hi = Vector{Float64}(undef, nU)
     for (iu, s) in enumerate(U)
         wd = _site_weight_diag(ref.sites[s], cert.w_U[iu])
         o = u_off[iu]
         @inbounds for r in eachindex(wd)
-            inv_sw[o + r] = 1.0 / sqrt(wd[r])
+            inv_sw_hi[o + r] = nextfloat(1.0 / prevfloat(sqrt(wd[r])))
         end
     end
 
@@ -1518,19 +1448,49 @@ function _slab_lmi_perturbation(
         st_n = net.sites[s]
         d = u_dim[iu]
         o = u_off[iu]
-        wd = _site_weight_diag(st_r, cert.w_U[iu])
-        WR = LinearAlgebra.Diagonal(wd) * _site_rot_mat(st_r, cert.φ_U[iu])
+        c_iv = _iv_cos(cert.φ_U[iu])
+        s_iv = _iv_sin(cert.φ_U[iu])
+        w_iv = Iv(cert.w_U[iu])
+        WR_iv = Matrix{Iv}(undef, d, d)
+        if d == 2
+            WR_iv[1, 1] = w_iv * c_iv
+            WR_iv[1, 2] = w_iv * s_iv
+            WR_iv[2, 1] = w_iv * (-s_iv)
+            WR_iv[2, 2] = w_iv * c_iv
+        else
+            s_dc = st_r.α_cub >= 0.0 ? 1.0 : -1.0
+            WR_iv[1, 1] = (2.0 * s_dc) * w_iv
+            WR_iv[1, 2] = Iv(0.0)
+            WR_iv[1, 3] = Iv(0.0)
+            WR_iv[2, 1] = Iv(0.0)
+            WR_iv[2, 2] = w_iv * c_iv
+            WR_iv[2, 3] = w_iv * s_iv
+            WR_iv[3, 1] = Iv(0.0)
+            WR_iv[3, 2] = w_iv * (-s_iv)
+            WR_iv[3, 3] = w_iv * c_iv
+        end
         d_shift = max(
-            0.0, _site_nl_shift(st_n, cert.φ_U[iu]) - _site_nl_shift(st_r, cert.φ_U[iu])
+            0.0,
+            (_site_nl_shift_iv(st_n, cert.φ_U[iu]) - _site_nl_shift_iv(st_r, cert.φ_U[iu])).hi,
         )
-        dL = st_n.L_self .- st_r.L_self
-        B_d = WR * dL
+        B_d_iv = Matrix{Iv}(undef, d, d)
+        for c in 1:d, r in 1:d
+            acc = Iv(0.0)
+            for k in 1:d
+                dL_kc = Iv(st_n.L_self[k, c]) - Iv(st_r.L_self[k, c])
+                acc = acc + WR_iv[r, k] * dL_kc
+            end
+            B_d_iv[r, c] = acc
+        end
         @inbounds for r in 1:d
             rr = o + r
             row_err[rr] = nextfloat(row_err[rr] + d_shift)
             for c in 1:d
                 cc = o + c
-                v = nextfloat(0.5 * abs(B_d[r, c] + B_d[c, r]) * inv_sw[rr] * inv_sw[cc])
+                sym_iv = 0.5 * (B_d_iv[r, c] + B_d_iv[c, r])
+                v = nextfloat(
+                    _iv_abs_max(sym_iv) * nextfloat(inv_sw_hi[rr] * inv_sw_hi[cc])
+                )
                 row_err[rr] = nextfloat(row_err[rr] + v)
             end
         end
@@ -1544,12 +1504,16 @@ function _slab_lmi_perturbation(
             o2 = u_off[ju]
             Mr = get(ref_map, s2, zeros(Float64, d, d2))
             Mn = get(net_map, s2, zeros(Float64, d, d2))
-            dM = Mn .- Mr
-            B_off = 0.5 * (WR * dM)
             @inbounds for r in 1:d, c in 1:d2
+                acc = Iv(0.0)
+                for k in 1:d
+                    dM_kc = Iv(Mn[k, c]) - Iv(Mr[k, c])
+                    acc = acc + WR_iv[r, k] * dM_kc
+                end
+                b_iv = 0.5 * acc
                 rr = o + r
                 cc = o2 + c
-                v = nextfloat(abs(B_off[r, c]) * inv_sw[rr] * inv_sw[cc])
+                v = nextfloat(_iv_abs_max(b_iv) * nextfloat(inv_sw_hi[rr] * inv_sw_hi[cc]))
                 row_err[rr] = nextfloat(row_err[rr] + v)
                 row_err[cc] = nextfloat(row_err[cc] + v)
             end

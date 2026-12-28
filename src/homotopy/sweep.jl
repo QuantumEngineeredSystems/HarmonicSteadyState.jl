@@ -360,6 +360,16 @@ function _stream_physical_from_iterator(
                 end
             end
             unresolved_collisions += Int64(length(vc.failed))
+            for (a, b) in vc.confirmed
+                pa = vc.retracked[a]
+                pb = vc.retracked[b]
+                if HC.is_success(pa) &&
+                    HC.is_success(pb) &&
+                    !HC.is_singular(pa) &&
+                    !HC.is_singular(pb)
+                    unresolved_collisions += Int64(1)
+                end
+            end
         end
     end
 
@@ -403,7 +413,6 @@ end
 
 function _solve_scc_dag(
     problem::HomotopyContinuationProblem,
-    wt::WirtingerTransform,
     sccs::Vector{_AtomSCC},
     parameter_values,
     start_parameters::Vector{ComplexF64},
@@ -412,6 +421,9 @@ function _solve_scc_dag(
     compile::HC.CompileMode.T,
     storage::AbstractStoragePolicy,
     im_tol::Float64,
+    tracker_opts::HC.TrackerOptions=HC.TrackerOptions(),
+    endgame_opts::HC.EndgameOptions=HC.EndgameOptions(),
+    check_zero::Bool=true,
 )
     sys_uv = problem.system
     vars_uv = collect(HC.variables(sys_uv))
@@ -430,6 +442,7 @@ function _solve_scc_dag(
     solved_vars = falses(nvars)
     total_paths = Int64(0)
     total_failed = Int64(0)
+    total_col = Int64(0)
 
     for scc in sccs
         loc_v = scc.var_indices
@@ -459,15 +472,41 @@ function _solve_scc_dag(
         sub_zw, used_w = _apply_wirtinger(fixed_sub, wt_loc, AutoCoordinates())
 
         # Choose start solver for this SCC (ProductStart if large, else safe only_torus Polyhedral)
-        prod_start, _, _, _ = if used_w
+        prod_start, prod_lbl, n_prod, _ = if used_w
             _try_build_product_start(sub_zw, scc.pair_indices, alg, rng)
         else
             (nothing, "", 0, 0)
         end
+        if prod_lbl == "exceeds_max_paths"
+            @warn "AutoStart (SCC DAG block) estimated $n_prod paths (> max_paths=$(alg.max_paths)). Returning INCOMPLETE."
+            cert = CompletenessCertificate(;
+                level=CompletenessLevel.INCOMPLETE,
+                method="auto_scc_dag_exceeds_max_paths",
+                paths_tracked=total_paths,
+                failed=total_failed,
+                unresolved_collisions=total_col,
+            )
+            if storage isa PhysicalOnly
+                return [
+                    PhysicalPointSolutions(nvars) for
+                    _ in CartesianIndices(parameter_values)
+                ],
+                cert
+            else
+                return [Vector{ComplexF64}[] for _ in CartesianIndices(parameter_values)],
+                cert
+            end
+        end
         res0 = if prod_start !== nothing
+            prod_alg = HC.ProductStart(
+                prod_start.start_system,
+                prod_start.starts;
+                tracker_options=tracker_opts,
+                endgame_options=endgame_opts,
+            )
             HC.solve(
                 sub_zw,
-                prod_start;
+                prod_alg;
                 executor=exec,
                 seed=rand(rng, UInt32),
                 show_progress=false,
@@ -479,7 +518,11 @@ function _solve_scc_dag(
             safe_t = _safe_only_torus(sup_loc, n_loc)
             HC.solve(
                 sub_zw,
-                HC.Polyhedral(; only_torus=safe_t);
+                HC.Polyhedral(;
+                    only_torus=safe_t,
+                    tracker_options=tracker_opts,
+                    endgame_options=endgame_opts,
+                );
                 executor=exec,
                 seed=rand(rng, UInt32),
                 show_progress=false,
@@ -487,8 +530,9 @@ function _solve_scc_dag(
         end
         starts_loc = HC.solutions(res0)
         used_w && _from_wirtinger!(starts_loc, wt_loc)
-        total_failed += HC.statistics(res0).failed
-        total_paths += HC.npaths(res0)
+        total_failed += Int64(HC.statistics(res0).failed)
+        total_col += Int64(HC.statistics(res0).coincident_paths)
+        total_paths += Int64(HC.npaths(res0))
 
         # Build flat list of (pt_idx, state_idx, sweep_param_vec) across all surviving prefixes
         sweep_targets = Vector{ComplexF64}[]
@@ -524,7 +568,11 @@ function _solve_scc_dag(
         compiled_sub = _compile_system(sub_sys, compile, exec)
         collector = _SweepResultCollector(Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
         sweep_alg = HC.ParameterSweep(
-            starts_loc, p_sub_start => sweep_targets; transform_result=collector
+            starts_loc,
+            p_sub_start => sweep_targets;
+            transform_result=collector,
+            tracker_options=tracker_opts,
+            endgame_options=endgame_opts,
         )
         raw_sub = HC.solve(
             compiled_sub,
@@ -533,21 +581,39 @@ function _solve_scc_dag(
             seed=rand(rng, UInt32),
             show_progress=false,
         )
-        total_failed += collector.failed[]
+        total_failed += Int64(collector.failed[])
+        total_col += Int64(collector.coincident[])
 
-        # Also check x_loc = 0 per target if needed (e.g. KPO SCC with zero solution)
+        z_loc = zeros(ComplexF64, n_loc)
         next_states = [Vector{ComplexF64}[] for _ in 1:n_pts]
         for (ti, (pt, si)) in enumerate(owners)
             parent_st = states[pt][si]
+            has_zero_loc = false
             for loc_sol in raw_sub[ti]
                 if prune_real
                     all(c -> isfinite(c) && abs(imag(c)) < im_tol, loc_sol) || continue
+                end
+                if maximum(abs, loc_sol; init=0.0) < 1e-8
+                    has_zero_loc = true
                 end
                 child = copy(parent_st)
                 @inbounds for (k, v) in enumerate(loc_v)
                     child[v] = prune_real ? ComplexF64(real(loc_sol[k]), 0.0) : loc_sol[k]
                 end
                 push!(next_states[pt], child)
+            end
+            if check_zero && !has_zero_loc
+                res_z = HC.evaluate(compiled_sub, z_loc, sweep_targets[ti])
+                if maximum(abs, res_z; init=0.0) < 1e-10
+                    J_z = HC.jacobian(compiled_sub, z_loc, sweep_targets[ti])
+                    if abs(LinearAlgebra.det(J_z)) > 1e-12
+                        child = copy(parent_st)
+                        @inbounds for v in loc_v
+                            child[v] = zero(ComplexF64)
+                        end
+                        push!(next_states[pt], child)
+                    end
+                end
             end
         end
         states = next_states
@@ -556,8 +622,11 @@ function _solve_scc_dag(
         end
     end
 
-    level =
-        total_failed == 0 ? CompletenessLevel.PROVEN_HOMOTOPY : CompletenessLevel.INCOMPLETE
+    level = if (total_failed == 0 && total_col == 0)
+        CompletenessLevel.PROVEN_HOMOTOPY
+    else
+        CompletenessLevel.INCOMPLETE
+    end
     if storage isa PhysicalOnly
         out = Array{PhysicalPointSolutions,ndims(parameter_values)}(
             undef, size(parameter_values)
@@ -580,6 +649,7 @@ function _solve_scc_dag(
             paths_tracked=total_paths,
             unique_finite=total_unique,
             failed=total_failed,
+            unresolved_collisions=total_col,
         )
         return out, cert
     else
@@ -591,6 +661,7 @@ function _solve_scc_dag(
             paths_tracked=total_paths,
             unique_finite=total_unique,
             failed=total_failed,
+            unresolved_collisions=total_col,
         )
         return reshaped, cert
     end
@@ -787,7 +858,7 @@ function _solve_sweep(
         # 1. Exact S_N and S_c x S_{N-c} twin-clique Cluster Collapse (for PhysicalOnly)
         if storage isa PhysicalOnly && wcache.used_wirtinger
             is_clique, core_oscs, clique_oscs, k_max = _detect_clique_collapse(
-                problem, wcache.transform, parameter_values
+                problem, wcache.transform, parameter_values, start_parameters
             )
             if is_clique
                 phys_out, cert = _solve_clique_collapse(
@@ -799,6 +870,8 @@ function _solve_sweep(
                     k_max,
                     run,
                     im_tol,
+                    method.tracker_options,
+                    method.endgame_options,
                 )
                 method.check_zero && _check_zero_physical!(phys_out, sys, parameter_values)
                 return phys_out, cert
@@ -811,7 +884,6 @@ function _solve_sweep(
             if length(sccs) > 1
                 sols_dag, cert_dag = _solve_scc_dag(
                     problem,
-                    wcache.transform,
                     sccs,
                     parameter_values,
                     start_parameters,
@@ -820,6 +892,9 @@ function _solve_sweep(
                     compile,
                     storage,
                     im_tol,
+                    method.tracker_options,
+                    method.endgame_options,
+                    method.check_zero,
                 )
                 if method.check_zero
                     if sols_dag isa Array{PhysicalPointSolutions}
@@ -832,7 +907,7 @@ function _solve_sweep(
             end
         end
 
-        # 3. Fill-Safe interface-checked Linear Schur pre-elimination (Trap #2)
+        # 3. Fill-Safe interface-checked Linear Schur pre-elimination
         schur_sols, schur_cert = _try_linear_schur_solve(
             problem,
             wcache.transform,
@@ -843,6 +918,8 @@ function _solve_sweep(
             compile,
             storage,
             im_tol,
+            method.tracker_options,
+            method.endgame_options,
         )
         if !isnothing(schur_sols) && !isnothing(schur_cert)
             if method.check_zero
@@ -860,7 +937,7 @@ function _solve_sweep(
         allow_z2 =
             storage isa PhysicalOnly &&
             wcache.used_wirtinger &&
-            _detect_global_z2_symmetry(problem, parameter_values)
+            _detect_global_z2_symmetry(problem, parameter_values, start_parameters)
         allow_cn =
             storage isa PhysicalOnly &&
             wcache.used_wirtinger &&
@@ -1341,4 +1418,4 @@ Run a newton solver on `prob::HomotopyContinuationProblem` starting from the sol
 Any variables/parameters not present in `soln` are set to zero.
 """
 newton(res::Result, soln::OrderedDict) = newton(res.problem, soln)
-newton(res::Result; branch, index) = newton(res, res[index][branch])
+newton(res::Result; branch, index) = newton(res, get_single_solution(res; branch, index))

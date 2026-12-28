@@ -109,7 +109,7 @@ exact `Rational{Int}` Gauss-Jordan elimination (zero external dependencies).
 function _rational_nullspace(A::Matrix{Int})::Vector{Vector{Rational{Int}}}
     m, n = size(A)
     n == 0 && return Vector{Rational{Int}}[]
-    M = Rational{Int}[Rational{Int}(A[i, j]) for i in 1:m, j in 1:n]
+    M = Rational{BigInt}[Rational{BigInt}(A[i, j]) for i in 1:m, j in 1:n]
     pivot_cols = Int[]
     row = 1
     for col in 1:n
@@ -149,11 +149,17 @@ function _rational_nullspace(A::Matrix{Int})::Vector{Vector{Rational{Int}}}
     basis = Vector{Rational{Int}}[]
     for free_c in 1:n
         is_piv[free_c] && continue
-        v = zeros(Rational{Int}, n)
-        v[free_c] = 1 // 1
+        v_big = zeros(Rational{BigInt}, n)
+        v_big[free_c] = Rational{BigInt}(1)
         for (r, pc) in enumerate(pivot_cols)
-            v[pc] = -M[r, free_c]
+            v_big[pc] = -M[r, free_c]
         end
+        # Clear denominator so integer charge vectors fit in Rational{Int}
+        den = one(BigInt)
+        for x in v_big
+            den = lcm(den, denominator(x))
+        end
+        v = Rational{Int}[Rational{Int}(numerator(x * den), 1) for x in v_big]
         push!(basis, v)
     end
     return basis
@@ -218,20 +224,6 @@ function _build_wirtinger_cache(
     fixed_zw, used = _apply_wirtinger(fixed_uv, wt, coords)
     charges = used ? _detect_u1_charges(fixed_zw, wt) : Vector{Rational{Int}}[]
     return WirtingerCache(wt, fixed_zw, used, charges)
-end
-
-function _to_wirtinger_point!(
-    out::Vector{ComplexF64}, x::AbstractVector{<:Number}, wt::WirtingerTransform
-)
-    @inbounds for i in eachindex(x)
-        out[i] = ComplexF64(x[i])
-    end
-    @inbounds for (i, j) in wt.pairs
-        u, v = ComplexF64(x[i]), ComplexF64(x[j])
-        out[i] = u + im * v
-        out[j] = u - im * v
-    end
-    return out
 end
 
 function _from_wirtinger_point!(s::AbstractVector{ComplexF64}, wt::WirtingerTransform)

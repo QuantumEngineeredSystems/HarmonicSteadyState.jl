@@ -786,7 +786,7 @@ function _certify_single_point_parallel!(
     isempty(phys_bs) && return nothing
 
     n_phys = length(phys_bs)
-    oks = falses(n_phys)
+    oks = fill(false, n_phys)
     rads = fill(Inf, n_phys)
     dists = fill(Inf, n_phys)
     a_curs = Vector{Matrix{ComplexF64}}(undef, n_phys)

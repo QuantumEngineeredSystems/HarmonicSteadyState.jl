@@ -74,7 +74,7 @@ struct CompletenessCertificate
     method::String
     """Total homotopy paths tracked (0 for non-homotopy solvers)."""
     paths_tracked::Int64
-    """Unique finite solutions recovered (or certified real roots for Solver 2)."""
+    """Unique finite solutions recovered (or certified real roots for `ContractiveReduction`)."""
     unique_finite::Int64
     """Paths classified as diverging to infinity."""
     at_infinity::Int64
@@ -84,7 +84,7 @@ struct CompletenessCertificate
     unresolved_collisions::Int64
     """Number of unverified interval boxes remaining at termination."""
     boxes_unverified::Int64
-    """Certified LMI contraction margin `mu_cert` for Solver 2, or `NaN` for Solver 1."""
+    """Certified LMI contraction margin `mu_cert` for `ContractiveReduction`, or `NaN` for `WarmUp`."""
     margin::Float64
 end
 
@@ -231,10 +231,6 @@ end
 
 @inline function _branch_id_at_slot(ps::PhysicalPointSolutions, slot::Int)::Int
     return isempty(ps.branch_ids) ? slot : @inbounds(ps.branch_ids[slot])
-end
-
-@inline function _orbit_size_at_slot(ps::PhysicalPointSolutions, slot::Int)::Int
-    return isempty(ps.orbit_sizes) ? 1 : @inbounds(ps.orbit_sizes[slot])
 end
 
 @inline function _max_branch_id(ps::PhysicalPointSolutions)::Int

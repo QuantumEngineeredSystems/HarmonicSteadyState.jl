@@ -132,11 +132,13 @@ function _atom_contracted_sccs(sys_zw::HC.System, wt::WirtingerTransform)::Vecto
     natoms = length(atom_vars)
     natoms <= 1 && return [_AtomSCC(collect(1:nvars), collect(1:nvars), copy(wt.pairs))]
 
-    # Build equation-atom -> variable-atom bipartite incidence graph
+    # Build equation-atom -> variable-atom bipartite incidence graph (matching atom sizes)
     supports, _ = SLP.support_coefficients(exprs, vars)
     eq_deps = [Int[] for _ in 1:natoms]
+    eq_deps_all = [Int[] for _ in 1:natoms]
     for e_atom in 1:natoms
         seen = falses(natoms)
+        e_sz = length(atom_vars[e_atom])
         for eq_idx in atom_vars[e_atom]
             exps = supports[eq_idx]
             for col in 1:size(exps, 2), v in 1:nvars
@@ -144,14 +146,15 @@ function _atom_contracted_sccs(sys_zw::HC.System, wt::WirtingerTransform)::Vecto
                     va = var_to_atom[v]
                     if !seen[va]
                         seen[va] = true
-                        push!(eq_deps[e_atom], va)
+                        push!(eq_deps_all[e_atom], va)
+                        length(atom_vars[va]) == e_sz && push!(eq_deps[e_atom], va)
                     end
                 end
             end
         end
     end
 
-    # Maximum bipartite matching: match_r[var_atom] = eq_atom
+    # Maximum bipartite matching: match_r[var_atom] = eq_atom (size-preserving)
     _, match_r, n_matched = _hopcroft_karp(eq_deps, natoms)
     n_matched == natoms ||
         return [_AtomSCC(collect(1:nvars), collect(1:nvars), copy(wt.pairs))]
@@ -160,7 +163,7 @@ function _atom_contracted_sccs(sys_zw::HC.System, wt::WirtingerTransform)::Vecto
     deps = [Int[] for _ in 1:natoms]
     for a in 1:natoms
         e_atom = match_r[a]
-        for b in eq_deps[e_atom]
+        for b in eq_deps_all[e_atom]
             b != a && push!(deps[a], b)
         end
     end
@@ -307,6 +310,7 @@ function _safe_only_torus(supports::Vector{Matrix{Int32}}, nvars::Int)::Bool
                         break
                     end
                 elseif !has_const[i] &&
+                    n_nonconst == 1 &&
                     single_var_ok &&
                     single_var > 0 &&
                     !zeroed[single_var]
@@ -786,15 +790,18 @@ Test whether `problem.system` has exact sweep-invariant global `Z_2` sign symmet
 `F(-x; p) == -F(x; p)` across the entire sweep (verified numerically at first and last points).
 """
 function _detect_global_z2_symmetry(
-    problem::HomotopyContinuationProblem, parameter_values
+    problem::HomotopyContinuationProblem,
+    parameter_values,
+    start_parameters::Union{Nothing,AbstractVector{<:Number}}=nothing,
 )::Bool
     nvars = HC.nvariables(problem.system)
     nvars == 0 && return false
-    p_checks = if length(parameter_values) == 1
-        [parameter_values[1]]
-    else
-        [first(parameter_values), last(parameter_values)]
+    p_checks = Vector{Vector{ComplexF64}}()
+    push!(p_checks, ComplexF64.(first(parameter_values)))
+    if length(parameter_values) > 1
+        push!(p_checks, ComplexF64.(last(parameter_values)))
     end
+    isnothing(start_parameters) || push!(p_checks, ComplexF64.(start_parameters))
     rng = Random.MersenneTwister(0x22f2a101)
     x = randn(rng, Float64, nvars)
     nx = -x
@@ -1239,7 +1246,10 @@ Enforces the exact non-zero effective damping guard on unpumped cliques.
 Returns `(is_clique, core_oscs, clique_oscs, k_max)`.
 """
 function _detect_clique_collapse(
-    problem::HomotopyContinuationProblem, wt::WirtingerTransform, parameter_values
+    problem::HomotopyContinuationProblem,
+    wt::WirtingerTransform,
+    parameter_values,
+    p_generic::AbstractVector{<:Number},
 )::Tuple{Bool,Vector{Int},Vector{Int},Int}
     n_osc = length(wt.pairs)
     nvars = HC.nvariables(problem.system)
@@ -1304,12 +1314,12 @@ function _detect_clique_collapse(
     end
 
     # Verify structural requirements on the clique oscillators (cubic local nonlinearity,
-    # linear coupling to all other clique members and to core oscillators)
-    p_mid = ComplexF64.(parameter_values[cld(length(parameter_values), 2)])
-    fixed_uv = HC.fix_parameters(problem.system, p_mid)
+    # linear coupling to all other clique members and to core oscillators) at generic
+    # start parameters so swept parameters crossing zero at midpoint are not missed.
+    fixed_uv = HC.fix_parameters(problem.system, p_generic)
     fixed_zw, used = _apply_wirtinger(fixed_uv, wt, WirtingerCoordinates())
     used || return false, Int[], Int[], 0
-    supports, _ = SLP.support_coefficients(
+    supports, coeffs = SLP.support_coefficients(
         HC.expressions(fixed_zw), collect(HC.variables(fixed_zw))
     )
     var_to_osc = zeros(Int, nvars)
@@ -1322,8 +1332,10 @@ function _detect_clique_collapse(
     has_cubic_z = false
     has_cubic_w = false
     has_pump = false
+    a_cub_z = zero(ComplexF64)
     for (eq_idx, prim, part) in ((iz_r, iz_r, iw_r), (iw_r, iw_r, iz_r))
         exps = supports[eq_idx]
+        cs = coeffs[eq_idx]
         for col in 1:size(exps, 2)
             tot = 0
             other = false
@@ -1339,7 +1351,12 @@ function _detect_clique_collapse(
             else
                 if tot == 3
                     if Int(exps[prim, col]) == 2 && Int(exps[part, col]) == 1
-                        eq_idx == iz_r ? (has_cubic_z = true) : (has_cubic_w = true)
+                        if eq_idx == iz_r
+                            has_cubic_z = true
+                            a_cub_z += ComplexF64(cs[col])
+                        else
+                            has_cubic_w = true
+                        end
                     else
                         return false, Int[], Int[], 0
                     end
@@ -1378,15 +1395,24 @@ function _detect_clique_collapse(
         end
     end
 
-    # Damping guard on unpumped cliques: tr(J_rep,rep - J_rep,rep2) != 0 across sweep
+    # Damping guard on unpumped cliques across every sweep point:
+    # require nonzero effective damping Im(conj(a_cub) * b_eff) != 0 and tr(J_11 - J_12) != 0
     if !has_pump
         (i1, j1) = wt.pairs[clique_oscs[1]]
         (i2, j2) = wt.pairs[clique_oscs[2]]
         z0 = zeros(Float64, nvars)
-        for p in p_checks
+        for p in parameter_values
             J0 = HC.jacobian(problem.system, z0, p)
-            tr_eff = (J0[i1, i1] + J0[j1, j1]) - (J0[i1, i2] + J0[j1, j2])
-            abs(tr_eff) > 1e-10 || return false, Int[], Int[], 0
+            d11 = J0[i1, i1] - J0[i1, i2]
+            d12 = J0[i1, j1] - J0[i1, j2]
+            d21 = J0[j1, i1] - J0[j1, i2]
+            d22 = J0[j1, j1] - J0[j1, j2]
+            tr_eff = d11 + d22
+            # In isotropic (u, v) -> z = u + i*v, linear coeff is b_eff = (d11+d22)/2 + i*(d21-d12)/2
+            b_eff = ComplexF64(0.5 * tr_eff, 0.5 * (d21 - d12))
+            if abs(tr_eff) <= 1e-10 || abs(imag(conj(a_cub_z) * b_eff)) <= 1e-10
+                return false, Int[], Int[], 0
+            end
         end
     end
     k_max = has_pump ? 5 : 3
@@ -1442,6 +1468,8 @@ function _solve_clique_collapse(
     k_max::Int,
     run::HC.RunSettings,
     im_tol::Float64,
+    tracker_opts::HC.TrackerOptions=HC.TrackerOptions(),
+    endgame_opts::HC.EndgameOptions=HC.EndgameOptions(),
 )
     vars_uv = collect(HC.variables(problem.system))
     pars_uv = collect(HC.parameters(problem.system))
@@ -1464,6 +1492,7 @@ function _solve_clique_collapse(
     pt_orbits = [Int[] for _ in 1:n_pts]
     total_paths = Int64(0)
     total_failed = Int64(0)
+    total_col = Int64(0)
     targets_vec = vec(parameter_values)
     rng = Random.MersenneTwister(HC.seed(run))
     p_start = ComplexF64.(random_start_parameters(parameter_values, rng))
@@ -1476,11 +1505,13 @@ function _solve_clique_collapse(
 
     max_k = min(k_max, n_big)
     partitions = Vector{Int}[]
+    truncated = false
     for k in 1:max_k
         ps_k = _integer_partitions(n_big, k)
         if length(partitions) + length(ps_k) <= 1500
             append!(partitions, ps_k)
         else
+            truncated = true
             break
         end
     end
@@ -1569,7 +1600,7 @@ function _solve_clique_collapse(
         poly_cl, used_w = _apply_wirtinger(fixed_cl, wt_cl, AutoCoordinates())
         res0 = HC.solve(
             poly_cl,
-            HC.Polyhedral();
+            HC.Polyhedral(; tracker_options=tracker_opts, endgame_options=endgame_opts);
             executor=HC.executor(run),
             seed=HC.seed(run),
             show_progress=false,
@@ -1578,18 +1609,19 @@ function _solve_clique_collapse(
         used_w && _from_wirtinger!(starts_k, wt_cl)
         total_paths += length(starts_k) * length(parts_k) * n_pts
         total_failed += HC.statistics(res0).failed
+        total_col += Int64(HC.statistics(res0).coincident_paths)
         isempty(starts_k) && continue
 
-        sweep_targets = Vector{Vector{Float64}}(undef, n_pts * length(parts_k))
+        sweep_targets = Vector{Vector{ComplexF64}}(undef, n_pts * length(parts_k))
         t_idx = 0
         for part in parts_k, p in targets_vec
             t_idx += 1
-            vec_p = Vector{Float64}(undef, length(p) + k)
+            vec_p = Vector{ComplexF64}(undef, length(p) + k)
             @inbounds for j in eachindex(p)
-                vec_p[j] = Float64(real(p[j]))
+                vec_p[j] = ComplexF64(p[j])
             end
             @inbounds for c in 1:k
-                vec_p[length(p) + c] = Float64(part[c])
+                vec_p[length(p) + c] = ComplexF64(part[c], 0.0)
             end
             sweep_targets[t_idx] = vec_p
         end
@@ -1599,7 +1631,8 @@ function _solve_clique_collapse(
             starts_k,
             p_cl_start => sweep_targets;
             transform_result=collector,
-            tracker_options=HC.TrackerOptions(; max_steps=50_000),
+            tracker_options=tracker_opts,
+            endgame_options=endgame_opts,
         )
         raw_k = HC.solve(
             cl_sys,
@@ -1608,39 +1641,55 @@ function _solve_clique_collapse(
             seed=HC.seed(run),
             show_progress=false,
         )
-        total_failed += collector.failed[]
+        total_failed += Int64(collector.failed[])
+        total_col += Int64(collector.coincident[])
 
         c_off = 2 * n_core
         t_idx = 0
         for part in parts_k
             orb = _multinomial_orbit_size(n_big, part)
+            # Group contiguous indices with identical multiplicity for deterministic canonicalization
+            eq_runs = Tuple{Int,Int}[]
+            r_lo = 1
+            while r_lo <= k
+                r_hi = r_lo
+                while r_hi < k && part[r_hi + 1] == part[r_lo]
+                    r_hi += 1
+                end
+                push!(eq_runs, (r_lo, r_hi))
+                r_lo = r_hi + 1
+            end
             for pt in 1:n_pts
                 t_idx += 1
                 sols_here = raw_k[t_idx]
                 for s in sols_here
                     all(x -> isfinite(x) && abs(imag(x)) < im_tol, s) || continue
+                    # Extract cluster (u, v) pairs and require genuinely distinct clusters
+                    cl_uv = Vector{Tuple{Float64,Float64}}(undef, k)
+                    @inbounds for c in 1:k
+                        cl_uv[c] = (real(s[c_off + 2c - 1]), real(s[c_off + 2c]))
+                    end
                     distinct = true
                     for a in 1:k, b in (a + 1):k
-                        du = real(s[c_off + 2a - 1]) - real(s[c_off + 2b - 1])
-                        dv = real(s[c_off + 2a]) - real(s[c_off + 2b])
-                        if du * du + dv * dv < 1e-10
+                        ua, va = cl_uv[a]
+                        ub, vb = cl_uv[b]
+                        du = ua - ub
+                        dv = va - vb
+                        sc = max(1.0, ua * ua + va * va, ub * ub + vb * vb)
+                        if du * du + dv * dv < 1e-10 * sc
                             distinct = false
                             break
                         end
                     end
                     distinct || continue
-                    canon_ok = true
-                    for a in 1:(k - 1)
-                        if part[a] == part[a + 1]
-                            ua, va = real(s[c_off + 2a - 1]), real(s[c_off + 2a])
-                            ub, vb = real(s[c_off + 2a + 1]), real(s[c_off + 2a + 2])
-                            if ua > ub + 1e-9 || (abs(ua - ub) <= 1e-9 && va > vb + 1e-9)
-                                canon_ok = false
-                                break
-                            end
+                    # Deterministically sort clusters within each equal-multiplicity run so all
+                    # permutations of equal parts collapse to one canonical representative.
+                    for (r_lo, r_hi) in eq_runs
+                        if r_hi > r_lo
+                            sub = @view cl_uv[r_lo:r_hi]
+                            sort!(sub)
                         end
                     end
-                    canon_ok || continue
 
                     full_v = Vector{Float64}(undef, nvars)
                     for m in 1:n_core
@@ -1650,8 +1699,7 @@ function _solve_clique_collapse(
                     end
                     pos = 0
                     for c in 1:k
-                        uc = real(s[c_off + 2c - 1])
-                        vc = real(s[c_off + 2c])
+                        uc, vc = cl_uv[c]
                         for _ in 1:part[c]
                             pos += 1
                             io, jo = wt.pairs[clique_oscs[pos]]
@@ -1659,6 +1707,7 @@ function _solve_clique_collapse(
                             full_v[jo] = vc
                         end
                     end
+                    v_norm_sq = max(1.0, sum(x -> x * x, full_v))
                     dup = false
                     for existing in pt_sols[pt]
                         d2 = 0.0
@@ -1666,7 +1715,7 @@ function _solve_clique_collapse(
                             diff = existing[r] - full_v[r]
                             d2 += diff * diff
                         end
-                        if d2 < 1e-10
+                        if d2 < 1e-10 * v_norm_sq
                             dup = true
                             break
                         end
@@ -1686,8 +1735,8 @@ function _solve_clique_collapse(
         total_unique += length(pt_sols[pt])
     end
 
-    complete_partitions = (max_k == k_max && length(partitions) < 1500)
-    level = if total_failed == 0 && complete_partitions
+    complete_partitions = !truncated && (max_k == k_max)
+    level = if total_failed == 0 && total_col == 0 && complete_partitions
         CompletenessLevel.PROVEN_HOMOTOPY
     else
         CompletenessLevel.INCOMPLETE
@@ -1703,17 +1752,18 @@ function _solve_clique_collapse(
         paths_tracked=total_paths,
         unique_finite=total_unique,
         failed=total_failed,
+        unresolved_collisions=total_col,
     )
     return out, cert
 end
 
 # ---------------------------------------------------------------------------
-# 5. Fill-Safe Interface-Checked Linear Schur Pre-Elimination (Trap #2)
+# 5. Fill-Safe Interface-Checked Linear Schur Pre-Elimination
 # ---------------------------------------------------------------------------
 
 """
 Detect strictly linear variables `L_elim` that can be safely eliminated via numerical Schur
-complement without rank inflation (Blueprint Trap #2):
+complement without rank inflation:
 - For each connected component `C_L` of linear variables with affine pivot equations `E_C`,
   let `∂C_L ⊆ C_L` be the interface variables appearing in nonlinear equations and `N(C_L)`
   be the nonlinear variables coupled to `C_L`.
@@ -1722,7 +1772,9 @@ complement without rank inflation (Blueprint Trap #2):
 Returns `(elim_vars, keep_vars, pivot_eqs, rem_eqs)` or empty `elim_vars` if none apply.
 """
 function _detect_fill_safe_linear_schur(
-    problem::HomotopyContinuationProblem, p_sample::AbstractVector{<:Number}
+    problem::HomotopyContinuationProblem,
+    p_sample::AbstractVector{<:Number},
+    parameter_values=nothing,
 )::Tuple{Vector{Int},Vector{Int},Vector{Int},Vector{Int}}
     fixed_uv = HC.fix_parameters(problem.system, p_sample)
     vars = collect(HC.variables(fixed_uv))
@@ -1731,12 +1783,22 @@ function _detect_fill_safe_linear_schur(
     (nvars >= 6 && length(exprs) == nvars) || return Int[], Int[], Int[], Int[]
 
     supports, _ = SLP.support_coefficients(exprs, vars)
-    # 1. Identify strictly linear variables (only ever appear with total degree 1)
+    # 1. Identify strictly linear variables across start + sweep sample points
     is_lin_var = trues(nvars)
     var_seen = falses(nvars)
     is_aff_eq = trues(nvars)
-    for eq in 1:nvars
-        exps = supports[eq]
+    sample_sups = Vector{Vector{Matrix{Int32}}}([supports])
+    if !isnothing(parameter_values) && !isempty(parameter_values)
+        for pt in (first(parameter_values), last(parameter_values))
+            fpt = HC.fix_parameters(problem.system, ComplexF64.(pt))
+            spt, _ = SLP.support_coefficients(
+                HC.expressions(fpt), collect(HC.variables(fpt))
+            )
+            push!(sample_sups, spt)
+        end
+    end
+    for sups in sample_sups, eq in 1:nvars
+        exps = sups[eq]
         for col in 1:size(exps, 2)
             tot = 0
             for v in 1:nvars
@@ -1862,9 +1924,8 @@ function _detect_fill_safe_linear_schur(
             end
             append!(pivot_eqs, comp_eqs)
         elseif length(comp) > n_iface
-            # Trap #2: eliminate interior C_L \ ∂C_L only!
+            # Eliminate interior C_L \ ∂C_L only to prevent fill-in rank inflation
             int_vars = Int[lin_vars[u] for u in comp if !is_interface[u]]
-            int_set = Set(int_vars)
             int_eqs = Int[
                 eq for eq in comp_eqs if !any(
                     v -> !is_lin_var[v] && any(!iszero, @view supports[eq][v, :]), 1:nvars
@@ -1904,9 +1965,11 @@ function _try_linear_schur_solve(
     compile::HC.CompileMode.T,
     storage::AbstractStoragePolicy,
     im_tol::Float64,
+    tracker_opts::HC.TrackerOptions=HC.TrackerOptions(),
+    endgame_opts::HC.EndgameOptions=HC.EndgameOptions(),
 )
     elim_vars, keep_vars, pivot_eqs, rem_eqs = _detect_fill_safe_linear_schur(
-        problem, start_parameters
+        problem, start_parameters, parameter_values
     )
     isempty(elim_vars) && return nothing, nothing
 
@@ -2004,12 +2067,14 @@ function _try_linear_schur_solve(
         ]
     end
 
-    # Local Wirtinger pairs inside keep_vars
-    keep_map = Dict{Int,Int}(v => idx for (idx, v) in enumerate(keep_vars))
+    # Local Wirtinger pairs inside keep_vars (only when equations stay aligned with keep_vars)
     red_pairs = Tuple{Int,Int}[]
-    for (iz, iw) in wt.pairs
-        if haskey(keep_map, iz) && haskey(keep_map, iw)
-            push!(red_pairs, (keep_map[iz], keep_map[iw]))
+    if keep_vars == rem_eqs
+        keep_map = Dict{Int,Int}(v => idx for (idx, v) in enumerate(keep_vars))
+        for (iz, iw) in wt.pairs
+            if haskey(keep_map, iz) && haskey(keep_map, iw)
+                push!(red_pairs, (keep_map[iz], keep_map[iw]))
+            end
         end
     end
     wt_red = WirtingerTransform(red_pairs)
@@ -2018,22 +2083,50 @@ function _try_linear_schur_solve(
     fixed_red_start = HC.fix_parameters(red_sys, p_red_start)
     red_zw, used_w = _apply_wirtinger(fixed_red_start, wt_red, AutoCoordinates())
     rng = Random.MersenneTwister(HC.seed(run))
-    prod_s, _, _, _ = if used_w
+    prod_s, prod_lbl, n_prod, _ = if used_w
         _try_build_product_start(red_zw, red_pairs, alg, rng)
     else
         (nothing, "", 0, 0)
     end
+    if prod_lbl == "exceeds_max_paths"
+        @warn "AutoStart (linear Schur reduced) estimated $n_prod paths (> max_paths=$(alg.max_paths)). Returning INCOMPLETE."
+        cert = CompletenessCertificate(;
+            level=CompletenessLevel.INCOMPLETE,
+            method="auto_linear_schur_exceeds_max_paths",
+            paths_tracked=0,
+        )
+        if storage isa PhysicalOnly
+            return [
+                PhysicalPointSolutions(nvars) for _ in CartesianIndices(parameter_values)
+            ],
+            cert
+        else
+            return [Vector{ComplexF64}[] for _ in CartesianIndices(parameter_values)], cert
+        end
+    end
     exec = HC.executor(run)
     compiled_st = _compile_system(red_zw, compile, exec)
     res0 = if prod_s !== nothing
-        HC.solve(compiled_st, prod_s; executor=exec, seed=HC.seed(run), show_progress=false)
+        prod_alg = HC.ProductStart(
+            prod_s.start_system,
+            prod_s.starts;
+            tracker_options=tracker_opts,
+            endgame_options=endgame_opts,
+        )
+        HC.solve(
+            compiled_st, prod_alg; executor=exec, seed=HC.seed(run), show_progress=false
+        )
     else
         sup_r, _ = SLP.support_coefficients(
             HC.expressions(red_zw), collect(HC.variables(red_zw))
         )
         HC.solve(
             compiled_st,
-            HC.Polyhedral(; only_torus=_safe_only_torus(sup_r, nN));
+            HC.Polyhedral(;
+                only_torus=_safe_only_torus(sup_r, nN),
+                tracker_options=tracker_opts,
+                endgame_options=endgame_opts,
+            );
             executor=exec,
             seed=HC.seed(run),
             show_progress=false,
@@ -2043,10 +2136,15 @@ function _try_linear_schur_solve(
     used_w && _from_wirtinger!(start_sols, wt_red)
     warmup_paths = Int64(HC.npaths(res0))
     tot_fail = Int64(HC.statistics(res0).failed)
+    tot_col = Int64(HC.statistics(res0).coincident_paths)
 
     collector = _SweepResultCollector(Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
     sweep_alg = HC.ParameterSweep(
-        start_sols, p_red_start => p_red_targets; transform_result=collector
+        start_sols,
+        p_red_start => p_red_targets;
+        transform_result=collector,
+        tracker_options=tracker_opts,
+        endgame_options=endgame_opts,
     )
     compiled_red = _compile_system(red_sys, compile, exec)
     raw_red = HC.solve(
@@ -2057,7 +2155,7 @@ function _try_linear_schur_solve(
         show_progress=HC.show_progress(run),
     )
     tot_fail += Int64(collector.failed[])
-    tot_col = Int64(collector.coincident[])
+    tot_col += Int64(collector.coincident[])
 
     # Back-substitute x_L = -M1 \ (A1N * x_N + b1) into full nvars vector
     full_cache = HC.NewtonCache(problem.system)

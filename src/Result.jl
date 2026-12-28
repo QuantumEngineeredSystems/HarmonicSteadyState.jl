@@ -201,7 +201,8 @@ function Base.show(io::IO, r::Result)
     println(io, "\nSolution branches:   ", n_branches)
     if n_branches > 0 && haskey(r.classes, "physical")
         if r.solutions isa Array{PhysicalPointSolutions}
-            println(io, "   of which real:    ", n_branches)
+            n_phys_pts = count(any, r.classes["physical"])
+            println(io, "   pts with real:    ", n_phys_pts)
         else
             println(io, "   of which real:    ", count(any, get_class(r, "physical")))
         end
@@ -286,13 +287,13 @@ function phase_diagram(
     not_class=[],
 ) where {D,P,F,Sp,Pr}
     out = Array{Int,D}(undef, size(res.solutions))
-    if class == "all"
+    if class == "all" && isempty(not_class)
         @inbounds for i in eachindex(res.solutions)
             out[i] = length(res.solutions[i])
         end
         return out
     end
-    pos_cls = [res.classes[c] for c in _str_to_vec(class)]
+    pos_cls = class == "all" ? BitVector[] : [res.classes[c] for c in _str_to_vec(class)]
     neg_cls = [res.classes[c] for c in _str_to_vec(not_class)]
     @inbounds for i in eachindex(res.solutions)
         r_k = length(res.solutions[i])

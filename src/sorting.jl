@@ -651,6 +651,16 @@ function _min_weight_assign_gated(C::Matrix{Float64}, gate_sq::Float64)::Vector{
     m, n = size(C)
     match_col = zeros(Int, n)
     (m == 0 || n == 0) && return match_col
+    if m == n && isinf(gate_sq) && m <= 64
+        p = _hungarian_square(C)
+        @inbounds for j in 1:n
+            i = p[j]
+            if 1 <= i <= m && isfinite(C[i, j])
+                match_col[j] = i
+            end
+        end
+        return match_col
+    end
     # Pad to square K = m + n where dummy rows/cols pay gate_sq/2 so skipping a pair costs gate_sq
     K = max(m, n)
     # Build K x K capped cost matrix for small problems (Hungarian / Jonker-Volgenant potential)
@@ -733,6 +743,7 @@ function _hungarian_square(A::Matrix{Float64})::Vector{Int}
                     end
                 end
             end
+            j1 == 0 && break
             for j in 1:(N + 1)
                 if used[j]
                     u[p[j]] += delta
@@ -965,6 +976,9 @@ function _sort_physical_2D(
                     best_nx, best_ny = x2, y2
                 end
             end
+        end
+        if best_nx == 0
+            best_nx, best_ny = idx_pairs[idx - 1]
         end
         prev = out[best_nx, best_ny]
         out[x, y], next_bid = _match_physical_pair(

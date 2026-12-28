@@ -211,8 +211,8 @@ function _extract_contractive_network(
                 β3 = get(t1, (3, 0, 0), 0.0)
                 η3 = get(t2, (3, 0, 0), 0.0)
                 β5 = get(t1, (5, 0, 0), 0.0)
-                # Verify exact isotropic cubic/VdP/quintic polynomial match
-                tol = 1e-9 * max(1.0, abs(β3), abs(η3), abs(β5))
+                # Verify exact isotropic cubic/VdP/quintic polynomial match (fp noise only)
+                tol = 1e-13 * max(1.0, abs(β3), abs(η3), abs(β5))
                 exp1 = Dict{NTuple{3,Int},Float64}(
                     (3, 0, 0) => β3,
                     (1, 2, 0) => β3,
@@ -303,7 +303,7 @@ function _extract_contractive_network(
                 α_c = get(t0, (3, 0, 0), 0.0)
                 abs(α_c) > 1e-14 ||
                     return nothing, "H=[0,1] site $s lacks cubic stabilizing term"
-                tol = 1e-9 * max(1.0, abs(β_q), abs(α_c))
+                tol = 1e-13 * max(1.0, abs(β_q), abs(α_c))
                 exp0 = Dict{NTuple{3,Int},Float64}(
                     (2, 0, 0) => β_q,
                     (0, 2, 0) => 0.5 * β_q,
@@ -400,7 +400,7 @@ function _extract_contractive_network(
 end
 
 # ---------------------------------------------------------------------------
-# Cone Projection, Exact Self-Margin, & Nonlinear Shift (Traps #6 & #7)
+# Cone Projection, Exact Self-Margin, & Nonlinear Shift
 # ---------------------------------------------------------------------------
 
 function _project_cone(site::_SiteSpec, φ::Float64)::Float64
@@ -411,7 +411,7 @@ function _project_cone(site::_SiteSpec, φ::Float64)::Float64
     return site.cone_center + clamp(d, -max_d, max_d)
 end
 
-# Exact lower-bound shift subtracted from S_{ss} (Trap #6 competing CQ, Trap #7 H=[0,1] beta*x^2)
+# Exact lower-bound shift subtracted from S_{ss} (competing cubic-quintic and H=[0,1] beta*x^2)
 function _site_nl_shift(site::_SiteSpec, φ::Float64)::Float64
     if site.kind == _SiteNLKind.QUINTIC_CQ && site.β3 * site.β5 < 0.0
         c = cos(φ - site.cone_center)
@@ -430,10 +430,10 @@ function _site_nl_shift_iv(site::_SiteSpec, φ::Float64)::Iv
         c_iv = _iv_cos(φ - site.cone_center)
         c_iv.lo <= 2.0 / 3.0 && return Iv(Inf, Inf)
         num = _iv_sqr(Iv(site.β3)) * _iv_sqr(2.0 * c_iv + 1.0)
-        den = (4.0 * abs(site.β5)) * (3.0 * c_iv - 2.0)
+        den = (4.0 * Iv(abs(site.β5))) * (3.0 * c_iv - 2.0)
         return num / den
     elseif site.kind == _SiteNLKind.DC_H01 && site.β_quad != 0.0
-        return _iv_sqr(Iv(site.β_quad)) / Iv(3.0 * abs(site.α_cub))
+        return _iv_sqr(Iv(site.β_quad)) / (3.0 * Iv(abs(site.α_cub)))
     end
     return Iv(0.0)
 end
@@ -467,14 +467,15 @@ function _opt_site_angle_and_margin(site::_SiteSpec)::Tuple{Float64,Float64}
         m0 = δ * cos(φ0) + Γ * sin(φ0) - λ_abs - _site_nl_shift(site, φ0)
         return φ0, m0
     else
-        # 3D H=[0,1] with orthonormal weight W = diag(2, 1, 1) and rotation R_3 = diag(1, R(phi))
-        # Check margin on (u, v) subblock and DC diagonal L[1,1]
+        # 3D H=[0,1] with orthonormal weight W = diag(2, 1, 1) and rotation
+        # R_3 = diag(sign(α_cub), R(phi)) so W * R_3 * DN_cubic is PSD for both hardening & softening
         δ = 0.5 * (L[2, 2] + L[3, 3])
         Γ = 0.5 * (L[3, 2] - L[2, 3])
         φ0 = _project_cone(site, atan(Γ, δ))
         c, s = cos(φ0), sin(φ0)
+        s_dc = site.α_cub >= 0.0 ? 1.0 : -1.0
         W = Float64[2.0, 1.0, 1.0]
-        R = Float64[1.0 0.0 0.0; 0.0 c s; 0.0 -s c]
+        R = Float64[s_dc 0.0 0.0; 0.0 c s; 0.0 -s c]
         WR = LinearAlgebra.Diagonal(W) * R
         S = 0.5 * (WR * L + transpose(L) * transpose(WR))
         Dinv = LinearAlgebra.Diagonal(1.0 ./ sqrt.(W))
@@ -497,7 +498,7 @@ end
 
 function _site_weight_diag(site::_SiteSpec, ws::Float64)::Vector{Float64}
     if site.kind == _SiteNLKind.DC_H01
-        return Float64[2.0 * ws, ws, ws] # orthonormal Fourier weight w_DC = 2 * w_1w (Trap #7)
+        return Float64[2.0 * ws, ws, ws] # orthonormal Fourier weight w_DC = 2 * w_1w
     end
     return Float64[ws, ws]
 end
@@ -505,7 +506,8 @@ end
 function _site_rot_mat(site::_SiteSpec, φ::Float64)::Matrix{Float64}
     c, s = cos(φ), sin(φ)
     if site.kind == _SiteNLKind.DC_H01
-        return Float64[1.0 0.0 0.0; 0.0 c s; 0.0 -s c]
+        s_dc = site.α_cub >= 0.0 ? 1.0 : -1.0
+        return Float64[s_dc 0.0 0.0; 0.0 c s; 0.0 -s c]
     end
     return Float64[c s; -s c]
 end
@@ -787,8 +789,8 @@ function _verify_rump_lmi(
 
     # 3. Rigorous outward-rounded assembly of M = S_UU - mu_cert * W_U + Rump Cholesky test
     μ_cert = prevfloat(0.99999 * μ_est)
-    M_mid = zeros(Float64, nU, nU)
-    M_rad = zeros(Float64, nU, nU)
+    # Assemble exact outward-rounded interval matrix M_iv before splitting into M_mid / M_rad
+    M_iv = fill(Iv(0.0), nU, nU)
 
     for (iu, s) in enumerate(U)
         st = net.sites[s]
@@ -806,7 +808,8 @@ function _verify_rump_lmi(
             WR_iv[2, 2] = w_iv * c_iv
         else
             w_iv = Iv(w_U[iu])
-            WR_iv[1, 1] = Iv(2.0 * w_U[iu])
+            s_dc = st.α_cub >= 0.0 ? 1.0 : -1.0
+            WR_iv[1, 1] = (2.0 * s_dc) * w_iv
             WR_iv[1, 2] = Iv(0.0)
             WR_iv[1, 3] = Iv(0.0)
             WR_iv[2, 1] = Iv(0.0)
@@ -831,10 +834,9 @@ function _verify_rump_lmi(
             if r == c
                 val = val - (Iv(μ_cert) + shift_iv) * Iv(wd[r])
             end
-            M_mid[o + r, o + c] = _iv_mid(val)
-            M_rad[o + r, o + c] = _iv_rad(val)
+            M_iv[o + r, o + c] = val
         end
-        # Off-diagonal blocks
+        # Off-diagonal blocks (accumulate directly in Iv)
         for (s2, L_off) in net.off_blocks[s]
             ju = get(u_map, s2, 0)
             ju == 0 && continue
@@ -848,37 +850,60 @@ function _verify_rump_lmi(
                 v = 0.5 * acc
                 rr = o + r
                 cc = o2 + c
-                old = Iv(M_mid[rr, cc] - M_rad[rr, cc], M_mid[rr, cc] + M_rad[rr, cc]) + v
-                M_mid[rr, cc] = _iv_mid(old)
-                M_rad[rr, cc] = _iv_rad(old)
-                M_mid[cc, rr] = _iv_mid(old)
-                M_rad[cc, rr] = _iv_rad(old)
+                cur = M_iv[rr, cc] + v
+                M_iv[rr, cc] = cur
+                M_iv[cc, rr] = cur
             end
         end
     end
 
-    c_n = (2.0 * nU + 2.0) * eps(Float64) / (1.0 - (2.0 * nU + 2.0) * eps(Float64))
+    M_mid = Matrix{Float64}(undef, nU, nU)
+    M_rad = Matrix{Float64}(undef, nU, nU)
+    @inbounds for j in 1:nU, i in 1:nU
+        v = M_iv[i, j]
+        M_mid[i, j] = _iv_mid(v)
+        M_rad[i, j] = _iv_rad(v)
+    end
+
+    c_n = nextfloat(
+        (2.0 * nU + 2.0) * eps(Float64) / (1.0 - (2.0 * nU + 2.0) * eps(Float64))
+    )
     tr_pos = 0.0
     @inbounds for k in 1:nU
-        tr_pos += max(0.0, M_mid[k, k])
+        tr_pos = nextfloat(tr_pos + max(0.0, M_mid[k, k]))
     end
-    α_rump = nextfloat(opnorm(M_rad, 1) + c_n * tr_pos + 1e-300)
+    rad1_hi = 0.0
+    @inbounds for j in 1:nU
+        col_sum = 0.0
+        for i in 1:nU
+            col_sum = nextfloat(col_sum + M_rad[i, j])
+        end
+        col_sum > rad1_hi && (rad1_hi = col_sum)
+    end
+    α_rump = nextfloat(nextfloat(rad1_hi + nextfloat(c_n * tr_pos)) + 1e-300)
     @inbounds for k in 1:nU
-        M_mid[k, k] -= α_rump
+        M_mid[k, k] = prevfloat(M_mid[k, k] - α_rump)
     end
     # Try Cholesky at μ_cert first; if Lanczos slightly overestimated μ_est on large nU,
-    # back off μ_cert cleanly without re-assembling M_mid!
+    # back off μ_cert cleanly with outward-rounded trace shift Δα = c_n * Δμ * tr(W)!
     M_work = nU > 80 ? copy(M_mid) : M_mid
     F_chol = LinearAlgebra.cholesky!(LinearAlgebra.Symmetric(M_work); check=false)
     LinearAlgebra.issuccess(F_chol) && return μ_cert
     if nU > 80
+        sum_W_hi = 0.0
+        @inbounds for k in 1:nU
+            sum_W_hi = nextfloat(sum_W_hi + W_diag[k])
+        end
         for frac in (0.9, 0.7, 0.4, 0.1)
             μ_try = prevfloat(frac * μ_cert)
             μ_try <= 1e-12 && break
             Δμ = prevfloat(μ_cert - μ_try)
+            Δα = nextfloat(c_n * nextfloat(Δμ * sum_W_hi))
             copyto!(M_work, M_mid)
             @inbounds for k in 1:nU
-                M_work[k, k] += Δμ * W_diag[k]
+                M_work[k, k] = prevfloat(
+                    prevfloat(M_mid[k, k] + prevfloat(Δμ * W_diag[k])) - Δα
+                )
             end
             F_try = LinearAlgebra.cholesky!(LinearAlgebra.Symmetric(M_work); check=false)
             LinearAlgebra.issuccess(F_try) && return μ_try

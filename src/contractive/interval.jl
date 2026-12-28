@@ -9,16 +9,16 @@ end
 @inline Iv(x::Real) = Iv(Float64(x), Float64(x))
 @inline _iv_mid(a::Iv)::Float64 = 0.5 * (a.lo + a.hi)
 @inline _iv_wid(a::Iv)::Float64 = a.hi - a.lo
-@inline _iv_rad(a::Iv)::Float64 = max(0.0, nextfloat(0.5 * (a.hi - a.lo)))
+@inline function _iv_rad(a::Iv)::Float64
+    m = _iv_mid(a)
+    return max(0.0, nextfloat(max(m - a.lo, a.hi - m)))
+end
 @inline _iv_in(x::Real, a::Iv)::Bool = (a.lo <= x <= a.hi)
 @inline _iv_overlap(a::Iv, b::Iv)::Bool = (a.lo <= b.hi) && (b.lo <= a.hi)
-@inline _iv_hull(a::Iv, b::Iv)::Iv = Iv(min(a.lo, b.lo), max(a.hi, b.hi))
 @inline _iv_intersect(a::Iv, b::Iv)::Iv = Iv(max(a.lo, b.lo), min(a.hi, b.hi))
 @inline _iv_isempty(a::Iv)::Bool = a.lo > a.hi
 @inline _iv_interior_subset(a::Iv, b::Iv)::Bool = (b.lo < a.lo && a.hi < b.hi)
 @inline _iv_abs_max(a::Iv)::Float64 = max(abs(a.lo), abs(a.hi))
-@inline _iv_abs_min(a::Iv)::Float64 =
-    (a.lo <= 0.0 <= a.hi) ? 0.0 : min(abs(a.lo), abs(a.hi))
 
 @noinline _iv_bloat(lo::Float64, hi::Float64)::Iv = Iv(prevfloat(lo), nextfloat(hi))
 
@@ -62,20 +62,87 @@ end
     end
 end
 
-@noinline function _iv_sqrt(a::Iv)::Iv
-    lo = a.lo <= 0.0 ? 0.0 : max(0.0, prevfloat(sqrt(a.lo)))
-    hi = a.hi <= 0.0 ? 0.0 : nextfloat(sqrt(a.hi))
-    return Iv(lo, hi)
-end
-
 @noinline function _iv_inv(a::Iv)::Iv
     (a.lo > 0.0 || a.hi < 0.0) || error("Interval division by zero")
     return _iv_bloat(1.0 / a.hi, 1.0 / a.lo)
 end
 
 Base.:/(a::Iv, b::Iv) = a * _iv_inv(b)
-_iv_cos(x::Float64)::Iv = _iv_bloat(cos(x), cos(x))
-_iv_sin(x::Float64)::Iv = _iv_bloat(sin(x), sin(x))
+
+@noinline function _iv_cos(x::Float64)::Iv
+    y = cos(x)
+    return Iv(max(-1.0, prevfloat(prevfloat(y))), min(1.0, nextfloat(nextfloat(y))))
+end
+
+@noinline function _iv_sin(x::Float64)::Iv
+    y = sin(x)
+    return Iv(max(-1.0, prevfloat(prevfloat(y))), min(1.0, nextfloat(nextfloat(y))))
+end
+
+@noinline function _iv_sqrt_nonneg(a::Iv)::Iv
+    lo = a.lo <= 0.0 ? 0.0 : max(0.0, prevfloat(sqrt(a.lo)))
+    hi = a.hi <= 0.0 ? 0.0 : nextfloat(sqrt(a.hi))
+    return Iv(lo, hi)
+end
+
+# Outward-rounded Frobenius norm upper bound ||M||_2 <= ||M||_F (zero LAPACK backward error)
+function _iv_frob_hi(M::AbstractMatrix{Float64})::Float64
+    acc = Iv(0.0)
+    @inbounds for x in M
+        acc = acc + _iv_sqr(Iv(x))
+    end
+    return acc.hi <= 0.0 ? 0.0 : nextfloat(sqrt(acc.hi))
+end
+
+function _iv_vec_norm_hi(v::AbstractVector{Float64})::Float64
+    acc = Iv(0.0)
+    @inbounds for x in v
+        acc = acc + _iv_sqr(Iv(x))
+    end
+    return acc.hi <= 0.0 ? 0.0 : nextfloat(sqrt(acc.hi))
+end
+
+# Rigorous outward-rounded upper bound on ||M^{-1}||_2 <= ||M^{-1}||_F for small d <= 3 blocks.
+# Returns (bound, ok::Bool).
+function _iv_small_inv_norm_hi(M::Matrix{Float64})::Tuple{Float64,Bool}
+    d = size(M, 1)
+    if d == 2
+        a, b, c, e = Iv(M[1, 1]), Iv(M[1, 2]), Iv(M[2, 1]), Iv(M[2, 2])
+        detM = a * e - b * c
+        (detM.lo <= 0.0 && detM.hi >= 0.0) && return Inf, false
+        frob2 = (_iv_sqr(a) + _iv_sqr(b) + _iv_sqr(c) + _iv_sqr(e)) / _iv_sqr(detM)
+        isfinite(frob2.hi) || return Inf, false
+        return nextfloat(sqrt(frob2.hi)), true
+    elseif d == 3
+        m = Iv[Iv(M[i, j]) for i in 1:3, j in 1:3]
+        c11 = m[2, 2] * m[3, 3] - m[2, 3] * m[3, 2]
+        c12 = -(m[2, 1] * m[3, 3] - m[2, 3] * m[3, 1])
+        c13 = m[2, 1] * m[3, 2] - m[2, 2] * m[3, 1]
+        c21 = -(m[1, 2] * m[3, 3] - m[1, 3] * m[3, 2])
+        c22 = m[1, 1] * m[3, 3] - m[1, 3] * m[3, 1]
+        c23 = -(m[1, 1] * m[3, 2] - m[1, 2] * m[3, 1])
+        c31 = m[1, 2] * m[2, 3] - m[1, 3] * m[2, 2]
+        c32 = -(m[1, 1] * m[2, 3] - m[1, 3] * m[2, 1])
+        c33 = m[1, 1] * m[2, 2] - m[1, 2] * m[2, 1]
+        detM = m[1, 1] * c11 + m[1, 2] * c12 + m[1, 3] * c13
+        (detM.lo <= 0.0 && detM.hi >= 0.0) && return Inf, false
+        frob2 =
+            (
+                _iv_sqr(c11) +
+                _iv_sqr(c12) +
+                _iv_sqr(c13) +
+                _iv_sqr(c21) +
+                _iv_sqr(c22) +
+                _iv_sqr(c23) +
+                _iv_sqr(c31) +
+                _iv_sqr(c32) +
+                _iv_sqr(c33)
+            ) / _iv_sqr(detM)
+        isfinite(frob2.hi) || return Inf, false
+        return nextfloat(sqrt(frob2.hi)), true
+    end
+    return Inf, false
+end
 
 # ---------------------------------------------------------------------------
 # Lightweight Binary Max-Heap (widest-box priority queue, zero DataStructures dep)
@@ -176,6 +243,7 @@ function _krawczyk_nd!(
             s = s + m_ij * dx[j]
         end
         K[i] = s
+        (isnan(s.lo) || isnan(s.hi)) && return -1
         inter = _iv_intersect(box[i], s)
         _iv_isempty(inter) && return 0
         if !_iv_interior_subset(s, box[i])

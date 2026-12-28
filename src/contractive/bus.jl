@@ -71,11 +71,13 @@ function _detect_and_lift_cavity_bus(
             diff_nrm > 1e-11 && (nnz_rem += 1)
         end
         if nnz_rem <= 4 * N && nnz_rem < total_off
-            # Exact mean-field lift: S_bar = (1/N) * sum_{j=1}^N x_j in R^2 (O(1) radius independent of N!)
-            # Equation for site i: (L_{ii} - J_med) x_i + sum_{j!=i} (L_{ij} - J_med) x_j + (N * J_med) * S_bar + N_i(x_i) - b_i = 0
-            # Equation for synthetic hub site s_bus = N + 1: I_2 * S_bar - (1/N) * sum_{j=1}^N I_2 * x_j = 0
-            inv_N = 1.0 / Float64(N)
-            N_Jmed = Float64(N) .* J_med
+            # Exact IEEE-754 power-of-2 mean-field lift:
+            # S_bar = (1 / scale_N) * sum_{j=1}^N x_j in R^2, where scale_N = prevpow(2, N)
+            # is an exact power of 2 so multiplication by scale_N and (1/scale_N) has zero rounding error!
+            # Any entry with R_ij != 0 is preserved explicitly (never dropped).
+            scale_N = Float64(prevpow(2, N))
+            inv_scale = 1.0 / scale_N
+            S_Jmed = scale_N .* J_med
             new_sites = Vector{_SiteSpec}(undef, N + 1)
             new_off = [Tuple{Int,Matrix{Float64}}[] for _ in 1:(N + 1)]
             new_adj = [Int[] for _ in 1:(N + 1)]
@@ -99,16 +101,16 @@ function _detect_and_lift_cavity_bus(
                     i == j && continue
                     M = get(off_map[i], j, nothing)
                     R_ij = isnothing(M) ? (-J_med) : (M .- J_med)
-                    if LinearAlgebra.norm(R_ij) > 1e-11
+                    if maximum(abs, R_ij) > 0.0
                         push!(new_off[i], (j, R_ij))
                         push!(new_adj[i], j)
                     end
                 end
-                # Coupling from mean-field hub S_bar to site i is +(N * J_med)
-                push!(new_off[i], (N + 1, copy(N_Jmed)))
+                # Coupling from mean-field hub S_bar to site i is +(scale_N * J_med)
+                push!(new_off[i], (N + 1, copy(S_Jmed)))
                 push!(new_adj[i], N + 1)
-                # Coupling from site i to mean-field hub S_bar is -(1/N) * I_2
-                push!(new_off[N + 1], (i, Float64[-inv_N 0.0; 0.0 -inv_N]))
+                # Coupling from site i to mean-field hub S_bar is -(1/scale_N) * I_2 (exact in IEEE-754)
+                push!(new_off[N + 1], (i, Float64[-inv_scale 0.0; 0.0 -inv_scale]))
                 push!(new_adj[N + 1], i)
             end
             nvars_new = net.nvars + 2
@@ -143,75 +145,11 @@ function _detect_and_lift_cavity_bus(
             return _BusLiftResult(lifted, net.nvars, N + 1, 2)
         end
     end
-
-    # Strategy B: General inhomogeneous rank-r bus (r_dim <= 4) via SVD of dense L_off
-    n = net.nvars
-    L_off_dense = zeros(Float64, n, n)
-    for i in 1:N
-        oi = net.site_offset[i]
-        for (j, M) in net.off_blocks[i]
-            oj = net.site_offset[j]
-            L_off_dense[(oi + 1):(oi + 2), (oj + 1):(oj + 2)] .= M
-        end
-    end
-    rng = Random.MersenneTwister(0xb0511f7)
-    Ω = randn(rng, n, 6)
-    Y = L_off_dense * Ω
-    F_svd = LinearAlgebra.svd(Y)
-    sv = F_svd.S
-    (isempty(sv) || sv[1] <= 1e-12) && return nothing
-    r_dim = count(s -> s > 1e-10 * sv[1], sv)
-    if r_dim == 2
-        Q = F_svd.U[:, 1:2]
-        B_mat = Q' * L_off_dense
-        err = LinearAlgebra.opnorm(L_off_dense - Q * B_mat, Inf)
-        if err <= 1e-10 * LinearAlgebra.opnorm(L_off_dense, Inf)
-            new_sites = Vector{_SiteSpec}(undef, N + 1)
-            new_off = [Tuple{Int,Matrix{Float64}}[] for _ in 1:(N + 1)]
-            new_adj = [Int[] for _ in 1:(N + 1)]
-            for i in 1:N
-                new_sites[i] = net.sites[i]
-                oi = net.site_offset[i]
-                Ui = Matrix{Float64}(Q[(oi + 1):(oi + 2), 1:2])
-                Vi = Matrix{Float64}(B_mat[1:2, (oi + 1):(oi + 2)])
-                push!(new_off[i], (N + 1, Ui))
-                push!(new_adj[i], N + 1)
-                push!(new_off[N + 1], (i, -Vi))
-                push!(new_adj[N + 1], i)
-            end
-            nvars_new = net.nvars + 2
-            new_sites[N + 1] = _SiteSpec(
-                _SiteNLKind.LINEAR,
-                Int[net.nvars + 1, net.nvars + 2],
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                Float64[1.0 0.0; 0.0 1.0],
-                zeros(Float64, 2),
-            )
-            lifted = _ContractiveNetwork(
-                nvars_new,
-                N + 1,
-                new_sites,
-                new_off,
-                new_adj,
-                vcat(net.site_offset, net.nvars),
-                vcat(net.site_dim, 2),
-                vcat(net.flat_to_prob, net.nvars + 1, net.nvars + 2),
-                vcat(net.prob_to_flat, net.nvars + 1, net.nvars + 2),
-            )
-            return _BusLiftResult(lifted, net.nvars, N + 1, 2)
-        end
-    end
     return nothing
 end
 
 # ---------------------------------------------------------------------------
-# 2. Regime IIa: Block-Diagonal Cavity-Bus Star (`_DecoupledFiberEliminator`)
+# 2. Block-Diagonal Cavity-Bus Star (`_DecoupledFiberEliminator`)
 #    Handles N = 20..100+ oscillators coupled ONLY through a 2D linear hub/bus
 #    EVEN WHEN multiple nonlinear oscillators are simultaneously bistable!
 # ---------------------------------------------------------------------------
@@ -226,10 +164,10 @@ struct _DuffingSiteParams
     L_to_hub::Matrix{Float64}   # 2x2 coupling block from hub S into site equation
     L_from_site::Matrix{Float64} # 2x2 coupling block from site into hub equation
     is_bistable::Bool
-    r_turn_lo::Float64   # lower turning point of h(r) (0 if monostable)
-    r_turn_hi::Float64   # upper turning point of h(r) (0 if monostable)
-    y_turn_lo::Float64   # h(r_turn_hi): local minimum y value of S-curve
-    y_turn_hi::Float64   # h(r_turn_lo): local maximum y value of S-curve
+    r_turn_lo_iv::Iv     # outward-rounded enclosure of lower turning point r_lo
+    r_turn_hi_iv::Iv     # outward-rounded enclosure of upper turning point r_hi
+    y_turn_lo_iv::Iv     # outward-rounded enclosure of h(r_hi) (local min y)
+    y_turn_hi_iv::Iv     # outward-rounded enclosure of h(r_lo) (local max y)
 end
 
 struct _DecoupledFiberEliminator <: _AbstractFiberEliminator
@@ -243,34 +181,39 @@ struct _DecoupledFiberEliminator <: _AbstractFiberEliminator
 end
 
 function _extract_isotropic_duffing(st::_SiteSpec)
-    (st.kind == _SiteNLKind.CUBIC_VDP && abs(st.η3) <= 1e-13 && abs(st.β3) > 1e-14) ||
+    (st.kind == _SiteNLKind.CUBIC_VDP && abs(st.η3) <= 1e-14 && abs(st.β3) > 1e-14) ||
         return nothing
     L = st.L_self
-    # Check isotropic Duffing linear block: L[1,1] == L[2,2] == δ and L[1,2] == -L[2,1]
-    abs(L[1, 1] - L[2, 2]) <= 1e-11 * max(1.0, abs(L[1, 1])) || return nothing
-    abs(L[1, 2] + L[2, 1]) <= 1e-11 * max(1.0, abs(L[1, 2])) || return nothing
+    # Require exact isotropic Duffing linear block (fp noise only): L[1,1] == L[2,2] and L[1,2] == -L[2,1]
+    abs(L[1, 1] - L[2, 2]) <= 1e-14 * max(1.0, abs(L[1, 1])) || return nothing
+    abs(L[1, 2] + L[2, 1]) <= 1e-14 * max(1.0, abs(L[1, 2])) || return nothing
     δ = 0.5 * (L[1, 1] + L[2, 2])
     g_raw = 0.5 * (L[2, 1] - L[1, 2]) # L = [δ -g_raw; g_raw δ]
     γ = abs(g_raw)
     γ > 1e-12 || return nothing
     sign_J = g_raw >= 0.0 ? 1.0 : -1.0
     β = st.β3
-    # Turning points of h(r) = r * ((δ + β r)^2 + γ^2):
-    # h'(r) = 3 β^2 r^2 + 4 δ β r + (δ^2 + γ^2) = 0
-    # Discriminant / 4 = 4 δ^2 β^2 - 3 β^2 (δ^2 + γ^2) = β^2 (δ^2 - 3 γ^2)
-    disc = δ * δ - 3.0 * γ * γ
-    if disc > 1e-14 && δ * β < 0.0
-        sd = sqrt(disc)
-        r1 = (-2.0 * δ * β - abs(β) * sd) / (3.0 * β * β)
-        r2 = (-2.0 * δ * β + abs(β) * sd) / (3.0 * β * β)
-        r_lo = max(0.0, min(r1, r2))
-        r_hi = max(r_lo, max(r1, r2))
-        y_hi = _h_duff_f64(r_lo, δ, γ, β) # local max at r_lo
-        y_lo = _h_duff_f64(r_hi, δ, γ, β) # local min at r_hi
-        return (δ, γ, β, sign_J, true, r_lo, r_hi, y_lo, y_hi)
-    else
-        return (δ, γ, β, sign_J, false, 0.0, 0.0, 0.0, 0.0)
+    # Turning points of h(r) = r * ((δ + β r)^2 + γ^2) in outward-rounded interval arithmetic:
+    # h'(r) = 3 β^2 r^2 + 4 δ β r + (δ^2 + γ^2) = 0, disc = δ^2 - 3 γ^2
+    δ_iv = Iv(δ)
+    γ_iv = Iv(γ)
+    β_iv = Iv(β)
+    disc_iv = _iv_sqr(δ_iv) - 3.0 * _iv_sqr(γ_iv)
+    # Classify as monostable ONLY when rigorously proven disc <= 0 or δ*β >= 0
+    if disc_iv.hi <= 0.0 || δ * β >= 0.0
+        return (δ, γ, β, sign_J, false, Iv(0.0), Iv(0.0), Iv(0.0), Iv(0.0))
     end
+    sd_iv = _iv_sqrt_nonneg(Iv(max(0.0, disc_iv.lo), disc_iv.hi))
+    denom_iv = 3.0 * _iv_sqr(β_iv)
+    neg2db = -2.0 * (δ_iv * β_iv)
+    absb_sd = Iv(abs(β)) * sd_iv
+    r_lo_raw = (neg2db - absb_sd) / denom_iv
+    r_hi_raw = (neg2db + absb_sd) / denom_iv
+    r_lo_iv = Iv(max(0.0, r_lo_raw.lo), max(0.0, r_lo_raw.hi))
+    r_hi_iv = Iv(max(r_lo_iv.lo, r_hi_raw.lo), max(r_lo_iv.hi, r_hi_raw.hi))
+    y_hi_iv = _h_duff_iv(r_lo_iv, δ, γ, β)
+    y_lo_iv = _h_duff_iv(r_hi_iv, δ, γ, β)
+    return (δ, γ, β, sign_J, true, r_lo_iv, r_hi_iv, y_lo_iv, y_hi_iv)
 end
 
 function _try_build_decoupled_fiber_eliminator(
@@ -332,12 +275,13 @@ function _try_build_decoupled_fiber_eliminator(
     )
 end
 
-# Compute rigorous interval branches (x_iv::NTuple{2,Iv}, dx_dS::Matrix{Iv}) for one
-# isotropic Duffing site given cavity box S_box = [S1, S2].
+# Compute rigorous tagged interval branches (branch_id::UInt8, x_iv::NTuple{2,Iv}, dx_dS::NTuple{4,Iv})
+# for one isotropic Duffing site given cavity box S_box = [S1, S2].
+# branch_id: 0x01 = monostable / lower increasing, 0x02 = middle decreasing, 0x03 = upper increasing.
 # Returns (branches, hit_fold::Bool).
 function _site_fiber_branches(
     sp::_DuffingSiteParams, S_box::Vector{Iv}
-)::Tuple{Vector{Tuple{NTuple{2,Iv},NTuple{4,Iv}}},Bool}
+)::Tuple{Vector{Tuple{UInt8,NTuple{2,Iv},NTuple{4,Iv}}},Bool}
     # Effective drive d = b - L_to_hub * S
     L = sp.L_to_hub
     d1 = Iv(sp.b[1]) - (L[1, 1] * S_box[1] + L[1, 2] * S_box[2])
@@ -345,77 +289,86 @@ function _site_fiber_branches(
     y_iv = _iv_sqr(d1) + _iv_sqr(d2)
     y_lo_val = max(0.0, y_iv.lo)
     y_hi_val = y_iv.hi
-
-    # Upper bound on r from h(r) = y_hi_val
-    r_max = max(sp.r_turn_hi + 2.0, cbrt(y_hi_val / (sp.β * sp.β)) + abs(sp.δ / sp.β) + 2.0)
-    while _h_duff_iv(Iv(r_max), sp.δ, sp.γ, sp.β).lo < y_hi_val
-        r_max *= 2.0
+    if !isfinite(y_lo_val) || !isfinite(y_hi_val)
+        return Tuple{UInt8,NTuple{2,Iv},NTuple{4,Iv}}[], true
     end
 
-    r_intervals = Tuple{Float64,Float64}[]
+    # Upper bound on r from h(r) = y_hi_val
+    r_max = max(
+        sp.r_turn_hi_iv.hi + 2.0, cbrt(y_hi_val / (sp.β * sp.β)) + abs(sp.δ / sp.β) + 2.0
+    )
+    while isfinite(r_max) && _h_duff_iv(Iv(r_max), sp.δ, sp.γ, sp.β).lo < y_hi_val
+        r_max *= 2.0
+    end
+    isfinite(r_max) || return Tuple{UInt8,NTuple{2,Iv},NTuple{4,Iv}}[], true
+
+    r_intervals = Tuple{UInt8,Float64,Float64}[]
     hit_fold = false
     if !sp.is_bistable
         rl = _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_lo_val, 0.0, r_max, true, true)
         rh = _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_hi_val, 0.0, r_max, true, false)
-        push!(r_intervals, (rl, rh))
+        push!(r_intervals, (0x01, rl, rh))
     else
-        # Branch 1 (increasing on [0, r_turn_lo], y in [0, y_turn_hi])
-        if y_lo_val <= nextfloat(sp.y_turn_hi)
-            if y_hi_val >= prevfloat(sp.y_turn_hi) && y_lo_val <= nextfloat(sp.y_turn_hi)
-                hit_fold = true
-            end
-            rl = _invert_h_rigorous(
-                sp.δ, sp.γ, sp.β, y_lo_val, 0.0, sp.r_turn_lo, true, true
-            )
-            rh = if y_hi_val >= sp.y_turn_hi
-                sp.r_turn_lo
+        rlo_min, rlo_max = sp.r_turn_lo_iv.lo, sp.r_turn_lo_iv.hi
+        rhi_min, rhi_max = sp.r_turn_hi_iv.lo, sp.r_turn_hi_iv.hi
+        yhi_lo, yhi_hi = sp.y_turn_hi_iv.lo, sp.y_turn_hi_iv.hi
+        ylo_lo, ylo_hi = sp.y_turn_lo_iv.lo, sp.y_turn_lo_iv.hi
+
+        # Branch 1 (strictly increasing on [0, rlo_min]; fold band [rlo_min, rlo_max])
+        if y_lo_val <= yhi_hi
+            touches_hi = (y_hi_val >= yhi_lo)
+            touches_hi && (hit_fold = true)
+            rl = if y_lo_val >= yhi_lo
+                rlo_min
             else
-                _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_hi_val, 0.0, sp.r_turn_lo, true, false)
+                _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_lo_val, 0.0, rlo_min, true, true)
             end
-            rl <= rh && push!(r_intervals, (rl, rh))
+            rh = if touches_hi
+                rlo_max
+            else
+                _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_hi_val, 0.0, rlo_min, true, false)
+            end
+            rl <= rh && push!(r_intervals, (0x01, rl, rh))
         end
-        # Branch 2 (decreasing on [r_turn_lo, r_turn_hi], y in [y_turn_lo, y_turn_hi])
-        if y_hi_val >= prevfloat(sp.y_turn_lo) && y_lo_val <= nextfloat(sp.y_turn_hi)
-            if y_lo_val <= nextfloat(sp.y_turn_lo) || y_hi_val >= prevfloat(sp.y_turn_hi)
-                hit_fold = true
-            end
-            rl = if y_hi_val >= sp.y_turn_hi
-                sp.r_turn_lo
+        # Branch 2 (strictly decreasing on [rlo_max, rhi_min]; fold bands on both ends)
+        if y_hi_val >= ylo_lo && y_lo_val <= yhi_hi
+            touches_hi = (y_hi_val >= yhi_lo)
+            touches_lo = (y_lo_val <= ylo_hi)
+            (touches_hi || touches_lo) && (hit_fold = true)
+            rl = if touches_hi || rlo_max >= rhi_min
+                rlo_min
             else
-                _invert_h_rigorous(
-                    sp.δ, sp.γ, sp.β, y_hi_val, sp.r_turn_lo, sp.r_turn_hi, false, true
-                )
+                _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_hi_val, rlo_max, rhi_min, false, true)
             end
-            rh = if y_lo_val <= sp.y_turn_lo
-                sp.r_turn_hi
+            rh = if touches_lo || rlo_max >= rhi_min
+                rhi_max
             else
-                _invert_h_rigorous(
-                    sp.δ, sp.γ, sp.β, y_lo_val, sp.r_turn_lo, sp.r_turn_hi, false, false
-                )
+                _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_lo_val, rlo_max, rhi_min, false, false)
             end
-            rl <= rh && push!(r_intervals, (rl, rh))
+            rl <= rh && push!(r_intervals, (0x02, rl, rh))
         end
-        # Branch 3 (increasing on [r_turn_hi, r_max], y in [y_turn_lo, Inf))
-        if y_hi_val >= prevfloat(sp.y_turn_lo)
-            if y_lo_val <= nextfloat(sp.y_turn_lo)
-                hit_fold = true
-            end
-            rl = if y_lo_val <= sp.y_turn_lo
-                sp.r_turn_hi
+        # Branch 3 (strictly increasing on [rhi_max, r_max]; fold band [rhi_min, rhi_max])
+        if y_hi_val >= ylo_lo
+            touches_lo = (y_lo_val <= ylo_hi)
+            touches_lo && (hit_fold = true)
+            rl = if touches_lo
+                rhi_min
             else
-                _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_lo_val, sp.r_turn_hi, r_max, true, true)
+                _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_lo_val, rhi_max, r_max, true, true)
             end
-            rh = _invert_h_rigorous(
-                sp.δ, sp.γ, sp.β, y_hi_val, sp.r_turn_hi, r_max, true, false
-            )
-            rl <= rh && push!(r_intervals, (rl, rh))
+            rh = if y_hi_val <= ylo_hi
+                rhi_max
+            else
+                _invert_h_rigorous(sp.δ, sp.γ, sp.β, y_hi_val, rhi_max, r_max, true, false)
+            end
+            rl <= rh && push!(r_intervals, (0x03, rl, rh))
         end
     end
 
     # Map each r_iv = [rl, rh] to exact x_iv = (M(r))^{-1} d and Jacobian dx/dS = -(J_site)^{-1} L_to_hub
-    out = Tuple{NTuple{2,Iv},NTuple{4,Iv}}[]
+    out = Tuple{UInt8,NTuple{2,Iv},NTuple{4,Iv}}[]
     g_signed = sp.sign_J * sp.γ
-    for (rl, rh) in r_intervals
+    for (bid, rl, rh) in r_intervals
         r_iv = Iv(rl, rh)
         a_iv = Iv(sp.δ) + sp.β * r_iv
         denom = _iv_sqr(a_iv) + _iv_sqr(Iv(g_signed))
@@ -437,6 +390,7 @@ function _site_fiber_branches(
             push!(
                 out,
                 (
+                    bid,
                     (u_iv, v_iv),
                     (Iv(-Inf, Inf), Iv(-Inf, Inf), Iv(-Inf, Inf), Iv(-Inf, Inf)),
                 ),
@@ -452,7 +406,7 @@ function _site_fiber_branches(
         g12 = -(inv_j11 * L[1, 2] + inv_j12 * L[2, 2])
         g21 = -(inv_j21 * L[1, 1] + inv_j22 * L[2, 1])
         g22 = -(inv_j21 * L[1, 2] + inv_j22 * L[2, 2])
-        push!(out, ((u_iv, v_iv), (g11, g12, g21, g22)))
+        push!(out, (bid, (u_iv, v_iv), (g11, g12, g21, g22)))
     end
     return out, hit_fold
 end
@@ -509,6 +463,7 @@ function _krawczyk_bnb!(
     pq = _BoxHeap{Vector{Iv}}()
     _heap_push!(pq, maximum(_iv_wid, init_box), init_box)
 
+    cert_entries = Tuple{Vector{Iv},Vector{UInt8}}[]
     roots = Vector{Float64}[]
     boxes_processed = 0
     boxes_unverified = 0
@@ -520,14 +475,18 @@ function _krawczyk_bnb!(
         boxes_processed += 1
         mw = maximum(_iv_wid, box)
 
-        # Compute exact interval fiber branches for every site
-        all_branches = Vector{Vector{Tuple{NTuple{2,Iv},NTuple{4,Iv}}}}(undef, n_sites)
+        # Compute exact tagged interval fiber branches for every site
+        all_branches = Vector{Vector{Tuple{UInt8,NTuple{2,Iv},NTuple{4,Iv}}}}(
+            undef, n_sites
+        )
+        site_hit_fold = falses(n_sites)
         total_combos = 1
         any_fold = false
         too_many = false
         for i in 1:n_sites
             brs, hf = _site_fiber_branches(elim.sites[i], box)
             all_branches[i] = brs
+            site_hit_fold[i] = hf
             any_fold |= hf
             nb = length(brs)
             if nb == 0
@@ -540,7 +499,23 @@ function _krawczyk_bnb!(
                 total_combos *= nb
             end
         end
-        total_combos == 0 && continue
+        if total_combos == 0
+            if any_fold
+                # Non-finite or unresolved fold enclosure: bisect rather than drop
+                if mw <= min_w
+                    boxes_unverified += 1
+                else
+                    b_dim = _iv_wid(box[1]) >= _iv_wid(box[2]) ? 1 : 2
+                    m_pt = box[b_dim].lo + 0.493 * _iv_wid(box[b_dim])
+                    b1, b2 = copy(box), copy(box)
+                    b1[b_dim] = Iv(box[b_dim].lo, m_pt)
+                    b2[b_dim] = Iv(m_pt, box[b_dim].hi)
+                    _heap_push!(pq, maximum(_iv_wid, b1), b1)
+                    _heap_push!(pq, maximum(_iv_wid, b2), b2)
+                end
+            end
+            continue
+        end
 
         # If too many branch combinations on a wide box, bisect S first to narrow [y_i]
         if too_many
@@ -571,7 +546,7 @@ function _krawczyk_bnb!(
         for i in 1:n_sites
             if length(all_branches[i]) == 1
                 Lf = elim.sites[i].L_from_site
-                (u_iv, v_iv), (g11, g12, g21, g22) = all_branches[i][1]
+                _, (u_iv, v_iv), (g11, g12, g21, g22) = all_branches[i][1]
                 base_f1 = base_f1 + Lf[1, 1] * u_iv + Lf[1, 2] * v_iv
                 base_f2 = base_f2 + Lf[2, 1] * u_iv + Lf[2, 2] * v_iv
                 base_j11 = base_j11 + Lf[1, 1] * g11 + Lf[1, 2] * g21
@@ -597,7 +572,7 @@ function _krawczyk_bnb!(
             for m in 1:n_multi
                 si = multi_idx[m]
                 Lf = elim.sites[si].L_from_site
-                (u_iv, v_iv), (g11, g12, g21, g22) = all_branches[si][choice[m]]
+                _, (u_iv, v_iv), (g11, g12, g21, g22) = all_branches[si][choice[m]]
                 f1 = f1 + Lf[1, 1] * u_iv + Lf[1, 2] * v_iv
                 f2 = f2 + Lf[2, 1] * u_iv + Lf[2, 2] * v_iv
                 j11 = j11 + Lf[1, 1] * g11 + Lf[1, 2] * g21
@@ -606,12 +581,16 @@ function _krawczyk_bnb!(
                 j22 = j22 + Lf[2, 1] * g12 + Lf[2, 2] * g22
             end
 
-            if (f1.lo <= 0.0 && f1.hi >= 0.0) && (f2.lo <= 0.0 && f2.hi >= 0.0)
-                # Evaluate midpoint fiber R_hub(cS) tightly in Iv for 2D Krawczyk!
-                if isfinite(j11.lo) &&
-                    isfinite(j11.hi) &&
-                    isfinite(j22.lo) &&
-                    isfinite(j22.hi)
+            if any(isnan, (f1.lo, f1.hi, f2.lo, f2.hi))
+                needs_split = true
+            elseif (f1.lo <= 0.0 && f1.hi >= 0.0) && (f2.lo <= 0.0 && f2.hi >= 0.0)
+                # MVT / Krawczyk is valid ONLY when no site crossed a fold on box AND all Jacobian entries are finite
+                jac_ok =
+                    !any_fold && all(
+                        isfinite,
+                        (j11.lo, j11.hi, j12.lo, j12.hi, j21.lo, j21.hi, j22.lo, j22.hi),
+                    )
+                if jac_ok
                     rc1 =
                         Iv(-elim.b_hub[1]) +
                         elim.L_hub[1, 1] * cS_iv[1] +
@@ -621,6 +600,7 @@ function _krawczyk_bnb!(
                         elim.L_hub[2, 1] * cS_iv[1] +
                         elim.L_hub[2, 2] * cS_iv[2]
                     site_mids = Vector{NTuple{2,Float64}}(undef, n_sites)
+                    combo_bids = Vector{UInt8}(undef, n_sites)
                     mid_ok = true
                     for i in 1:n_sites
                         bi = 1
@@ -628,26 +608,27 @@ function _krawczyk_bnb!(
                             pos_m = findfirst(==(i), multi_idx)
                             bi = choice[pos_m]
                         end
-                        (u_b, v_b), _ = all_branches[i][bi]
-                        xm = (_iv_mid(u_b), _iv_mid(v_b))
-                        # Re-evaluate this branch at point cS_iv!
-                        br_c, _ = _site_fiber_branches(elim.sites[i], cS_iv)
-                        # Pick branch contained in (u_b, v_b)
-                        picked = 0
-                        for (k, ((uc, vc), _)) in enumerate(br_c)
-                            if uc.lo >= prevfloat(u_b.lo) &&
-                                uc.hi <= nextfloat(u_b.hi) &&
-                                vc.lo >= prevfloat(v_b.lo) &&
-                                vc.hi <= nextfloat(v_b.hi)
-                                picked = k
-                                break
-                            end
-                        end
-                        if picked == 0
+                        bid_i, _, _ = all_branches[i][bi]
+                        combo_bids[i] = bid_i
+                        # Re-evaluate at point cS_iv and match by exact canonical branch_id!
+                        br_c, hf_c = _site_fiber_branches(elim.sites[i], cS_iv)
+                        if hf_c
                             mid_ok = false
                             break
                         end
-                        (uc, vc), _ = br_c[picked]
+                        picked = 0
+                        n_match = 0
+                        for (k, (bk, _, _)) in enumerate(br_c)
+                            if bk == bid_i
+                                picked = k
+                                n_match += 1
+                            end
+                        end
+                        if n_match != 1
+                            mid_ok = false
+                            break
+                        end
+                        _, (uc, vc), _ = br_c[picked]
                         site_mids[i] = (_iv_mid(uc), _iv_mid(vc))
                         Lf = elim.sites[i].L_from_site
                         rc1 = rc1 + Lf[1, 1] * uc + Lf[1, 2] * vc
@@ -663,59 +644,84 @@ function _krawczyk_bnb!(
                         DR_loc[2, 2] = j22
                         st = _krawczyk_nd!(box_loc, cS, Iv[rc1, rc2], DR_loc)
                         if st == 1
-                            # Certified unique root on this branch combination! Polish in Float64!
-                            S_cur = (cS[1], cS[2])
-                            xs_cur = copy(site_mids)
-                            for _ in 1:15
-                                rf1 =
-                                    elim.L_hub[1, 1] * S_cur[1] +
-                                    elim.L_hub[1, 2] * S_cur[2] - elim.b_hub[1]
-                                rf2 =
-                                    elim.L_hub[2, 1] * S_cur[1] +
-                                    elim.L_hub[2, 2] * S_cur[2] - elim.b_hub[2]
-                                dr11 = elim.L_hub[1, 1]
-                                dr12 = elim.L_hub[1, 2]
-                                dr21 = elim.L_hub[2, 1]
-                                dr22 = elim.L_hub[2, 2]
-                                all_p_ok = true
-                                for i in 1:n_sites
-                                    xi, (g11, g12, g21, g22), pok = _site_point_branch(
-                                        elim.sites[i], S_cur, xs_cur[i]
-                                    )
-                                    pok || (all_p_ok=false; break)
-                                    xs_cur[i] = xi
-                                    Lf = elim.sites[i].L_from_site
-                                    rf1 += Lf[1, 1] * xi[1] + Lf[1, 2] * xi[2]
-                                    rf2 += Lf[2, 1] * xi[1] + Lf[2, 2] * xi[2]
-                                    dr11 += Lf[1, 1] * g11 + Lf[1, 2] * g21
-                                    dr12 += Lf[1, 1] * g12 + Lf[1, 2] * g22
-                                    dr21 += Lf[2, 1] * g11 + Lf[2, 2] * g21
-                                    dr22 += Lf[2, 1] * g12 + Lf[2, 2] * g22
+                            # Deduplicate strictly by overlapping certified box + identical branch IDs
+                            dup_cert = false
+                            for (cb, cbids) in cert_entries
+                                if cbids == combo_bids && _boxes_overlap(cb, box_loc)
+                                    dup_cert = true
+                                    break
                                 end
-                                all_p_ok || break
-                                max(abs(rf1), abs(rf2)) < 1e-13 && break
-                                detD = dr11 * dr22 - dr12 * dr21
-                                abs(detD) < 1e-14 && break
-                                dS1 = (dr22 * rf1 - dr12 * rf2) / detD
-                                dS2 = (-dr21 * rf1 + dr11 * rf2) / detD
-                                S_cur = (S_cur[1] - dS1, S_cur[2] - dS2)
                             end
-                            # Reconstruct full solution vector in original problem coordinates
-                            x_flat = zeros(Float64, elim.net.nvars)
-                            oh = elim.net.site_offset[elim.hub_site]
-                            x_flat[oh + 1] = S_cur[1]
-                            x_flat[oh + 2] = S_cur[2]
-                            for i in 1:n_sites
-                                s_id = elim.sites[i].site_idx
-                                os = elim.net.site_offset[s_id]
-                                x_flat[os + 1] = xs_cur[i][1]
-                                x_flat[os + 2] = xs_cur[i][2]
+                            if !dup_cert
+                                push!(cert_entries, (copy(box_loc), combo_bids))
+                                # Polish in Float64, keeping iterate strictly inside box_loc
+                                S_cur = (cS[1], cS[2])
+                                xs_cur = copy(site_mids)
+                                for _ in 1:15
+                                    rf1 =
+                                        elim.L_hub[1, 1] * S_cur[1] +
+                                        elim.L_hub[1, 2] * S_cur[2] - elim.b_hub[1]
+                                    rf2 =
+                                        elim.L_hub[2, 1] * S_cur[1] +
+                                        elim.L_hub[2, 2] * S_cur[2] - elim.b_hub[2]
+                                    dr11 = elim.L_hub[1, 1]
+                                    dr12 = elim.L_hub[1, 2]
+                                    dr21 = elim.L_hub[2, 1]
+                                    dr22 = elim.L_hub[2, 2]
+                                    all_p_ok = true
+                                    for i in 1:n_sites
+                                        xi, (g11, g12, g21, g22), pok = _site_point_branch(
+                                            elim.sites[i], S_cur, xs_cur[i]
+                                        )
+                                        pok || (all_p_ok=false; break)
+                                        xs_cur[i] = xi
+                                        Lf = elim.sites[i].L_from_site
+                                        rf1 += Lf[1, 1] * xi[1] + Lf[1, 2] * xi[2]
+                                        rf2 += Lf[2, 1] * xi[1] + Lf[2, 2] * xi[2]
+                                        dr11 += Lf[1, 1] * g11 + Lf[1, 2] * g21
+                                        dr12 += Lf[1, 1] * g12 + Lf[1, 2] * g22
+                                        dr21 += Lf[2, 1] * g11 + Lf[2, 2] * g21
+                                        dr22 += Lf[2, 1] * g12 + Lf[2, 2] * g22
+                                    end
+                                    all_p_ok || break
+                                    max(abs(rf1), abs(rf2)) < 1e-13 && break
+                                    detD = dr11 * dr22 - dr12 * dr21
+                                    abs(detD) < 1e-14 && break
+                                    dS1 = (dr22 * rf1 - dr12 * rf2) / detD
+                                    dS2 = (-dr21 * rf1 + dr11 * rf2) / detD
+                                    S_next = (S_cur[1] - dS1, S_cur[2] - dS2)
+                                    if !(
+                                        _iv_in(S_next[1], box_loc[1]) &&
+                                        _iv_in(S_next[2], box_loc[2])
+                                    )
+                                        break
+                                    end
+                                    S_cur = S_next
+                                end
+                                if !(
+                                    _iv_in(S_cur[1], box_loc[1]) &&
+                                    _iv_in(S_cur[2], box_loc[2])
+                                )
+                                    S_cur = (cS[1], cS[2])
+                                    xs_cur = site_mids
+                                end
+                                # Reconstruct full solution vector in original problem coordinates
+                                x_flat = zeros(Float64, elim.net.nvars)
+                                oh = elim.net.site_offset[elim.hub_site]
+                                x_flat[oh + 1] = S_cur[1]
+                                x_flat[oh + 2] = S_cur[2]
+                                for i in 1:n_sites
+                                    s_id = elim.sites[i].site_idx
+                                    os = elim.net.site_offset[s_id]
+                                    x_flat[os + 1] = xs_cur[i][1]
+                                    x_flat[os + 2] = xs_cur[i][2]
+                                end
+                                x_prob = Vector{Float64}(undef, elim.orig_nvars)
+                                @inbounds for k in 1:elim.orig_nvars
+                                    x_prob[elim.net.flat_to_prob[k]] = x_flat[k]
+                                end
+                                push!(roots, x_prob)
                             end
-                            x_prob = Vector{Float64}(undef, elim.orig_nvars)
-                            @inbounds for k in 1:elim.orig_nvars
-                                x_prob[elim.net.flat_to_prob[k]] = x_flat[k]
-                            end
-                            push!(roots, x_prob)
                         elseif st == -1
                             needs_split = true
                         end
@@ -754,6 +760,5 @@ function _krawczyk_bnb!(
         end
     end
     boxes_unverified += length(pq)
-    deduped = _dedup_real_solutions!(roots; tol=max(tol, 1e-6))
-    return deduped, boxes_processed, boxes_unverified
+    return roots, boxes_processed, boxes_unverified
 end

@@ -423,7 +423,8 @@ function transform_solutions(
     pars = collect(values(res.swept_parameters))
     n_vars = length(get_variables(res))
     n_pars = length(pars)
-    transformed = _similar(Vector{S}, res; branches)
+    T_out = (func.is_complex || (!realify && S <: Complex)) ? ComplexF64 : S
+    transformed = _similar(Vector{T_out}, res; branches)
     return _transform_solutions_kernel!(
         transformed, res.solutions, func, pars, n_vars, n_pars, branches, realify
     )
@@ -891,7 +892,7 @@ function to_lab_frame(soln::OrderedDict, res::Result, nat_var::Num, times)
     return real.(ansatz_trace(soln, res, var, QuestBase.count_derivatives(nat_var), times))
 end
 function to_lab_frame(res::Result, nat_var::Num, times; index::Int, branch::Int)
-    return to_lab_frame(res[index][branch], res, nat_var, times)
+    return to_lab_frame(get_single_solution(res; branch, index), res, nat_var, times)
 end
 
 """
@@ -907,7 +908,7 @@ function to_lab_frame(soln::OrderedDict, res::Result, a::Complex{Num}, times)
     return ansatz_trace(soln, res, Num(only(Symbolics.arguments(part))), k, times)
 end
 function to_lab_frame(res::Result, a::Complex{Num}, times; index::Int, branch::Int)
-    return to_lab_frame(res[index][branch], res, a, times)
+    return to_lab_frame(get_single_solution(res; branch, index), res, a, times)
 end
 
 """
