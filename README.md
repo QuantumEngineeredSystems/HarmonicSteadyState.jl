@@ -1,20 +1,13 @@
 # HarmonicSteadyState.jl
 
-[![docsdev](https://img.shields.io/badge/docs-dev-lightblue.svg)](https://quantumengineeredsystems.github.io/HarmonicBalance/dev
-)
-[![docsstable](https://img.shields.io/badge/docs-stable-blue.svg)](https://quantumengineeredsystems.github.io/HarmonicBalance/stable
-)
-[![codecov](https://codecov.io/gh/QuantumEngineeredSystems/HarmonicSteadyState.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/QuantumEngineeredSystems/HarmonicSteadyState.jl)
+> [!IMPORTANT]
+> **This repository has moved.**
+> `HarmonicSteadyState.jl` is now developed as an independently registered package inside the [`HarmonicBalance.jl`](https://github.com/QuantumEngineeredSystems/HarmonicBalance.jl) monorepo at [`lib/HarmonicSteadyState`](https://github.com/QuantumEngineeredSystems/HarmonicBalance.jl/tree/main/lib/HarmonicSteadyState).
+>
+> - **Issues and pull requests:** https://github.com/QuantumEngineeredSystems/HarmonicBalance.jl/issues
+> - **Documentation:** https://quantumengineeredsystems.github.io/HarmonicBalance.jl/stable
+> - **Installation:** `Pkg.add("HarmonicSteadyState")` continues to work unchanged from the Julia General registry.
 
-[![Code Style: Blue](https://img.shields.io/badge/code%20style-blue-4495d1.svg)](https://github.com/invenia/BlueStyle)
-[![Aqua QA](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
-[![JET](https://img.shields.io/badge/%E2%9C%88%EF%B8%8F%20tested%20with%20-%20JET.jl%20-%20red)](https://github.com/aviatesk/JET.jl)
+---
 
-A package for computing the classical steady state of the effective stroboscopic dynamical systems. Given one has the autonomous equations of motion of the system in the rotating frame of the characteristic response frequencies, it collect steady states methods to find and describe the stationary responses of the system. It supports the following methods:
-
-- fixed point steady states with Homotopy Continuation
-- Finding Limit-cycle with Homotopy Continuation
-- Stability analysis
-- Linear response of the steady state in the (non-)rotating frame
-- Parameter sweeps
-- Plotting utilities
+A package for computing the classical steady states of effective stroboscopic dynamical systems, including homotopy continuation solvers, certification, limit cycles, stability analysis, linear response, parameter sweeps, and plotting utilities.
