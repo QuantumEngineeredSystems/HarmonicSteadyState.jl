@@ -153,7 +153,7 @@ end
             sorting=NoSorting(),
         )
         @test is_complete(r_auto)
-        @test startswith(certificate(r_auto).method, "auto_product_5^4")
+        @test occursin("product_5^4", certificate(r_auto).method)
         @test _same_real_set(_extract_real_phys(r_auto, 1), _extract_real_all(r_ref, 1))
     end
 
@@ -493,5 +493,378 @@ end
         )
         @test is_complete(r_dc)
         @test _same_real_set(_extract_real_phys(r_dc, 1), _extract_real_all(r_dc_hc, 1))
+    end
+
+    @testset "Solver 1: Pure Cross-Kerr (3^N), max_paths Guard, & Permuted-Eq Hopcroft-Karp SCC" begin
+        # 1. Pure Cross-Kerr (incommensurate multi-frequency drives on 1 oscillator -> 2 pairs = 3^2 = 9 paths)
+        @variables t ω1 ω2 γ α F1 F2 x(t)
+        de_ck = DifferentialEquation(
+            d(x, t, 2) + γ * d(x, t) + 1.0^2 * x + α * x^3 ~
+            F1 * cos(ω1 * t) + F2 * cos(ω2 * t),
+            x,
+        )
+        add_harmonic!(de_ck, x, ω1)
+        add_harmonic!(de_ck, x, ω2)
+        heq_ck = get_harmonic_equations(de_ck)
+        r_ck = get_steady_states(
+            heq_ck,
+            WarmUp(AutoStart(); storage=PhysicalOnly(), show_progress=false),
+            OrderedDict(ω1 => [1.05]),
+            OrderedDict(ω2 => 1.37, γ => 0.05, α => 1.0, F1 => 0.15, F2 => 0.12),
+        )
+        r_ck_ref = get_steady_states(
+            heq_ck,
+            WarmUp(Polyhedral(); show_progress=false),
+            OrderedDict(ω1 => [1.05]),
+            OrderedDict(ω2 => 1.37, γ => 0.05, α => 1.0, F1 => 0.15, F2 => 0.12),
+        )
+        @test is_complete(r_ck)
+        @test startswith(certificate(r_ck).method, "auto_product_cross_kerr")
+        @test certificate(r_ck).paths_tracked == 9
+        @test _same_real_set(_extract_real_phys(r_ck, 1), _extract_real_all(r_ck_ref, 1))
+
+        # 2. Honest AutoStart(; max_paths=...) INCOMPLETE guard
+        @variables t ω γ α λ J F
+        @variables x1(t) x2(t) x3(t) x4(t)
+        xs4 = [x1, x2, x3, x4]
+        eqs4 = [
+            d(xs4[i], t, 2) +
+            γ * d(xs4[i], t) +
+            (1.0^2 - λ * cos(2 * ω * t)) * xs4[i] +
+            α * xs4[i]^3 +
+            (i > 1 ? J * xs4[i - 1] : 0) +
+            (i < 4 ? J * xs4[i + 1] : 0) ~ F * cos(ω * t) for i in 1:4
+        ]
+        de4 = DifferentialEquation(eqs4, xs4)
+        for xi in xs4
+            add_harmonic!(de4, xi, ω)
+        end
+        heq4 = get_harmonic_equations(de4)
+        r_cap = @test_logs (:warn, r"max_paths") get_steady_states(
+            heq4,
+            WarmUp(AutoStart(; max_paths=100); storage=PhysicalOnly(), show_progress=false),
+            OrderedDict(ω => [1.0]),
+            OrderedDict(γ => 0.1, α => 1.0, λ => 0.3, J => 0.05, F => 0.02),
+        )
+        @test !is_complete(r_cap)
+        @test certificate(r_cap).level == CompletenessLevel.INCOMPLETE
+        @test certificate(r_cap).method == "auto_exceeds_max_paths"
+
+        # 3. Permuted-equation chiral DAG (Hopcroft-Karp recovers exact 4 SCCs!)
+        @variables t ω γ α J F
+        @variables y1(t) y2(t) y3(t) y4(t)
+        ys4 = [y1, y2, y3, y4]
+        eqs_ch = [
+            d(ys4[i], t, 2) +
+            γ * d(ys4[i], t) +
+            (1.0 + 0.05 * i)^2 * ys4[i] +
+            α * ys4[i]^3 ~ F * cos(ω * t) + (i > 1 ? J * ys4[i - 1] : 0) for i in 1:4
+        ]
+        de_ch = DifferentialEquation(eqs_ch, ys4)
+        for yi in ys4
+            add_harmonic!(de_ch, yi, ω)
+        end
+        heq_ch = get_harmonic_equations(de_ch)
+        prob_ch = HarmonicSteadyState.HomotopyContinuationProblem(
+            heq_ch,
+            OrderedDict(ω => [1.1]),
+            OrderedDict(γ => 0.05, α => 1.0, J => 0.15, F => 0.12),
+        )
+        # Reverse oscillator equation pairs to test permutation-invariant Hopcroft-Karp matching
+        perm_eqs = [7, 8, 5, 6, 3, 4, 1, 2]
+        sys_perm = HC.System(
+            HC.expressions(prob_ch.system)[perm_eqs];
+            variables=collect(HC.variables(prob_ch.system)),
+            parameters=collect(HC.parameters(prob_ch.system)),
+        )
+        wt_ch = HarmonicSteadyState._wirtinger_transform(prob_ch, AutoCoordinates())
+        fixed_p = HC.fix_parameters(sys_perm, ComplexF64[1.1, 0.05, 1.0, 0.15, 0.12])
+        zw_p, used_p = HarmonicSteadyState._apply_wirtinger(
+            fixed_p, wt_ch, AutoCoordinates()
+        )
+        @test used_p
+        sccs_perm = HarmonicSteadyState._atom_contracted_sccs(zw_p, wt_ch)
+        @test length(sccs_perm) == 4
+    end
+
+    @testset "Solver 1: Fill-Safe Linear Schur, S_1 x S_{N-1} Defect Clique, Z_2 & C_N Equivariance" begin
+        # 1. Fill-Safe Linear Schur: 4 linear bath modes coupled to 2 nonlinear Duffings
+        @variables t ω γ α J F
+        @variables q1(t) q2(t) b1(t) b2(t) b3(t) b4(t)
+        all_q = [q1, q2, b1, b2, b3, b4]
+        eqs_ls = [
+            d(q1, t, 2) + γ * d(q1, t) + 1.0^2 * q1 + α * q1^3 + J * b1 + J * q2 ~
+            F * cos(ω * t),
+            d(q2, t, 2) + γ * d(q2, t) + 1.05^2 * q2 + α * q2^3 + J * b2 + J * q1 ~
+            F * cos(ω * t),
+            d(b1, t, 2) + 0.2 * d(b1, t) + 1.3^2 * b1 + J * q1 + J * b3 ~ 0,
+            d(b2, t, 2) + 0.2 * d(b2, t) + 1.4^2 * b2 + J * q2 + J * b4 ~ 0,
+            d(b3, t, 2) + 0.2 * d(b3, t) + 1.5^2 * b3 + J * b1 ~ 0,
+            d(b4, t, 2) + 0.2 * d(b4, t) + 1.6^2 * b4 + J * b2 ~ 0,
+        ]
+        de_ls = DifferentialEquation(eqs_ls, all_q)
+        for q in all_q
+            add_harmonic!(de_ls, q, ω)
+        end
+        heq_ls = get_harmonic_equations(de_ls)
+        r_ls = get_steady_states(
+            heq_ls,
+            WarmUp(AutoStart(); storage=PhysicalOnly(), show_progress=false),
+            OrderedDict(ω => [1.1]),
+            OrderedDict(γ => 0.05, α => 1.0, J => 0.1, F => 0.15),
+        )
+        r_ls_ref = get_steady_states(
+            heq_ls,
+            WarmUp(Polyhedral(); show_progress=false),
+            OrderedDict(ω => [1.1]),
+            OrderedDict(γ => 0.05, α => 1.0, J => 0.1, F => 0.15),
+        )
+        @test is_complete(r_ls)
+        @test startswith(certificate(r_ls).method, "auto_linear_schur_")
+        @test _same_real_set(_extract_real_phys(r_ls, 1), _extract_real_all(r_ls_ref, 1))
+
+        # 2. S_1 x S_{N-1} Defect Clique (1 detuned defect + 6 identical all-to-all Duffings)
+        N_def = 7
+        @variables t ω γ α J F
+        x_def = [declare_variable("xd$i", t) for i in 1:N_def]
+        eqs_def = [
+            d(x_def[i], t, 2) +
+            γ * d(x_def[i], t) +
+            (i == 1 ? 1.25^2 : 1.0^2) * x_def[i] +
+            α * x_def[i]^3 +
+            J * sum(x_def[j] for j in 1:N_def if j != i) ~ F * cos(ω * t) for i in 1:N_def
+        ]
+        de_def = DifferentialEquation(eqs_def, x_def)
+        for xi in x_def
+            add_harmonic!(de_def, xi, ω)
+        end
+        heq_def = get_harmonic_equations(de_def)
+        r_def = get_steady_states(
+            heq_def,
+            WarmUp(AutoStart(); storage=PhysicalOnly(), show_progress=false),
+            OrderedDict(ω => [1.12]),
+            OrderedDict(γ => 0.02, α => 1.0, J => -0.01, F => 0.035),
+            sorting=NoSorting(),
+        )
+        @test is_complete(r_def)
+        @test certificate(r_def).method == "auto_sc_sn_cluster_collapse_1+6"
+        # Defect site 1 + 6 identical bistable sites coupled at J = -0.01 -> >= 3^6 real roots!
+        @test sum(r_def.solutions[1].orbit_sizes) >= 3^6
+
+        # 3. Lazy Z_2 Half-Range ProductStart (undriven 4-KPO chain: tracks 313 vs 625 paths!)
+        @variables t ω γ α λ J
+        @variables k1(t) k2(t) k3(t) k4(t)
+        ks4 = [k1, k2, k3, k4]
+        eqs_z2 = [
+            d(ks4[i], t, 2) +
+            γ * d(ks4[i], t) +
+            ((1.0 + 0.03 * i)^2 - λ * cos(2 * ω * t)) * ks4[i] +
+            α * ks4[i]^3 +
+            (i > 1 ? J * ks4[i - 1] : 0) +
+            (i < 4 ? J * ks4[i + 1] : 0) ~ 0 for i in 1:4
+        ]
+        de_z2 = DifferentialEquation(eqs_z2, ks4)
+        for ki in ks4
+            add_harmonic!(de_z2, ki, ω)
+        end
+        heq_z2 = get_harmonic_equations(de_z2)
+        r_z2 = get_steady_states(
+            heq_z2,
+            WarmUp(AutoStart(); storage=PhysicalOnly(), show_progress=false),
+            OrderedDict(ω => [1.05]),
+            OrderedDict(γ => 0.05, α => 1.0, λ => 0.25, J => 0.03),
+            sorting=NoSorting(),
+        )
+        r_z2_ref = get_steady_states(
+            heq_z2,
+            WarmUp(Polyhedral(); show_progress=false),
+            OrderedDict(ω => [1.05]),
+            OrderedDict(γ => 0.05, α => 1.0, λ => 0.25, J => 0.03),
+            sorting=NoSorting(),
+        )
+        @test is_complete(r_z2)
+        @test certificate(r_z2).method == "auto_z2_product_5^4"
+        @test certificate(r_z2).paths_tracked == 313
+        @test _same_real_set(_extract_real_phys(r_z2, 1), _extract_real_all(r_z2_ref, 1))
+
+        # 4. C_N Cyclic Ring Equivariant Necklace ProductStart (driven 4-KPO ring!)
+        @variables t ω γ α λ J F
+        @variables c1(t) c2(t) c3(t) c4(t)
+        cs4 = [c1, c2, c3, c4]
+        eqs_cn = [
+            d(cs4[i], t, 2) +
+            γ * d(cs4[i], t) +
+            (1.0^2 - λ * cos(2 * ω * t)) * cs4[i] +
+            α * cs4[i]^3 +
+            J * (cs4[mod1(i - 1, 4)] + cs4[mod1(i + 1, 4)]) ~ F * cos(ω * t) for i in 1:4
+        ]
+        de_cn = DifferentialEquation(eqs_cn, cs4)
+        for ci in cs4
+            add_harmonic!(de_cn, ci, ω)
+        end
+        heq_cn = get_harmonic_equations(de_cn)
+        r_cn = get_steady_states(
+            heq_cn,
+            WarmUp(AutoStart(); storage=PhysicalOnly(), show_progress=false),
+            OrderedDict(ω => [1.05]),
+            OrderedDict(γ => 0.05, α => 1.0, λ => 0.22, J => 0.02, F => 0.02),
+            sorting=NoSorting(),
+        )
+        r_cn_ref = get_steady_states(
+            heq_cn,
+            WarmUp(Polyhedral(); show_progress=false),
+            OrderedDict(ω => [1.05]),
+            OrderedDict(γ => 0.05, α => 1.0, λ => 0.22, J => 0.02, F => 0.02),
+            sorting=NoSorting(),
+        )
+        @test is_complete(r_cn)
+        @test certificate(r_cn).method == "auto_cn_product_5^4"
+        @test certificate(r_cn).paths_tracked < 200 # 165 necklaces vs 625 total!
+        @test sum(r_cn.solutions[1].orbit_sizes) == length(_extract_real_all(r_cn_ref, 1))
+    end
+
+    @testset "Solver 2: KPO, 2D PhysicalOnly Sweep, Macro-Slab LMI, & Sparse Lanczos N=60" begin
+        # 1. KPO with parametric pump in ContractiveReduction (exact parity vs Polyhedral)
+        @variables t ω γ α λ F x(t)
+        de_kpo = DifferentialEquation(
+            d(x, t, 2) + γ * d(x, t) + (1.0^2 - λ * cos(2 * ω * t)) * x + α * x^3 ~
+            F * cos(ω * t),
+            x,
+        )
+        add_harmonic!(de_kpo, x, ω)
+        heq_kpo = get_harmonic_equations(de_kpo)
+        r_kpo_c = get_steady_states(
+            heq_kpo,
+            ContractiveReduction(; max_active=1, show_progress=false),
+            OrderedDict(ω => [1.03]),
+            OrderedDict(γ => 0.04, α => 1.0, λ => 0.25, F => 0.02),
+        )
+        r_kpo_hc = get_steady_states(
+            heq_kpo,
+            WarmUp(Polyhedral(); show_progress=false),
+            OrderedDict(ω => [1.03]),
+            OrderedDict(γ => 0.04, α => 1.0, λ => 0.25, F => 0.02),
+        )
+        @test is_complete(r_kpo_c)
+        @test _same_real_set(_extract_real_phys(r_kpo_c, 1), _extract_real_all(r_kpo_hc, 1))
+
+        # 2. Macro-Slab LMI sweep + 2D PhysicalOnly sweep sorting
+        @variables t ω γ α F x(t)
+        de_sw = DifferentialEquation(
+            d(x, t, 2) + γ * d(x, t) + 1.0^2 * x + α * x^3 ~ F * cos(ω * t), x
+        )
+        add_harmonic!(de_sw, x, ω)
+        heq_sw = get_harmonic_equations(de_sw)
+        r_2d_sw = get_steady_states(
+            heq_sw,
+            ContractiveReduction(; max_active=1, show_progress=false),
+            OrderedDict(ω => collect(range(0.85, 1.2, 6)), F => [0.05, 0.12]),
+            OrderedDict(γ => 0.05, α => 1.0),
+        )
+        @test is_complete(r_2d_sw)
+        @test size(r_2d_sw.solutions) == (6, 2)
+        @test length(r_2d_sw.solutions[1, 1]) == 1
+        @test any(ps -> length(ps) == 3, r_2d_sw.solutions)
+
+        # 3. Sparse Lanczos LMI path (N = 50 -> nU = 100 > 80)
+        N_big = 50
+        @variables t ω γ α J F
+        xs_big = [declare_variable("xb$i", t) for i in 1:N_big]
+        eqs_big = [
+            d(xs_big[i], t, 2) +
+            γ * d(xs_big[i], t) +
+            (1.6 + 0.01 * mod(i, 5))^2 * xs_big[i] +
+            α * xs_big[i]^3 +
+            (i > 1 ? J * xs_big[i - 1] : 0) +
+            (i < N_big ? J * xs_big[i + 1] : 0) ~ F * cos(ω * t) for i in 1:N_big
+        ]
+        de_big = DifferentialEquation(eqs_big, xs_big)
+        for xi in xs_big
+            add_harmonic!(de_big, xi, ω)
+        end
+        heq_big = get_harmonic_equations(de_big)
+        r_big = get_steady_states(
+            heq_big,
+            ContractiveReduction(; max_active=0, show_progress=false),
+            OrderedDict(ω => [1.0]),
+            OrderedDict(γ => 0.2, α => 1.0, J => 0.05, F => 0.2),
+            sorting=NoSorting(),
+        )
+        @test is_complete(r_big)
+        @test certificate(r_big).level == CompletenessLevel.CERTIFIED_CAP
+        @test length(r_big.solutions[1]) == 1
+    end
+
+    @testset "Solver 2: Hybrid Sparse-Lattice+Bus & Regime IIa Cavity-Bus Star (DecoupledFiber)" begin
+        # 1. Hybrid Sparse Chain + Attractive Collective Bus (N = 16, J_bus = -0.22)
+        # Standard LMI fails due to O(N) negative collective eigenvalue (-15*0.22 = -3.30);
+        # automatic bus-lift exposes the sparse chain and certifies CERTIFIED_CAP!
+        N_hyb = 16
+        @variables t ω γ α J_nn J_bus F
+        xh = [declare_variable("xh$i", t) for i in 1:N_hyb]
+        eqs_hyb = [
+            d(xh[i], t, 2) +
+            γ * d(xh[i], t) +
+            1.45^2 * xh[i] +
+            α * xh[i]^3 +
+            (i > 1 ? J_nn * xh[i - 1] : 0) +
+            (i < N_hyb ? J_nn * xh[i + 1] : 0) +
+            J_bus * sum(xh[j] for j in 1:N_hyb if j != i) ~ F * cos(ω * t) for i in 1:N_hyb
+        ]
+        de_hyb = DifferentialEquation(eqs_hyb, xh)
+        for xi in xh
+            add_harmonic!(de_hyb, xi, ω)
+        end
+        heq_hyb = get_harmonic_equations(de_hyb)
+        r_hyb = get_steady_states(
+            heq_hyb,
+            ContractiveReduction(; max_active=2, show_progress=false),
+            OrderedDict(ω => [1.0]),
+            OrderedDict(γ => 0.2, α => 1.0, J_nn => 0.05, J_bus => -0.22, F => 0.15),
+            sorting=NoSorting(),
+        )
+        @test is_complete(r_hyb)
+        @test certificate(r_hyb).level == CompletenessLevel.CERTIFIED_CAP
+        @test certificate(r_hyb).method == "contractive_hybrid_bus_schur"
+        @test length(r_hyb.solutions[1]) >= 1
+
+        # 2. Regime IIa: Explicit Linear Cavity Hub + Bistable Duffing Star (DecoupledFiberEliminator!)
+        # 1 linear cavity mode c coupled to 3 Duffing oscillators (2 bistable, 1 monostable),
+        # with max_active = 1 so standard MonotoneBath cannot hold (hub + 2 bistable = 3 > 1)!
+        @variables t ω γc γ α g F
+        @variables cav(t) o1(t) o2(t) o3(t)
+        vars_star = [cav, o1, o2, o3]
+        eqs_star = [
+            d(cav, t, 2) + γc * d(cav, t) + 1.5^2 * cav + g * (o1 + o2 + o3) ~ 0,
+            d(o1, t, 2) + γ * d(o1, t) + 1.0^2 * o1 + α * o1^3 + g * cav ~ F * cos(ω * t),
+            d(o2, t, 2) + γ * d(o2, t) + 1.02^2 * o2 + α * o2^3 + g * cav ~ F * cos(ω * t),
+            d(o3, t, 2) + γ * d(o3, t) + 1.6^2 * o3 + α * o3^3 + g * cav ~ F * cos(ω * t),
+        ]
+        de_star = DifferentialEquation(eqs_star, vars_star)
+        for vi in vars_star
+            add_harmonic!(de_star, vi, ω)
+        end
+        heq_star = get_harmonic_equations(de_star)
+        r_star_c = get_steady_states(
+            heq_star,
+            ContractiveReduction(; max_active=1, show_progress=false),
+            OrderedDict(ω => [1.12]),
+            OrderedDict(γc => 0.25, γ => 0.04, α => 1.0, g => 0.04, F => 0.04),
+            sorting=NoSorting(),
+        )
+        r_star_hc = get_steady_states(
+            heq_star,
+            WarmUp(Polyhedral(); show_progress=false),
+            OrderedDict(ω => [1.12]),
+            OrderedDict(γc => 0.25, γ => 0.04, α => 1.0, g => 0.04, F => 0.04),
+            sorting=NoSorting(),
+        )
+        @test is_complete(r_star_c)
+        @test certificate(r_star_c).level == CompletenessLevel.CERTIFIED_CAP
+        @test certificate(r_star_c).method == "contractive_decoupled_bus"
+        @test length(r_star_c.solutions[1]) == 9
+        @test _same_real_set(
+            _extract_real_phys(r_star_c, 1), _extract_real_all(r_star_hc, 1)
+        )
     end
 end

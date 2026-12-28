@@ -255,7 +255,8 @@ function _stream_physical_from_iterator(
     used_wirtinger::Bool,
     verify::Bool,
     im_tol::Float64,
-    seed::UInt32,
+    seed::UInt32;
+    range::Union{Nothing,UnitRange{Int}}=nothing,
 )::Tuple{Vector{Vector{Float64}},Int64,Int64,Int64,Int64,Int64}
     nvars = HC.nvariables(sys_uv)
     n_total = HC.npaths(it)
@@ -282,43 +283,49 @@ function _stream_physical_from_iterator(
             return st
         end
 
-    HC.foreach_path_view(make_state, it) do st, _, pv
-        st.n_tracked += 1
-        if HC.is_at_infinity(pv)
-            st.n_inf += 1
-            return nothing
-        end
-        if !HC.is_success(pv)
-            st.n_failed += 1
-            return nothing
-        end
-        st.n_finite += 1
-        x = HC.solution(pv)
-        if verify
-            push!(st.digests, HC.digest_point(DG, proj, x, HC.path_number(pv)))
-        end
-        uv = st.uv_buf
-        @inbounds for r in 1:nvars
-            uv[r] = x[r]
-        end
-        if used_wirtinger
-            _from_wirtinger_point!(uv, wt)
-        end
-        is_r = true
-        @inbounds for r in 1:nvars
-            if !(isfinite(uv[r]) && abs(imag(uv[r])) < im_tol)
-                is_r = false
-                break
+    cb =
+        (st, _, pv) -> begin
+            st.n_tracked += 1
+            if HC.is_at_infinity(pv)
+                st.n_inf += 1
+                return nothing
             end
-        end
-        if is_r
-            v = Vector{Float64}(undef, nvars)
+            if !HC.is_success(pv)
+                st.n_failed += 1
+                return nothing
+            end
+            st.n_finite += 1
+            x = HC.solution(pv)
+            if verify
+                push!(st.digests, HC.digest_point(DG, proj, x, HC.path_number(pv)))
+            end
+            uv = st.uv_buf
             @inbounds for r in 1:nvars
-                v[r] = real(uv[r])
+                uv[r] = x[r]
             end
-            push!(st.phys_sols, v)
+            if used_wirtinger
+                _from_wirtinger_point!(uv, wt)
+            end
+            is_r = true
+            @inbounds for r in 1:nvars
+                if !(isfinite(uv[r]) && abs(imag(uv[r])) < im_tol)
+                    is_r = false
+                    break
+                end
+            end
+            if is_r
+                v = Vector{Float64}(undef, nvars)
+                @inbounds for r in 1:nvars
+                    v[r] = real(uv[r])
+                end
+                push!(st.phys_sols, v)
+            end
+            return nothing
         end
-        return nothing
+    if isnothing(range)
+        HC.foreach_path_view(cb, make_state, it)
+    else
+        HC.foreach_path_view(cb, make_state, it, range)
     end
 
     total_tracked = Int64(0)
@@ -452,10 +459,10 @@ function _solve_scc_dag(
         sub_zw, used_w = _apply_wirtinger(fixed_sub, wt_loc, AutoCoordinates())
 
         # Choose start solver for this SCC (ProductStart if large, else safe only_torus Polyhedral)
-        prod_start, _, _ = if used_w
+        prod_start, _, _, _ = if used_w
             _try_build_product_start(sub_zw, scc.pair_indices, alg, rng)
         else
-            (nothing, "", 0)
+            (nothing, "", 0, 0)
         end
         res0 = if prod_start !== nothing
             HC.solve(
@@ -777,21 +784,28 @@ function _solve_sweep(
                 "use `get_limit_cycles` to fix the phase gauge."
         end
 
-        # 1. Exact S_N twin-clique Cluster Collapse (for PhysicalOnly and N >= 6)
+        # 1. Exact S_N and S_c x S_{N-c} twin-clique Cluster Collapse (for PhysicalOnly)
         if storage isa PhysicalOnly && wcache.used_wirtinger
-            is_clique, n_osc, k_max = _detect_sn_clique(
+            is_clique, core_oscs, clique_oscs, k_max = _detect_clique_collapse(
                 problem, wcache.transform, parameter_values
             )
             if is_clique
-                phys_out, cert = _solve_sn_clique_collapse(
-                    problem, wcache.transform, parameter_values, n_osc, k_max, run, im_tol
+                phys_out, cert = _solve_clique_collapse(
+                    problem,
+                    wcache.transform,
+                    parameter_values,
+                    core_oscs,
+                    clique_oscs,
+                    k_max,
+                    run,
+                    im_tol,
                 )
                 method.check_zero && _check_zero_physical!(phys_out, sys, parameter_values)
                 return phys_out, cert
             end
         end
 
-        # 2. Atom-contracted Tarjan SCC DAG decomposition (exact real pruning for PhysicalOnly)
+        # 2. Atom-contracted DM/Tarjan SCC DAG decomposition (exact real pruning for PhysicalOnly)
         if wcache.used_wirtinger
             sccs = _atom_contracted_sccs(wcache.system_zw, wcache.transform)
             if length(sccs) > 1
@@ -818,11 +832,45 @@ function _solve_sweep(
             end
         end
 
-        # 3. Single-SCC AutoStart: lazy ProductStart (5^N, 3^N Cross-Kerr, Tree-Cut BP, (4p+1)^N)
-        prod_start, method_lbl, n_prod_paths = if wcache.used_wirtinger
-            _try_build_product_start(wcache.system_zw, wcache.transform.pairs, alg, rng)
+        # 3. Fill-Safe interface-checked Linear Schur pre-elimination (Trap #2)
+        schur_sols, schur_cert = _try_linear_schur_solve(
+            problem,
+            wcache.transform,
+            parameter_values,
+            start_parameters,
+            alg,
+            run,
+            compile,
+            storage,
+            im_tol,
+        )
+        if !isnothing(schur_sols) && !isnothing(schur_cert)
+            if method.check_zero
+                if schur_sols isa Array{PhysicalPointSolutions}
+                    _check_zero_physical!(schur_sols, sys, parameter_values)
+                else
+                    _check_zero!(schur_sols, sys, parameter_values, exec)
+                end
+            end
+            return schur_sols, schur_cert
+        end
+
+        # 4. Single-SCC AutoStart: lazy ProductStart (5^N, 3^N Cross-Kerr, Tree-Cut DP BP,
+        #    (4p+1)^N, plus C_N ring necklace & lazy Z_2 half-range equivariance!)
+        allow_z2 =
+            storage isa PhysicalOnly &&
+            wcache.used_wirtinger &&
+            _detect_global_z2_symmetry(problem, parameter_values)
+        allow_cn =
+            storage isa PhysicalOnly &&
+            wcache.used_wirtinger &&
+            _detect_cn_ring(problem, wcache.transform, parameter_values)
+        prod_start, method_lbl, n_prod_paths, sym_mode = if wcache.used_wirtinger
+            _try_build_product_start(
+                wcache.system_zw, wcache.transform.pairs, alg, rng; allow_z2, allow_cn
+            )
         else
-            (nothing, "", 0)
+            (nothing, "", 0, 0)
         end
 
         if method_lbl == "exceeds_max_paths"
@@ -848,10 +896,11 @@ function _solve_sweep(
             end
         end
 
-        # Streaming direct ProductStart -> target for PhysicalOnly when single point or huge n_prod_paths
+        # Streaming direct ProductStart -> target for PhysicalOnly when single point,
+        # equivariant quotient (Z_2 or C_N), or huge n_prod_paths
         if prod_start !== nothing &&
             storage isa PhysicalOnly &&
-            (length(targets_vec) == 1 || n_prod_paths > 50_000)
+            (sym_mode != 0 || length(targets_vec) == 1 || n_prod_paths > 50_000)
             out_phys = Array{PhysicalPointSolutions,ndims(parameter_values)}(
                 undef, size(parameter_values)
             )
@@ -861,6 +910,14 @@ function _solve_sweep(
             tot_fail = Int64(0)
             tot_col = Int64(0)
             tot_uniq = Int64(0)
+            cn_mask = if sym_mode == 2
+                n_osc_cn = length(wcache.transform.pairs)
+                base_cn = size(prod_start.starts.block_roots[1], 2)
+                _cn_necklace_mask(n_osc_cn, base_cn)
+            else
+                nothing
+            end
+            z2_range = sym_mode == 1 ? (1:cld(n_prod_paths, 2)) : nothing
             for ti in eachindex(targets_vec)
                 fixed_t = HC.fix_parameters(problem.system, targets_vec[ti])
                 zw_t, used_t = _apply_wirtinger(
@@ -874,17 +931,37 @@ function _solve_sweep(
                     seed=HC.seed(run),
                     show_progress=HC.show_progress(run) && length(targets_vec) == 1,
                 )
+                it_use = isnothing(cn_mask) ? it : HC.restrict(it, cn_mask)
                 phys_vecs, ntr, nfin, ninf, nfail, ncol = _stream_physical_from_iterator(
-                    it,
+                    it_use,
                     sys,
                     targets_vec[ti],
                     wcache.transform,
                     used_t,
                     storage.verify,
                     im_tol,
-                    HC.seed(run),
+                    HC.seed(run);
+                    range=z2_range,
                 )
-                out_phys[ti] = PhysicalPointSolutions(phys_vecs, nvars)
+                if sym_mode == 1
+                    # Expand Z_2 partners -x for every nonzero physical solution
+                    expanded = Vector{Float64}[]
+                    sizehint!(expanded, 2 * length(phys_vecs))
+                    for v in phys_vecs
+                        push!(expanded, v)
+                        if maximum(abs, v; init=0.0) > 1e-9
+                            push!(expanded, -v)
+                        end
+                    end
+                    phys_vecs = _dedup_real_solutions!(expanded; tol=1e-6)
+                    out_phys[ti] = PhysicalPointSolutions(phys_vecs, nvars)
+                elseif sym_mode == 2
+                    reps, orbs = _dedup_cn_orbits(phys_vecs, wcache.transform; tol=1e-5)
+                    out_phys[ti] = PhysicalPointSolutions(reps, nvars; orbit_sizes=orbs)
+                    phys_vecs = reps
+                else
+                    out_phys[ti] = PhysicalPointSolutions(phys_vecs, nvars)
+                end
                 tot_tr += ntr
                 tot_fin += nfin
                 tot_inf += ninf

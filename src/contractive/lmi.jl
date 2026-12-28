@@ -403,11 +403,6 @@ end
 # Cone Projection, Exact Self-Margin, & Nonlinear Shift (Traps #6 & #7)
 # ---------------------------------------------------------------------------
 
-function _wrap_angle_near(φ::Float64, center::Float64)::Float64
-    d = mod(φ - center + Float64(π), 2.0 * Float64(π)) - Float64(π)
-    return center + d
-end
-
 function _project_cone(site::_SiteSpec, φ::Float64)::Float64
     site.kind == _SiteNLKind.LINEAR && return φ
     # Stay strictly inside the cone by 1e-9 rad so outward-rounded _iv_cos.lo >= cone_cos_min
@@ -515,6 +510,192 @@ function _site_rot_mat(site::_SiteSpec, φ::Float64)::Matrix{Float64}
     return Float64[c s; -s c]
 end
 
+# Sparse-adjacency matrix-vector product y = W^{-1/2} S_UU W^{-1/2} x in O(nnz)
+function _sparse_weighted_sym_mul!(
+    y::Vector{Float64},
+    x::Vector{Float64},
+    net::_ContractiveNetwork,
+    U::Vector{Int},
+    u_off::Vector{Int},
+    u_dim::Vector{Int},
+    u_map::Dict{Int,Int},
+    w_U::Vector{Float64},
+    φ_U::Vector{Float64},
+    inv_sqrt_w::Vector{Float64},
+    z_buf::Vector{Float64},
+)
+    nU = length(x)
+    @inbounds for i in 1:nU
+        z_buf[i] = inv_sqrt_w[i] * x[i]
+        y[i] = 0.0
+    end
+    for (iu, s) in enumerate(U)
+        st = net.sites[s]
+        d = u_dim[iu]
+        o = u_off[iu]
+        wd = _site_weight_diag(st, w_U[iu])
+        R = _site_rot_mat(st, φ_U[iu])
+        shift = _site_nl_shift(st, φ_U[iu])
+        # Diagonal block contribution: 0.5*(WR*L_self + L_self'*WR') * z_u - shift*W*z_u
+        # Compute L_self * z_u and WR * (L_self * z_u)
+        @inbounds for r in 1:d
+            # Direct small d<=3 matvec
+            zu_r = z_buf[o + r]
+            y[o + r] -= shift * wd[r] * zu_r
+        end
+        # B_self = WR * L_self
+        # Accumulate 0.5 * (B_self * z_u + B_self' * z_u)
+        if d == 2
+            w0 = wd[1]
+            c, sn = R[1, 1], R[1, 2]
+            l11, l12, l21, l22 = st.L_self[1, 1],
+            st.L_self[1, 2], st.L_self[2, 1],
+            st.L_self[2, 2]
+            b11 = w0 * (c * l11 + sn * l21)
+            b12 = w0 * (c * l12 + sn * l22)
+            b21 = w0 * (-sn * l11 + c * l21)
+            b22 = w0 * (-sn * l12 + c * l22)
+            s12 = 0.5 * (b12 + b21)
+            z1, z2 = z_buf[o + 1], z_buf[o + 2]
+            y[o + 1] += b11 * z1 + s12 * z2
+            y[o + 2] += s12 * z1 + b22 * z2
+        else
+            WR = LinearAlgebra.Diagonal(wd) * R
+            B_self = WR * st.L_self
+            @inbounds for r in 1:d
+                acc = 0.0
+                for c in 1:d
+                    acc += 0.5 * (B_self[r, c] + B_self[c, r]) * z_buf[o + c]
+                end
+                y[o + r] += acc
+            end
+        end
+
+        # Off-diagonal blocks: 0.5 * (WR * L_off) on (u, v) and transpose on (v, u)
+        for (s2, L_off) in net.off_blocks[s]
+            ju = get(u_map, s2, 0)
+            ju == 0 && continue
+            d2 = u_dim[ju]
+            o2 = u_off[ju]
+            if d == 2 && d2 == 2
+                w0 = 0.5 * wd[1]
+                c, sn = R[1, 1], R[1, 2]
+                l11, l12, l21, l22 = L_off[1, 1], L_off[1, 2], L_off[2, 1], L_off[2, 2]
+                b11 = w0 * (c * l11 + sn * l21)
+                b12 = w0 * (c * l12 + sn * l22)
+                b21 = w0 * (-sn * l11 + c * l21)
+                b22 = w0 * (-sn * l12 + c * l22)
+                zv1, zv2 = z_buf[o2 + 1], z_buf[o2 + 2]
+                zu1, zu2 = z_buf[o + 1], z_buf[o + 2]
+                y[o + 1] += b11 * zv1 + b12 * zv2
+                y[o + 2] += b21 * zv1 + b22 * zv2
+                y[o2 + 1] += b11 * zu1 + b21 * zu2
+                y[o2 + 2] += b12 * zu1 + b22 * zu2
+            else
+                WR = LinearAlgebra.Diagonal(wd) * R
+                B_off = 0.5 * (WR * L_off)
+                @inbounds for r in 1:d, c in 1:d2
+                    v = B_off[r, c]
+                    y[o + r] += v * z_buf[o2 + c]
+                    y[o2 + c] += v * z_buf[o + r]
+                end
+            end
+        end
+    end
+    @inbounds for i in 1:nU
+        y[i] *= inv_sqrt_w[i]
+    end
+    return y
+end
+
+# 18-step reorthogonalized Lanczos for smallest eigenpair (lambda_min, v_min) in O(nnz)
+function _lanczos_min_eig(
+    matvec!, n::Int; m_steps::Int=18, v0::Union{Nothing,Vector{Float64}}=nothing
+)::Tuple{Float64,Vector{Float64}}
+    kmax = min(m_steps, n)
+    Q = Matrix{Float64}(undef, n, kmax)
+    α = Vector{Float64}(undef, kmax)
+    β = Vector{Float64}(undef, max(1, kmax - 1))
+    w = Vector{Float64}(undef, n)
+
+    if !isnothing(v0) && length(v0) == n && LinearAlgebra.norm(v0) > 1e-12
+        q0 = v0 ./ LinearAlgebra.norm(v0)
+        @inbounds for i in 1:n
+            Q[i, 1] = q0[i]
+        end
+    else
+        rng = Random.MersenneTwister(0x1a4c0501 + UInt32(n))
+        nrm = 0.0
+        @inbounds for i in 1:n
+            v = randn(rng)
+            Q[i, 1] = v
+            nrm += v * v
+        end
+        inv_n = 1.0 / sqrt(nrm)
+        @inbounds for i in 1:n
+            Q[i, 1] *= inv_n
+        end
+    end
+
+    k_actual = 0
+    q_cur = Vector{Float64}(undef, n)
+    for j in 1:kmax
+        k_actual = j
+        @inbounds for i in 1:n
+            q_cur[i] = Q[i, j]
+        end
+        matvec!(w, q_cur)
+        if j > 1
+            bj = β[j - 1]
+            @inbounds for i in 1:n
+                w[i] -= bj * Q[i, j - 1]
+            end
+        end
+        aj = 0.0
+        @inbounds for i in 1:n
+            aj += q_cur[i] * w[i]
+        end
+        α[j] = aj
+        @inbounds for i in 1:n
+            w[i] -= aj * q_cur[i]
+        end
+        # Full reorthogonalization against Q[:, 1:j] (kmax <= 24 => negligible cost)
+        for p in 1:j
+            h = 0.0
+            @inbounds for i in 1:n
+                h += Q[i, p] * w[i]
+            end
+            @inbounds for i in 1:n
+                w[i] -= h * Q[i, p]
+            end
+        end
+        if j < kmax
+            bn = LinearAlgebra.norm(w)
+            bn <= 1e-13 && break
+            β[j] = bn
+            inv_b = 1.0 / bn
+            @inbounds for i in 1:n
+                Q[i, j + 1] = w[i] * inv_b
+            end
+        end
+    end
+
+    T = LinearAlgebra.SymTridiagonal(α[1:k_actual], β[1:max(0, k_actual - 1)])
+    F_t = eigen(T)
+    λ_min = F_t.values[1]
+    u_min = F_t.vectors[:, 1]
+    v_out = zeros(Float64, n)
+    @inbounds for j in 1:k_actual
+        uj = u_min[j]
+        for i in 1:n
+            v_out[i] += Q[i, j] * uj
+        end
+    end
+    vn = LinearAlgebra.norm(v_out)
+    vn > 0.0 && (v_out ./= vn)
+    return λ_min, v_out
+end
+
 function _verify_rump_lmi(
     net::_ContractiveNetwork, U::Vector{Int}, w_U::Vector{Float64}, φ_U::Vector{Float64}
 )::Float64
@@ -545,42 +726,63 @@ function _verify_rump_lmi(
     end
 
     # 2. Fast Float64 estimate of generalized minimum eigenvalue mu_est
-    S_approx = zeros(Float64, nU, nU)
+    #    Use O(nnz) 18-step Lanczos when nU > 80 to avoid O(nU^3) dense eigendecomposition!
     W_diag = Vector{Float64}(undef, nU)
     for (iu, s) in enumerate(U)
-        st = net.sites[s]
-        d = u_dim[iu]
+        wd = _site_weight_diag(net.sites[s], w_U[iu])
         o = u_off[iu]
-        wd = _site_weight_diag(st, w_U[iu])
-        @inbounds for r in 1:d
+        @inbounds for r in eachindex(wd)
             W_diag[o + r] = wd[r]
         end
-        WR = LinearAlgebra.Diagonal(wd) * _site_rot_mat(st, φ_U[iu])
-        shift = _site_nl_shift(st, φ_U[iu])
-        B_self = WR * st.L_self
-        @inbounds for c in 1:d, r in 1:d
-            S_approx[o + r, o + c] += 0.5 * (B_self[r, c] + B_self[c, r])
-        end
-        if shift > 0.0
-            @inbounds for r in 1:d
-                S_approx[o + r, o + r] -= shift * wd[r]
-            end
-        end
-        for (s2, L_off) in net.off_blocks[s]
-            ju = get(u_map, s2, 0)
-            ju == 0 && continue
-            d2 = u_dim[ju]
-            o2 = u_off[ju]
-            B_off = 0.5 * (WR * L_off)
-            @inbounds for c in 1:d2, r in 1:d
-                v = B_off[r, c]
-                S_approx[o + r, o2 + c] += v
-                S_approx[o2 + c, o + r] += v
-            end
-        end
     end
-    Dinv = LinearAlgebra.Diagonal(1.0 ./ sqrt.(W_diag))
-    μ_est = LinearAlgebra.eigmin(LinearAlgebra.Symmetric(Dinv * S_approx * Dinv))
+    inv_sqrt_w = 1.0 ./ sqrt.(W_diag)
+    μ_est = if nU > 80
+        z_buf = Vector{Float64}(undef, nU)
+        mv! =
+            (y, x) -> _sparse_weighted_sym_mul!(
+                y, x, net, U, u_off, u_dim, u_map, w_U, φ_U, inv_sqrt_w, z_buf
+            )
+        λ_l, v_l = _lanczos_min_eig(mv!, nU; m_steps=min(32, nU))
+        # Rigorous Krylov lower bound λ_min >= λ_l - ||A v_l - λ_l v_l||_2
+        Av = Vector{Float64}(undef, nU)
+        mv!(Av, v_l)
+        r_l = LinearAlgebra.norm(Av .- λ_l .* v_l)
+        λ_lb = λ_l - r_l
+        λ_lb > 1e-9 ? λ_lb : (λ_l > 1e-9 ? 0.85 * λ_l : λ_l)
+    else
+        S_approx = zeros(Float64, nU, nU)
+        for (iu, s) in enumerate(U)
+            st = net.sites[s]
+            d = u_dim[iu]
+            o = u_off[iu]
+            wd = _site_weight_diag(st, w_U[iu])
+            WR = LinearAlgebra.Diagonal(wd) * _site_rot_mat(st, φ_U[iu])
+            shift = _site_nl_shift(st, φ_U[iu])
+            B_self = WR * st.L_self
+            @inbounds for c in 1:d, r in 1:d
+                S_approx[o + r, o + c] += 0.5 * (B_self[r, c] + B_self[c, r])
+            end
+            if shift > 0.0
+                @inbounds for r in 1:d
+                    S_approx[o + r, o + r] -= shift * wd[r]
+                end
+            end
+            for (s2, L_off) in net.off_blocks[s]
+                ju = get(u_map, s2, 0)
+                ju == 0 && continue
+                d2 = u_dim[ju]
+                o2 = u_off[ju]
+                B_off = 0.5 * (WR * L_off)
+                @inbounds for c in 1:d2, r in 1:d
+                    v = B_off[r, c]
+                    S_approx[o + r, o2 + c] += v
+                    S_approx[o2 + c, o + r] += v
+                end
+            end
+        end
+        Dinv = LinearAlgebra.Diagonal(inv_sqrt_w)
+        LinearAlgebra.eigmin(LinearAlgebra.Symmetric(Dinv * S_approx * Dinv))
+    end
     μ_est <= 1e-9 && return μ_est
 
     # 3. Rigorous outward-rounded assembly of M = S_UU - mu_cert * W_U + Rump Cholesky test
@@ -664,8 +866,25 @@ function _verify_rump_lmi(
     @inbounds for k in 1:nU
         M_mid[k, k] -= α_rump
     end
-    F_chol = LinearAlgebra.cholesky!(LinearAlgebra.Symmetric(M_mid); check=false)
-    return LinearAlgebra.issuccess(F_chol) ? μ_cert : -1.0
+    # Try Cholesky at μ_cert first; if Lanczos slightly overestimated μ_est on large nU,
+    # back off μ_cert cleanly without re-assembling M_mid!
+    M_work = nU > 80 ? copy(M_mid) : M_mid
+    F_chol = LinearAlgebra.cholesky!(LinearAlgebra.Symmetric(M_work); check=false)
+    LinearAlgebra.issuccess(F_chol) && return μ_cert
+    if nU > 80
+        for frac in (0.9, 0.7, 0.4, 0.1)
+            μ_try = prevfloat(frac * μ_cert)
+            μ_try <= 1e-12 && break
+            Δμ = prevfloat(μ_cert - μ_try)
+            copyto!(M_work, M_mid)
+            @inbounds for k in 1:nU
+                M_work[k, k] += Δμ * W_diag[k]
+            end
+            F_try = LinearAlgebra.cholesky!(LinearAlgebra.Symmetric(M_work); check=false)
+            LinearAlgebra.issuccess(F_try) && return μ_try
+        end
+    end
+    return -1.0
 end
 
 # 6 Sinkhorn balancing sweeps on coupling matrix |L_UU| (handles >100x non-reciprocity in <0.05 ms)
@@ -748,48 +967,76 @@ function _optimize_and_certify_U(
     w_cur = copy(w_U)
     φ_cur = copy(φ_U)
     last_energy = zeros(Float64, mU)
-    S_mat = zeros(Float64, nU, nU)
+    use_lanczos = nU > 80
+    S_mat = use_lanczos ? Matrix{Float64}(undef, 0, 0) : zeros(Float64, nU, nU)
     W_diag = Vector{Float64}(undef, nU)
+    inv_sqrt_w = Vector{Float64}(undef, nU)
+    z_buf = use_lanczos ? Vector{Float64}(undef, nU) : Float64[]
+    prev_v = nothing
 
     for step in 1:18
-        fill!(S_mat, 0.0)
         for (iu, s) in enumerate(U)
-            st = net.sites[s]
-            d = u_dim[iu]
+            wd = _site_weight_diag(net.sites[s], w_cur[iu])
             o = u_off[iu]
-            wd = _site_weight_diag(st, w_cur[iu])
-            @inbounds for r in 1:d
+            @inbounds for r in eachindex(wd)
                 W_diag[o + r] = wd[r]
-            end
-            WR = LinearAlgebra.Diagonal(wd) * _site_rot_mat(st, φ_cur[iu])
-            shift = _site_nl_shift(st, φ_cur[iu])
-            B_self = WR * st.L_self
-            @inbounds for c in 1:d, r in 1:d
-                S_mat[o + r, o + c] += 0.5 * (B_self[r, c] + B_self[c, r])
-            end
-            if shift > 0.0
-                @inbounds for r in 1:d
-                    S_mat[o + r, o + r] -= shift * wd[r]
-                end
-            end
-            for (s2, L_off) in net.off_blocks[s]
-                ju = get(u_map, s2, 0)
-                ju == 0 && continue
-                d2 = u_dim[ju]
-                o2 = u_off[ju]
-                B_off = 0.5 * (WR * L_off)
-                @inbounds for c in 1:d2, r in 1:d
-                    v = B_off[r, c]
-                    S_mat[o + r, o2 + c] += v
-                    S_mat[o2 + c, o + r] += v
-                end
+                inv_sqrt_w[o + r] = 1.0 / sqrt(wd[r])
             end
         end
-        Dinv = LinearAlgebra.Diagonal(1.0 ./ sqrt.(W_diag))
-        F_e = eigen(LinearAlgebra.Symmetric(Dinv * S_mat * Dinv))
-        μ_cur = F_e.values[1]
-        v_raw = F_e.vectors[:, 1]
-        v = Dinv * v_raw
+
+        μ_cur, v_raw = if use_lanczos
+            mv! =
+                (y, x) -> _sparse_weighted_sym_mul!(
+                    y,
+                    x,
+                    net,
+                    U,
+                    u_off,
+                    u_dim,
+                    u_map,
+                    w_cur,
+                    φ_cur,
+                    inv_sqrt_w,
+                    z_buf,
+                )
+            _lanczos_min_eig(mv!, nU; m_steps=18, v0=prev_v)
+        else
+            fill!(S_mat, 0.0)
+            for (iu, s) in enumerate(U)
+                st = net.sites[s]
+                d = u_dim[iu]
+                o = u_off[iu]
+                wd = _site_weight_diag(st, w_cur[iu])
+                WR = LinearAlgebra.Diagonal(wd) * _site_rot_mat(st, φ_cur[iu])
+                shift = _site_nl_shift(st, φ_cur[iu])
+                B_self = WR * st.L_self
+                @inbounds for c in 1:d, r in 1:d
+                    S_mat[o + r, o + c] += 0.5 * (B_self[r, c] + B_self[c, r])
+                end
+                if shift > 0.0
+                    @inbounds for r in 1:d
+                        S_mat[o + r, o + r] -= shift * wd[r]
+                    end
+                end
+                for (s2, L_off) in net.off_blocks[s]
+                    ju = get(u_map, s2, 0)
+                    ju == 0 && continue
+                    d2 = u_dim[ju]
+                    o2 = u_off[ju]
+                    B_off = 0.5 * (WR * L_off)
+                    @inbounds for c in 1:d2, r in 1:d
+                        v = B_off[r, c]
+                        S_mat[o + r, o2 + c] += v
+                        S_mat[o2 + c, o + r] += v
+                    end
+                end
+            end
+            Dinv = LinearAlgebra.Diagonal(inv_sqrt_w)
+            F_e = eigen(LinearAlgebra.Symmetric(Dinv * S_mat * Dinv))
+            F_e.values[1], F_e.vectors[:, 1]
+        end
+        prev_v = v_raw
+        v = inv_sqrt_w .* v_raw
 
         # Record per-site eigenvector localization energy ||v_raw_u||^2
         for iu in 1:mU
@@ -878,7 +1125,13 @@ function _auto_partition_lmi(
     A = Int[]
     U = Int[]
     for s in 1:net.n_sites
-        _, m_self = _opt_site_angle_and_margin(net.sites[s])
+        st = net.sites[s]
+        # High-degree linear cavity hubs (deg >= 4) belong in A so the sparse bath U stays sparse!
+        if st.kind == _SiteNLKind.LINEAR && length(net.off_blocks[s]) >= 4
+            push!(A, s)
+            continue
+        end
+        _, m_self = _opt_site_angle_and_margin(st)
         if m_self <= 1e-9
             push!(A, s)
         else

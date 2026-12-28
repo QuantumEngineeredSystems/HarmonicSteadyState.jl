@@ -97,7 +97,8 @@ function plot1D(
     D != 1 && error("The results are two dimensional. Consider using the `cut` keyword.")
     x = x == "default" ? string(first(keys(res.swept_parameters))) : x
 
-    # High-branch guard for PhysicalPointSolutions: avoid allocating K x n_branches NaN matrix
+    # High-branch guard for PhysicalPointSolutions: avoid allocating K x n_branches NaN matrix.
+    # Emit a single NaN-separated line series across branches (solid/dashed comes from plot1D).
     if res.solutions isa Vector{HarmonicSteadyState.PhysicalPointSolutions} &&
         length(branches) > 64
         p = add ? Plots.plot!() : Plots.plot()
@@ -112,14 +113,18 @@ function plot1D(
             [res.classes[c] for c in HarmonicSteadyState._str_to_vec(class)]
         end
         neg_cls = [res.classes[c] for c in HarmonicSteadyState._str_to_vec(not_class)]
-        xs = Float64[]
-        ys = Float64[]
+        branch_set = Set{Int}(branches)
+        seg_x = Dict{Int,Vector{Float64}}()
+        seg_y = Dict{Int,Vector{Float64}}()
+        last_step = Dict{Int,Int}()
         buf = Vector{Float64}(undef, n_vars + n_pars)
         for (i, ps) in enumerate(res.solutions)
             for p_i in 1:n_pars
                 buf[n_vars + p_i] = Float64(real(pars[p_i][i]))
             end
             for s in 1:length(ps)
+                bid = HarmonicSteadyState._branch_id_at_slot(ps, s)
+                bid in branch_set || continue
                 ok = true
                 for cls in pos_cls
                     cls[i][s] || (ok=false; break)
@@ -135,22 +140,50 @@ function plot1D(
                 end
                 vx = Float64(real(fx(buf)))
                 vy = Float64(real(fy(buf)))
-                push!(xs, vx)
-                push!(ys, vy)
+                bx = get!(seg_x, bid, Float64[])
+                by = get!(seg_y, bid, Float64[])
+                if haskey(last_step, bid) && last_step[bid] != i - 1
+                    push!(bx, NaN)
+                    push!(by, NaN)
+                end
+                push!(bx, vx)
+                push!(by, vy)
+                last_step[bid] = i
             end
         end
-        isempty(xs) || Plots.plot!(
-            p,
-            xs,
-            ys;
-            seriestype=:scatter,
-            markersize=2,
-            markerstrokewidth=0,
-            label=false,
-            xlabel=latexify(x),
-            ylabel=latexify(y),
-            kwargs...,
-        )
+        xs = Float64[]
+        ys = Float64[]
+        for bid in sort!(collect(keys(seg_x)))
+            isempty(xs) || (push!(xs, NaN); push!(ys, NaN))
+            append!(xs, seg_x[bid])
+            append!(ys, seg_y[bid])
+        end
+        if !isempty(xs)
+            if length(res.solutions) <= 1
+                Plots.plot!(
+                    p,
+                    xs,
+                    ys;
+                    seriestype=:scatter,
+                    markersize=2,
+                    markerstrokewidth=0,
+                    label=false,
+                    xlabel=latexify(x),
+                    ylabel=latexify(y),
+                    kwargs...,
+                )
+            else
+                Plots.plot!(
+                    p,
+                    xs,
+                    ys;
+                    label=false,
+                    xlabel=latexify(x),
+                    ylabel=latexify(y),
+                    kwargs...,
+                )
+            end
+        end
         return p
     end
 

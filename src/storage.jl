@@ -245,10 +245,3 @@ end
 function _branch_ids(ps::PhysicalPointSolutions)
     return isempty(ps.branch_ids) ? (1:size(ps.data, 2)) : ps.branch_ids
 end
-
-function _reorder_physical_point(ps::PhysicalPointSolutions, perm::Vector{Int})
-    new_data = ps.data[:, perm]
-    new_bids = isempty(ps.branch_ids) ? Int[] : ps.branch_ids[perm]
-    new_orbits = isempty(ps.orbit_sizes) ? Int[] : ps.orbit_sizes[perm]
-    return PhysicalPointSolutions(new_data, new_bids, new_orbits)
-end

@@ -760,6 +760,86 @@ function _certify_solutions_chunk!(
     return nothing
 end
 
+function _certify_single_point_parallel!(
+    verifier::_ODEVerifier,
+    sols_idx,
+    ver_idx::BitVector,
+    rad_idx::Vector{Float64},
+    swept_vals::Vector{Float64},
+    n_vars::Int,
+    n_pars::Int,
+    max_harmonic::Union{Nothing,Int},
+    refine::Bool,
+    im_tol::Float64,
+    nt::Int,
+)
+    n_b = length(sols_idx)
+    phys_bs = Int[]
+    for b in 1:n_b
+        if _is_physical(sols_idx[b]; im_tol)
+            push!(phys_bs, b)
+        else
+            ver_idx[b] = false
+            rad_idx[b] = NaN
+        end
+    end
+    isempty(phys_bs) && return nothing
+
+    n_phys = length(phys_bs)
+    oks = falses(n_phys)
+    rads = fill(Inf, n_phys)
+    dists = fill(Inf, n_phys)
+    a_curs = Vector{Matrix{ComplexF64}}(undef, n_phys)
+
+    old_blas = BLAS.get_num_threads()
+    BLAS.set_num_threads(1)
+    try
+        Threads.@threads for tid in 1:nt
+            lo = div((tid - 1) * n_phys, nt) + 1
+            hi = div(tid * n_phys, nt)
+            lo > hi && continue
+            ws = _CertWorkspace(verifier)
+            ctx = _prepare_point_context(verifier, ws, swept_vals, max_harmonic, refine)
+            free_vals = Vector{Float64}(undef, n_vars + n_pars)
+            @inbounds for i in 1:n_pars
+                free_vals[n_vars + i] = swept_vals[i]
+            end
+            for k in lo:hi
+                b = phys_bs[k]
+                sol = sols_idx[b]
+                @inbounds for j in 1:n_vars
+                    free_vals[j] = Float64(real(sol[j]))
+                end
+                ok, r, ref_dist = _certify_branch!(
+                    verifier, ws, ctx, free_vals, swept_vals; refine
+                )
+                oks[k] = ok
+                rads[k] = r
+                dists[k] = ref_dist
+                if ok
+                    a_curs[k] = copy(ws.a_cur)
+                end
+            end
+        end
+    finally
+        BLAS.set_num_threads(old_blas)
+    end
+
+    certified_orbits = Tuple{Int,Matrix{ComplexF64},Float64,Float64}[]
+    for k in 1:n_phys
+        b = phys_bs[k]
+        if oks[k]
+            _record_certified_orbit!(
+                certified_orbits, ver_idx, rad_idx, b, a_curs[k], rads[k], dists[k]
+            )
+        else
+            ver_idx[b] = false
+            rad_idx[b] = Inf
+        end
+    end
+    return nothing
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -787,21 +867,46 @@ function certify_solutions!(
     radii = [fill(NaN, length(pt)) for pt in res.solutions]
     sols = res.solutions
 
-    _run_chunks!(length(sols)) do lo, hi
-        return _certify_solutions_chunk!(
-            verifier,
-            sols,
-            verified,
-            radii,
-            pars,
-            n_vars,
-            n_pars,
-            max_harmonic,
-            refine,
-            im_tol,
-            lo,
-            hi,
-        )
+    nt = Threads.nthreads()
+    if nt > 1 && length(sols) < nt && sum(length, sols; init=0) >= 2 * nt
+        cart = CartesianIndices(sols)
+        swept_vals = Vector{Float64}(undef, n_pars)
+        for lin in eachindex(sols)
+            idx = cart[lin]
+            @inbounds for i in 1:n_pars
+                swept_vals[i] = Float64(real(pars[i][idx[i]]))
+            end
+            _certify_single_point_parallel!(
+                verifier,
+                sols[lin],
+                verified[lin],
+                radii[lin],
+                swept_vals,
+                n_vars,
+                n_pars,
+                max_harmonic,
+                refine,
+                im_tol,
+                min(nt, max(1, length(sols[lin]))),
+            )
+        end
+    else
+        _run_chunks!(length(sols)) do lo, hi
+            return _certify_solutions_chunk!(
+                verifier,
+                sols,
+                verified,
+                radii,
+                pars,
+                n_vars,
+                n_pars,
+                max_harmonic,
+                refine,
+                im_tol,
+                lo,
+                hi,
+            )
+        end
     end
 
     res.classes["verified"] = verified

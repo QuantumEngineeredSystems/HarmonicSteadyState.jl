@@ -209,12 +209,12 @@ function _build_wirtinger_cache(
     p_sample::AbstractVector{<:Number},
 )::WirtingerCache
     wt = _wirtinger_transform(problem, coords)
-    if isempty(wt.pairs)
-        return WirtingerCache(wt, problem.system, false, Vector{Rational{Int}}[])
-    end
-    # Check at fixed generic parameters so zero-across-sweep parameters are eliminated
-    # before measuring monomial count and U(1) symmetry!
+    # Always fix parameters first so downstream analyzers see numeric coefficients
+    # even when there are no Wirtinger quadrature pairs (e.g., gauge-fixed limit cycles).
     fixed_uv = HC.fix_parameters(problem.system, p_sample)
+    if isempty(wt.pairs)
+        return WirtingerCache(wt, fixed_uv, false, Vector{Rational{Int}}[])
+    end
     fixed_zw, used = _apply_wirtinger(fixed_uv, wt, coords)
     charges = used ? _detect_u1_charges(fixed_zw, wt) : Vector{Rational{Int}}[]
     return WirtingerCache(wt, fixed_zw, used, charges)

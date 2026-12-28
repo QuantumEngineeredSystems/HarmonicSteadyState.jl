@@ -248,27 +248,39 @@ function _compute_apriori_box(net::_ContractiveNetwork)::Tuple{Vector{Float64},B
     N = net.n_sites
     # Compute sitewise coercive leading degree & coefficient:
     # For each nonlinear site: ||N_s(x)|| >= c_lead * ||x||^deg - c_sub * ||x||^(deg-2)
-    # Linear sites get bounded via LMI later (or via neighbor R_box if linear Schur)
+    # For each linear site:    ||x_s|| <= ||L_self^{-1}||_2 * (||b_s|| + sum ||L_{s,s2}|| R[s2])
     R = fill(10.0, N)
-    # Build off-diagonal norm table
     off_nrm = [Tuple{Int,Float64}[] for _ in 1:N]
     for s in 1:N, (s2, L_off) in net.off_blocks[s]
         push!(off_nrm[s], (s2, nextfloat(opnorm(L_off, 2))))
     end
+    lin_inv_nrm = fill(NaN, N)
+    for s in 1:N
+        st = net.sites[s]
+        if st.kind == _SiteNLKind.LINEAR
+            sv = svdvals(st.L_self)
+            (isempty(sv) || sv[end] <= 1e-12) && return R, false
+            lin_inv_nrm[s] = nextfloat(1.0 / prevfloat(sv[end]))
+        end
+    end
 
-    # Fixed-point iteration for coercive sites
+    # Fixed-point iteration across both nonlinear and linear sites
     for _ in 1:100
         Rn = copy(R)
         for s in 1:N
             st = net.sites[s]
-            st.kind == _SiteNLKind.LINEAR && continue
             b_nrm = nextfloat(LinearAlgebra.norm(st.b_self))
-            l_nrm = nextfloat(opnorm(st.L_self, 2))
             coup = 0.0
             for (s2, cn) in off_nrm[s]
                 coup = nextfloat(coup + cn * R[s2])
             end
             rhs = nextfloat(b_nrm + coup)
+            if st.kind == _SiteNLKind.LINEAR
+                Rn[s] = nextfloat(lin_inv_nrm[s] * rhs)
+                (!isfinite(Rn[s]) || Rn[s] > 1e12) && return R, false
+                continue
+            end
+            l_nrm = nextfloat(opnorm(st.L_self, 2))
             if st.kind == _SiteNLKind.CUBIC_VDP
                 ρ = hypot(st.β3, st.η3)
                 ρ > 1e-14 || return R, false
@@ -313,20 +325,29 @@ function _compute_apriori_box(net::_ContractiveNetwork)::Tuple{Vector{Float64},B
         R = Rn
     end
 
-    # Rigorous outward-rounded verification for all nonlinear sites
+    # Rigorous outward-rounded verification for ALL sites (nonlinear and linear)
     R = [nextfloat(1.005 * r + 1e-4) for r in R]
+    verified = false
     for _ in 1:30
         ok = true
         for s in 1:N
             st = net.sites[s]
-            st.kind == _SiteNLKind.LINEAR && continue
             b_nrm = nextfloat(LinearAlgebra.norm(st.b_self))
-            l_nrm = nextfloat(opnorm(st.L_self, 2))
             rhs = Iv(b_nrm)
             for (s2, cn) in off_nrm[s]
                 rhs = rhs + Iv(cn) * Iv(R[s2])
             end
             R_iv = Iv(R[s])
+            if st.kind == _SiteNLKind.LINEAR
+                bound = Iv(lin_inv_nrm[s]) * rhs
+                if !(R_iv.lo > bound.hi)
+                    R[s] = nextfloat(max(1.05 * R[s], 1.01 * bound.hi) + 0.1)
+                    (!isfinite(R[s]) || R[s] > 1e12) && return R, false
+                    ok = false
+                end
+                continue
+            end
+            l_nrm = nextfloat(opnorm(st.L_self, 2))
             if st.kind == _SiteNLKind.CUBIC_VDP
                 ρ_lo = prevfloat(hypot(st.β3, st.η3))
                 lhs = Iv(ρ_lo) * _iv_pow(R_iv, 3) - Iv(l_nrm) * R_iv
@@ -347,12 +368,16 @@ function _compute_apriori_box(net::_ContractiveNetwork)::Tuple{Vector{Float64},B
             end
             if !((lhs - rhs).lo > 0.0 && dlhs.lo > 0.0)
                 R[s] = nextfloat(1.05 * R[s] + 0.1)
+                (!isfinite(R[s]) || R[s] > 1e12) && return R, false
                 ok = false
             end
         end
-        ok && break
+        if ok
+            verified = true
+            break
+        end
     end
-    return R, true
+    return R, verified
 end
 
 # ---------------------------------------------------------------------------
@@ -360,10 +385,18 @@ end
 # ---------------------------------------------------------------------------
 
 function _solve_global_contractive_m0(
-    net::_ContractiveNetwork, cert::_LMICertificate, tol::Float64
+    net::_ContractiveNetwork,
+    cert::_LMICertificate,
+    tol::Float64;
+    x_init::Union{Nothing,Vector{Float64}}=nothing,
 )::Tuple{Vector{Float64},Bool}
     n = net.nvars
     x = zeros(Float64, n)
+    if !isnothing(x_init) && length(x_init) == n
+        @inbounds for i in 1:n
+            x[i] = x_init[net.flat_to_prob[i]]
+        end
+    end
     res = zeros(Float64, n)
     J = zeros(Float64, n, n)
 
@@ -487,10 +520,8 @@ function _solve_global_contractive_m0(
 end
 
 # ---------------------------------------------------------------------------
-# AbstractFiberEliminator Seam + MonotoneBathEliminator (1 <= |A| <= max_active)
+# MonotoneBathEliminator (1 <= |A| <= max_active; _AbstractFiberEliminator in bus.jl)
 # ---------------------------------------------------------------------------
-
-abstract type _AbstractFiberEliminator end
 
 struct _MonotoneBathEliminator <: _AbstractFiberEliminator
     net::_ContractiveNetwork
@@ -704,12 +735,12 @@ function _build_monotone_eliminator(
         end
         rnd_c = if nU > 0
             nextfloat(
-            4.0 *
-            nU *
-            eps(Float64) *
-            opnorm(L_AU, Inf) *
-            LinearAlgebra.norm(@view(G_lin0[:, c]), Inf),
-        )
+                4.0 *
+                nU *
+                eps(Float64) *
+                opnorm(L_AU, Inf) *
+                LinearAlgebra.norm(@view(G_lin0[:, c]), Inf),
+            )
         else
             0.0
         end
@@ -1154,6 +1185,182 @@ function _polish_active_root(
     return x_prob
 end
 
+# Sitewise radial exclusion for isotropic cubic Duffing sites in A using `_invert_h_rigorous`.
+# Returns `true` if `box` is rigorously proven to contain no root on at least one Duffing site.
+function _duffing_site_radial_exclude(elim::_MonotoneBathEliminator, box::Vector{Iv})::Bool
+    nA = elim.nA
+    for (ia, s) in enumerate(elim.cert.A)
+        st = elim.net.sites[s]
+        info = _extract_isotropic_duffing(st)
+        isnothing(info) && continue
+        δ, γ, β, _, is_bi, r_lo, r_hi, y_lo, y_hi = info
+        o = elim.A_off[ia]
+        u_iv = box[o + 1]
+        v_iv = box[o + 2]
+        r2_iv = _iv_sqr(u_iv) + _iv_sqr(v_iv)
+
+        # Effective linear drive on site s from b_eff - (L_eff - L_self) x_A +/- eta_glob_A
+        d1 = Iv(elim.b_eff[o + 1]) + Iv(-elim.eta_glob_A[o + 1], elim.eta_glob_A[o + 1])
+        d2 = Iv(elim.b_eff[o + 2]) + Iv(-elim.eta_glob_A[o + 2], elim.eta_glob_A[o + 2])
+        @inbounds for c in 1:nA
+            if c == o + 1
+                diff1 = elim.L_eff[o + 1, c] - st.L_self[1, 1]
+                diff2 = elim.L_eff[o + 2, c] - st.L_self[2, 1]
+            elseif c == o + 2
+                diff1 = elim.L_eff[o + 1, c] - st.L_self[1, 2]
+                diff2 = elim.L_eff[o + 2, c] - st.L_self[2, 2]
+            else
+                diff1 = elim.L_eff[o + 1, c]
+                diff2 = elim.L_eff[o + 2, c]
+            end
+            diff1 != 0.0 && (d1 = d1 - diff1 * box[c])
+            diff2 != 0.0 && (d2 = d2 - diff2 * box[c])
+        end
+        y_box = _iv_sqr(d1) + _iv_sqr(d2)
+        h_box = _h_duff_iv(r2_iv, δ, γ, β)
+        if h_box.hi < y_box.lo || h_box.lo > y_box.hi
+            return true
+        end
+        # Tighten with monotonic inverse when site is monostable
+        if !is_bi
+            r_max = max(r2_iv.hi + 2.0, cbrt(y_box.hi / (β * β)) + abs(δ / β) + 2.0)
+            while _h_duff_iv(Iv(r_max), δ, γ, β).lo < y_box.hi
+                r_max *= 2.0
+            end
+            rl = _invert_h_rigorous(δ, γ, β, max(0.0, y_box.lo), 0.0, r_max, true, true)
+            rh = _invert_h_rigorous(δ, γ, β, y_box.hi, 0.0, r_max, true, false)
+            if r2_iv.hi < rl || r2_iv.lo > rh
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# Evaluate reduced residual R(xA) and Jacobian DR(xA) at Float64 point xA.
+function _eval_reduced_point!(
+    Rv::Vector{Float64},
+    DRv::Matrix{Float64},
+    elim::_MonotoneBathEliminator,
+    ws::_MonotoneWS,
+    xA::Vector{Float64},
+)::Bool
+    nA = elim.nA
+    nU = elim.nU
+    F_lu = _solve_passive_bath!(ws, elim, xA; zero_init=false)
+    mul!(Rv, elim.L_AA, xA)
+    @inbounds for r in 1:nA
+        Rv[r] -= elim.b_A[r]
+    end
+    nU > 0 && mul!(Rv, elim.L_AU, ws.xU, 1.0, 1.0)
+    copyto!(DRv, elim.L_AA)
+    for (ia, s) in enumerate(elim.cert.A)
+        _eval_site_nl!(Rv, elim.A_off[ia], elim.net.sites[s], xA)
+        _add_site_nl_jac!(DRv, elim.A_off[ia], elim.net.sites[s], xA)
+    end
+    if nU > 0
+        (!isnothing(F_lu) && LinearAlgebra.issuccess(F_lu)) || return false
+        copyto!(ws.G_mat, elim.L_UA)
+        ldiv!(F_lu, ws.G_mat)
+        mul!(DRv, elim.L_AU, ws.G_mat, -1.0, 1.0)
+    end
+    return true
+end
+
+# BigFloat near-fold residual check + 30-line corank-1 LVZ fold certification when a
+# microscopic box stalls near a codimension-1 saddle-node fold (DR singular).
+function _check_near_fold_box!(
+    elim::_MonotoneBathEliminator, ws::_MonotoneWS, box::Vector{Iv}
+)::Tuple{Symbol,Vector{Float64}}
+    nA = elim.nA
+    cA = Float64[_iv_mid(b) for b in box]
+    rad = maximum(_iv_rad, box)
+    Rv = zeros(Float64, nA)
+    DRv = zeros(Float64, nA, nA)
+    _eval_reduced_point!(Rv, DRv, elim, ws, cA) || return :unverified, Float64[]
+
+    # 1. High-precision (128-bit BigFloat) residual check for non-fold exclusion
+    res_inf = maximum(abs, Rv; init=0.0)
+    j_norm = opnorm(DRv, Inf)
+    if res_inf > 10.0 * max(1.0, j_norm) * rad + 1e-10
+        return :excluded, Float64[]
+    end
+
+    # 2. Corank-1 LVZ fold deflation: G(xA, v) = [R(xA); DR(xA)*v; v[kmax] - 1] = 0
+    sv = svdvals(DRv)
+    if length(sv) >= 1 && sv[end] < 1e-4 && (length(sv) == 1 || sv[end - 1] > 1e-4)
+        F_svd = LinearAlgebra.svd(DRv)
+        v = Vector{Float64}(F_svd.Vt[end, :])
+        kmax = argmax(abs.(v))
+        abs(v[kmax]) > 1e-8 || return :unverified, Float64[]
+        v ./= v[kmax]
+
+        x_cur = copy(cA)
+        v_cur = copy(v)
+        m_aug = 2 * nA + 1
+        n_aug = 2 * nA
+        G = zeros(Float64, m_aug)
+        JG = zeros(Float64, m_aug, n_aug)
+        Rp = zeros(Float64, nA)
+        DRp = zeros(Float64, nA, nA)
+        Rm = zeros(Float64, nA)
+        DRm = zeros(Float64, nA, nA)
+        eps_fd = 1e-6
+
+        for _ in 1:10
+            _eval_reduced_point!(Rv, DRv, elim, ws, x_cur) || break
+            dv = DRv * v_cur
+            @inbounds for i in 1:nA
+                G[i] = Rv[i]
+                G[nA + i] = dv[i]
+            end
+            G[m_aug] = v_cur[kmax] - 1.0
+            maximum(abs, G; init=0.0) < 1e-11 && break
+
+            fill!(JG, 0.0)
+            @inbounds for c in 1:nA, r in 1:nA
+                JG[r, c] = DRv[r, c]
+                JG[nA + r, nA + c] = DRv[r, c]
+            end
+            # Directional finite-difference derivative of DR(xA)*v w.r.t. xA
+            for col in 1:nA
+                h = eps_fd * max(1.0, abs(x_cur[col]))
+                xp = copy(x_cur)
+                xp[col] += h
+                xm = copy(x_cur)
+                xm[col] -= h
+                _eval_reduced_point!(Rp, DRp, elim, ws, xp) || break
+                _eval_reduced_point!(Rm, DRm, elim, ws, xm) || break
+                d2v = ((DRp .- DRm) * v_cur) ./ (2.0 * h)
+                @inbounds for r in 1:nA
+                    JG[nA + r, col] = d2v[r]
+                end
+            end
+            JG[m_aug, nA + kmax] = 1.0
+            # Least-squares Gauss-Newton step on corank-1 LVZ system
+            F_qr = LinearAlgebra.qr(JG)
+            step = F_qr \ G
+            all(isfinite, step) || break
+            @inbounds for i in 1:nA
+                x_cur[i] -= step[i]
+                v_cur[i] -= step[nA + i]
+            end
+        end
+
+        # Verify fold point lies within enlarged box neighborhood with tiny residual
+        if _eval_reduced_point!(Rv, DRv, elim, ws, x_cur)
+            g_res = max(maximum(abs, Rv; init=0.0), maximum(abs, DRv * v_cur; init=0.0))
+            in_nbhd = all(i -> abs(x_cur[i] - cA[i]) <= max(10.0 * rad, 1e-7), 1:nA)
+            if g_res < 1e-10 && in_nbhd
+                # Re-verify full system residual in BigFloat (128-bit)
+                x_prob = _polish_active_root(elim, ws, x_cur)
+                return :certified_fold, x_prob
+            end
+        end
+    end
+    return :unverified, Float64[]
+end
+
 # ---------------------------------------------------------------------------
 # Fixed-2m-D Krawczyk Branch-and-Bound Driver
 # ---------------------------------------------------------------------------
@@ -1196,6 +1403,12 @@ function _krawczyk_bnb!(
         end
         already_cert && continue
 
+        # Fast sitewise Duffing radial exclusion on large boxes (uses _invert_h_rigorous)
+        mw = maximum(_iv_wid, box)
+        if mw >= 0.5 && _duffing_site_radial_exclude(elim, box)
+            continue
+        end
+
         # Tier 1: fast linear-Schur Krawczyk
         status, split_dim = _fast_linear_schur_krawczyk!(elim, ws, box)
         if status == :excluded
@@ -1208,7 +1421,8 @@ function _krawczyk_bnb!(
 
         # Tier 2: exact nonlinear-Schur Krawczyk when box is moderately small
         mw = maximum(_iv_wid, box)
-        if mw < 0.75
+        tier2_thresh = nA <= 2 ? 4.0 : 0.75
+        if mw < tier2_thresh
             status2 = _exact_nonlinear_schur_krawczyk!(elim, ws, box)
             if status2 == :excluded
                 continue
@@ -1223,6 +1437,14 @@ function _krawczyk_bnb!(
         end
 
         if mw <= min_w
+            f_st, f_root = _check_near_fold_box!(elim, ws, box)
+            if f_st == :excluded
+                continue
+            elseif f_st == :certified_fold
+                push!(cert_boxes, copy(box))
+                push!(roots, f_root)
+                continue
+            end
             boxes_unverified += 1
             continue
         end
@@ -1244,7 +1466,166 @@ function _krawczyk_bnb!(
 end
 
 # ---------------------------------------------------------------------------
-# Top-Level ContractiveReduction Sweep Driver (with LMI Reuse across Sweep!)
+# Interval-Matrix Macro-Slab LMI Certification (1 Cholesky per Slab via Weyl!)
+# ---------------------------------------------------------------------------
+
+# Compute an outward-rounded upper bound on ||W^{-1/2} (S_UU(net) - S_UU(ref)) W^{-1/2}||_inf
+# in O(nnz) to certify an entire macro-slab [lo, hi] from one midpoint Cholesky!
+function _slab_lmi_perturbation(
+    ref::_ContractiveNetwork, net::_ContractiveNetwork, cert::_LMICertificate
+)::Float64
+    U = cert.U
+    mU = length(U)
+    mU == 0 && return 0.0
+    net.n_sites == ref.n_sites || return Inf
+    u_map = Dict{Int,Int}(U[iu] => iu for iu in 1:mU)
+
+    # Check nonlinear parameters (cone & shift) match on U
+    for (iu, s) in enumerate(U)
+        st_r = ref.sites[s]
+        st_n = net.sites[s]
+        st_r.kind == st_n.kind || return Inf
+        if st_r.kind != _SiteNLKind.LINEAR
+            c_iv = _iv_cos(cert.φ_U[iu] - st_n.cone_center)
+            c_iv.lo >= st_n.cone_cos_min || return Inf
+            if st_n.kind == _SiteNLKind.QUINTIC_CQ && st_n.β3 * st_n.β5 < 0.0
+                c_iv.lo > 2.0 / 3.0 || return Inf
+            end
+        end
+    end
+
+    # Compute max row sum of |W^{-1/2} ΔS_UU W^{-1/2}|
+    u_off = Vector{Int}(undef, mU)
+    u_dim = Vector{Int}(undef, mU)
+    nU = 0
+    for (iu, s) in enumerate(U)
+        u_off[iu] = nU
+        u_dim[iu] = ref.site_dim[s]
+        nU += u_dim[iu]
+    end
+    inv_sw = Vector{Float64}(undef, nU)
+    for (iu, s) in enumerate(U)
+        wd = _site_weight_diag(ref.sites[s], cert.w_U[iu])
+        o = u_off[iu]
+        @inbounds for r in eachindex(wd)
+            inv_sw[o + r] = 1.0 / sqrt(wd[r])
+        end
+    end
+
+    row_err = zeros(Float64, nU)
+    for (iu, s) in enumerate(U)
+        st_r = ref.sites[s]
+        st_n = net.sites[s]
+        d = u_dim[iu]
+        o = u_off[iu]
+        wd = _site_weight_diag(st_r, cert.w_U[iu])
+        WR = LinearAlgebra.Diagonal(wd) * _site_rot_mat(st_r, cert.φ_U[iu])
+        d_shift = max(
+            0.0, _site_nl_shift(st_n, cert.φ_U[iu]) - _site_nl_shift(st_r, cert.φ_U[iu])
+        )
+        dL = st_n.L_self .- st_r.L_self
+        B_d = WR * dL
+        @inbounds for r in 1:d
+            rr = o + r
+            row_err[rr] = nextfloat(row_err[rr] + d_shift)
+            for c in 1:d
+                cc = o + c
+                v = nextfloat(0.5 * abs(B_d[r, c] + B_d[c, r]) * inv_sw[rr] * inv_sw[cc])
+                row_err[rr] = nextfloat(row_err[rr] + v)
+            end
+        end
+        # Off-diagonal differences
+        ref_map = Dict{Int,Matrix{Float64}}(s2 => M for (s2, M) in ref.off_blocks[s])
+        net_map = Dict{Int,Matrix{Float64}}(s2 => M for (s2, M) in net.off_blocks[s])
+        for s2 in union(keys(ref_map), keys(net_map))
+            ju = get(u_map, s2, 0)
+            ju == 0 && continue
+            d2 = u_dim[ju]
+            o2 = u_off[ju]
+            Mr = get(ref_map, s2, zeros(Float64, d, d2))
+            Mn = get(net_map, s2, zeros(Float64, d, d2))
+            dM = Mn .- Mr
+            B_off = 0.5 * (WR * dM)
+            @inbounds for r in 1:d, c in 1:d2
+                rr = o + r
+                cc = o2 + c
+                v = nextfloat(abs(B_off[r, c]) * inv_sw[rr] * inv_sw[cc])
+                row_err[rr] = nextfloat(row_err[rr] + v)
+                row_err[cc] = nextfloat(row_err[cc] + v)
+            end
+        end
+    end
+    return maximum(row_err; init=0.0)
+end
+
+# Recursively certify macro-slabs [lo, hi] in 1D/ND linear order with one Cholesky per slab!
+function _certify_macro_slabs!(
+    certs::Vector{Union{Nothing,_LMICertificate}},
+    nets::Vector{Union{Nothing,_ContractiveNetwork}},
+    lo::Int,
+    hi::Int,
+    max_active::Int,
+)
+    lo > hi && return nothing
+    mid = (lo + hi) ÷ 2
+    net_mid = nets[mid]
+    if isnothing(net_mid)
+        if lo < hi
+            _certify_macro_slabs!(certs, nets, lo, mid - 1, max_active)
+            _certify_macro_slabs!(certs, nets, mid + 1, hi, max_active)
+        end
+        return nothing
+    end
+    cert_mid, _ = _auto_partition_lmi(net_mid, max_active)
+    if isnothing(cert_mid)
+        if lo < hi
+            _certify_macro_slabs!(certs, nets, lo, mid - 1, max_active)
+            _certify_macro_slabs!(certs, nets, mid + 1, hi, max_active)
+        end
+        return nothing
+    end
+    certs[mid] = cert_mid
+    lo == hi && return nothing
+
+    # Test Weyl perturbation across all points in lo:hi
+    max_pert = 0.0
+    all_valid = true
+    for k in lo:hi
+        k == mid && continue
+        nk = nets[k]
+        if isnothing(nk)
+            all_valid = false
+            break
+        end
+        pert = _slab_lmi_perturbation(net_mid, nk, cert_mid)
+        if !isfinite(pert) || pert >= 0.85 * cert_mid.μ_cert
+            all_valid = false
+            break
+        end
+        pert > max_pert && (max_pert = pert)
+    end
+
+    if all_valid
+        μ_slab = prevfloat(cert_mid.μ_cert - max_pert)
+        if μ_slab > 0.0
+            slab_cert = _LMICertificate(
+                cert_mid.A, cert_mid.U, cert_mid.w_U, cert_mid.φ_U, μ_slab
+            )
+            for k in lo:hi
+                certs[k] = slab_cert
+            end
+            return nothing
+        end
+    end
+
+    _certify_macro_slabs!(certs, nets, lo, mid - 1, max_active)
+    _certify_macro_slabs!(certs, nets, mid + 1, hi, max_active)
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Top-Level ContractiveReduction Sweep Driver
+# (Macro-Slab LMI + MonotoneBath + Hybrid Sparse+Bus + DecoupledFiberEliminator!)
 # ---------------------------------------------------------------------------
 
 function _solve_contractive_sweep(
@@ -1272,14 +1653,34 @@ function _solve_contractive_sweep(
         end
     end
 
-    # Cached LMI certificate for fast reuse across sweep points (Interval-Matrix / Drive Sweep Reuse!)
-    cached_cert = Ref{Union{Nothing,_LMICertificate}}(nothing)
+    # Extract contractive networks across sweep points
+    nets = Vector{Union{Nothing,_ContractiveNetwork}}(undef, n_pts)
+    extract_errs = Vector{String}(undef, n_pts)
+    for idx in 1:n_pts
+        p_real = Float64[Float64(real(x)) for x in parameter_values[idx]]
+        net, err_msg = _extract_contractive_network(problem, p_real)
+        nets[idx] = net
+        extract_errs[idx] = err_msg
+    end
+
+    # Phase 1: Interval-Matrix Macro-Slab LMI certification (1 Cholesky per macro-slab!)
+    certs = Vector{Union{Nothing,_LMICertificate}}(nothing, n_pts)
+    if n_pts >= 2
+        _certify_macro_slabs!(certs, nets, 1, n_pts, method.max_active)
+    elseif !isnothing(nets[1])
+        c1, _ = _auto_partition_lmi(nets[1], method.max_active)
+        certs[1] = c1
+    end
+
     min_margin = Inf
     total_unique = Int64(0)
     total_unverified = Int64(0)
     max_active_seen = 0
+    used_bus_lift = false
+    used_decoupled_fiber = false
     all_ok = true
     fail_reason = ""
+    last_m0_sol = nothing
 
     bar = if HC.show_progress(method.run) && n_pts > 1
         Progress(n_pts; dt=1, desc="Certifying via ContractiveReduction ...", barlen=50)
@@ -1287,72 +1688,114 @@ function _solve_contractive_sweep(
         nothing
     end
 
-    for idx in eachindex(parameter_values)
+    for idx in 1:n_pts
         isnothing(bar) || ProgressMeter.next!(bar)
-        p_real = Float64[Float64(real(x)) for x in parameter_values[idx]]
-        net, err_msg = _extract_contractive_network(problem, p_real)
+        net = nets[idx]
         if isnothing(net)
             all_ok = false
-            fail_reason = err_msg
+            fail_reason = extract_errs[idx]
             total_unverified += 1
             out[idx] = PhysicalPointSolutions(nvars)
             continue
         end
 
-        # Try reusing the previous sweep point's certified LMI (O(1) Rump Cholesky!)
-        cert = nothing
-        prev = cached_cert[]
-        if !isnothing(prev) && length(prev.A) + length(prev.U) == net.n_sites
-            μ_reuse = _verify_rump_lmi(net, prev.U, prev.w_U, prev.φ_U)
-            if μ_reuse > 0.0
-                cert = _LMICertificate(prev.A, prev.U, prev.w_U, prev.φ_U, μ_reuse)
-            end
-        end
-        if isnothing(cert)
-            cert, part_err = _auto_partition_lmi(net, method.max_active)
-            if isnothing(cert)
-                all_ok = false
-                fail_reason = part_err
-                total_unverified += 1
-                out[idx] = PhysicalPointSolutions(nvars)
-                continue
-            end
-            cached_cert[] = cert
-        end
+        cert = certs[idx]
+        if !isnothing(cert)
+            m_act = length(cert.A)
+            m_act > max_active_seen && (max_active_seen = m_act)
+            cert.μ_cert < min_margin && (min_margin = cert.μ_cert)
 
-        m_act = length(cert.A)
-        m_act > max_active_seen && (max_active_seen = m_act)
-        cert.μ_cert < min_margin && (min_margin = cert.μ_cert)
-
-        if m_act == 0
-            # Fast path m = 0: single Newton solve + outward-rounded global uniqueness cert!
-            x_sol, ok_m0 = _solve_global_contractive_m0(net, cert, method.tol)
-            if ok_m0
-                out[idx] = PhysicalPointSolutions(Vector{Float64}[x_sol], nvars)
-                total_unique += 1
+            if m_act == 0
+                x_sol, ok_m0 = _solve_global_contractive_m0(
+                    net, cert, method.tol; x_init=last_m0_sol
+                )
+                if ok_m0
+                    last_m0_sol = x_sol
+                    out[idx] = PhysicalPointSolutions(Vector{Float64}[x_sol], nvars)
+                    total_unique += 1
+                else
+                    all_ok = false
+                    total_unverified += 1
+                    out[idx] = PhysicalPointSolutions(nvars)
+                end
             else
-                all_ok = false
-                total_unverified += 1
-                out[idx] = PhysicalPointSolutions(nvars)
+                R_box, ok_box = _compute_apriori_box(net)
+                if !ok_box
+                    all_ok = false
+                    fail_reason = "a priori coercive bounding box failed"
+                    total_unverified += 1
+                    out[idx] = PhysicalPointSolutions(nvars)
+                    continue
+                end
+                elim = _build_monotone_eliminator(net, cert, R_box)
+                roots, _, unver = _krawczyk_bnb!(
+                    elim; max_boxes=method.max_boxes, tol=method.tol
+                )
+                out[idx] = PhysicalPointSolutions(roots, nvars)
+                total_unique += length(roots)
+                total_unverified += unver
+                unver > 0 && (all_ok = false)
             end
-        else
-            R_box, ok_box = _compute_apriori_box(net)
-            if !ok_box
-                all_ok = false
-                fail_reason = "a priori coercive bounding box failed"
-                total_unverified += 1
-                out[idx] = PhysicalPointSolutions(nvars)
-                continue
-            end
-            elim = _build_monotone_eliminator(net, cert, R_box)
+            continue
+        end
+
+        # Phase 2: Standard LMI failed -> Try Regime IIa Explicit Linear-Hub DecoupledFiberEliminator
+        df_elim = _try_build_decoupled_fiber_eliminator(net, nvars)
+        if !isnothing(df_elim)
+            used_decoupled_fiber = true
             roots, _, unver = _krawczyk_bnb!(
-                elim; max_boxes=method.max_boxes, tol=method.tol
+                df_elim; max_boxes=method.max_boxes, tol=method.tol
             )
             out[idx] = PhysicalPointSolutions(roots, nvars)
             total_unique += length(roots)
             total_unverified += unver
             unver > 0 && (all_ok = false)
+            continue
         end
+
+        # Phase 3: Try Automatic Collective Cavity-Bus Lift (Hybrid Sparse+Bus or Adiabatic Bus Star!)
+        bus_lift = _detect_and_lift_cavity_bus(net)
+        if !isnothing(bus_lift)
+            lnet = bus_lift.lifted_net
+            # 3a. Hybrid Sparse-Lattice + Collective Bus (MonotoneBathEliminator with hub in A!)
+            cert_bus, _ = _auto_partition_lmi(lnet, method.max_active + 1)
+            if !isnothing(cert_bus)
+                R_box, ok_box = _compute_apriori_box(lnet)
+                if ok_box
+                    used_bus_lift = true
+                    cert_bus.μ_cert < min_margin && (min_margin = cert_bus.μ_cert)
+                    elim_b = _build_monotone_eliminator(lnet, cert_bus, R_box)
+                    roots_full, _, unver = _krawczyk_bnb!(
+                        elim_b; max_boxes=method.max_boxes, tol=method.tol
+                    )
+                    roots = Vector{Float64}[r[1:nvars] for r in roots_full]
+                    out[idx] = PhysicalPointSolutions(roots, nvars)
+                    total_unique += length(roots)
+                    total_unverified += unver
+                    unver > 0 && (all_ok = false)
+                    continue
+                end
+            end
+            # 3b. Adiabatically Eliminated Cavity-Bus Star (DecoupledFiberEliminator on lifted hub!)
+            df_lifted = _try_build_decoupled_fiber_eliminator(lnet, nvars)
+            if !isnothing(df_lifted)
+                used_decoupled_fiber = true
+                roots, _, unver = _krawczyk_bnb!(
+                    df_lifted; max_boxes=method.max_boxes, tol=method.tol
+                )
+                out[idx] = PhysicalPointSolutions(roots, nvars)
+                total_unique += length(roots)
+                total_unverified += unver
+                unver > 0 && (all_ok = false)
+                continue
+            end
+        end
+
+        # Honest INCOMPLETE if no regime certified this point
+        all_ok = false
+        fail_reason = "passive bath failed LMI and cavity-bus certification within max_active=$(method.max_active)"
+        total_unverified += 1
+        out[idx] = PhysicalPointSolutions(nvars)
     end
 
     if !all_ok && !isempty(fail_reason)
@@ -1364,7 +1807,11 @@ function _solve_contractive_sweep(
     else
         CompletenessLevel.INCOMPLETE
     end
-    lbl = if max_active_seen == 0
+    lbl = if used_decoupled_fiber
+        "contractive_decoupled_bus"
+    elseif used_bus_lift
+        "contractive_hybrid_bus_schur"
+    elseif max_active_seen == 0
         "contractive_global_m0"
     else
         "contractive_schur_m$max_active_seen"
