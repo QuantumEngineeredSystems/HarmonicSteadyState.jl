@@ -538,7 +538,7 @@ struct _MonotoneBathEliminator <: _AbstractFiberEliminator
     b_U::Vector{Float64}
     b_A::Vector{Float64}
     w_U_diag::Vector{Float64}
-    # Linear-Schur precomputations for fast Tier-1 pruning
+    # Linear-Schur precomputations for fast linear-approximation pruning
     L_eff::Matrix{Float64}
     b_eff::Vector{Float64}
     eta_glob_A::Vector{Float64}       # per-active-coord global nonlinear bath bound
@@ -643,7 +643,7 @@ function _build_monotone_eliminator(
         end
     end
 
-    # Linear Schur approximation + rigorous outward-rounded residual error bounds (no magic 1e-11!)
+    # Linear Schur approximation and outward-rounded residual error bounds
     F_LU = lu!(copy(L_UU); check=false)
     xU_lin0 = nU > 0 ? (F_LU \ b_U) : Float64[]
     G_lin0 = nU > 0 ? -(F_LU \ L_UA) : zeros(Float64, 0, nA)
@@ -884,7 +884,7 @@ function _solve_passive_bath!(
     return F_lu
 end
 
-# Tier-1 Fast Linear-Schur Krawczyk check (returns (:excluded/:certified/:undecided, split_dim))
+# Fast linear-Schur Krawczyk check (returns (:excluded/:certified/:undecided, split_dim))
 function _fast_linear_schur_krawczyk!(
     elim::_MonotoneBathEliminator, ws::_MonotoneWS, box::Vector{Iv}
 )::Tuple{Symbol,Int}
@@ -954,7 +954,7 @@ function _fast_linear_schur_krawczyk!(
     return :undecided, best_dim
 end
 
-# Tier-2 Exact Nonlinear-Schur Taylor Krawczyk (certifies roots even with strongly nonlinear bath!)
+# Exact nonlinear-Schur Taylor Krawczyk check for strongly nonlinear passive baths
 function _exact_nonlinear_schur_krawczyk!(
     elim::_MonotoneBathEliminator, ws::_MonotoneWS, box::Vector{Iv}
 )::Symbol
@@ -1338,7 +1338,7 @@ function _krawczyk_bnb!(
             continue
         end
 
-        # Tier 1: fast linear-Schur Krawczyk
+        # Fast linear-Schur Krawczyk pruning and certification
         status, split_dim = _fast_linear_schur_krawczyk!(elim, ws, box)
         if status == :excluded
             continue
@@ -1353,7 +1353,7 @@ function _krawczyk_bnb!(
             continue
         end
 
-        # Tier 2: exact nonlinear-Schur Krawczyk when box is moderately small
+        # Exact nonlinear-Schur Krawczyk refinement on smaller boxes
         mw = maximum(_iv_wid, box)
         tier2_thresh = nA <= 2 ? 4.0 : 0.75
         if mw < tier2_thresh
@@ -1627,7 +1627,7 @@ function _solve_contractive_sweep(
         extract_errs[idx] = err_msg
     end
 
-    # Phase 1: Interval-Matrix Macro-Slab LMI certification (1 Cholesky per macro-slab!)
+    # 1. Interval-matrix macro-slab LMI certification (one Cholesky per macro-slab)
     certs = Vector{Union{Nothing,_LMICertificate}}(nothing, n_pts)
     if n_pts >= 2
         _certify_macro_slabs!(certs, nets, 1, n_pts, method.max_active)
@@ -1703,7 +1703,7 @@ function _solve_contractive_sweep(
             continue
         end
 
-        # Phase 2: Standard LMI failed -> Try explicit linear-hub DecoupledFiberEliminator
+        # 2. If standard LMI did not certify, try explicit linear-hub fiber elimination
         df_elim = _try_build_decoupled_fiber_eliminator(net, nvars)
         if !isnothing(df_elim)
             used_decoupled_fiber = true
@@ -1717,11 +1717,11 @@ function _solve_contractive_sweep(
             continue
         end
 
-        # Phase 3: Try Automatic Collective Cavity-Bus Lift (Hybrid Sparse+Bus or Adiabatic Bus Star!)
+        # 3. Try collective cavity-bus lift (hybrid sparse-lattice+bus or star fiber)
         bus_lift = _detect_and_lift_cavity_bus(net)
         if !isnothing(bus_lift)
             lnet = bus_lift.lifted_net
-            # 3a. Hybrid Sparse-Lattice + Collective Bus (MonotoneBathEliminator with hub in A!)
+            # 3a. Hybrid sparse-lattice + collective bus (MonotoneBathEliminator with hub in A)
             cert_bus, _ = _auto_partition_lmi(lnet, method.max_active + 1)
             if !isnothing(cert_bus)
                 R_box, ok_box = _compute_apriori_box(lnet)

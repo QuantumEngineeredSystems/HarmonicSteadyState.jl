@@ -1169,7 +1169,7 @@ function _try_build_product_start(
                 return HC.ProductStart(G, starts), lbl, length(starts), 2
             end
 
-            # Option B: Lazy zero-alloc global Z_2 half-range quotient (exact 2x speedup!)
+            # Option B: Lazy global Z_2 half-range quotient (exact 2x path reduction)
             if allow_z2
                 start_exprs = Vector{HC.Expression}(undef, nvars)
                 block_vars = Vector{Vector{Int}}(undef, n_osc)
