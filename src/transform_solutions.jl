@@ -162,53 +162,33 @@ function _transform_slp_cmp_chunk!(
         sols_idx = solutions[lin]
         tr_idx = transformed[lin]
         pm_idx = phys_mask === nothing ? nothing : phys_mask[lin]
-        if branches === nothing
-            for s in 1:length(sols_idx)
-                if pm_idx !== nothing && !@inbounds(pm_idx[s])
-                    tr_idx[s] = false
-                    continue
-                end
-                sol_b = sols_idx[s]
-                if func.nvars > 0
-                    if realify
-                        @inbounds for j in 1:n_vars
-                            eval_buf[j] = ET(real(sol_b[j]))
-                        end
-                    else
-                        @inbounds for j in 1:n_vars
-                            eval_buf[j] = ET(sol_b[j])
-                        end
+        n_iter = branches === nothing ? length(sols_idx) : length(branches)
+        for k in 1:n_iter
+            slot = if branches === nothing
+                k
+            elseif is_phys
+                _branch_slot(sols_idx, branches[k])
+            else
+                branches[k]
+            end
+            if slot == 0 || (pm_idx !== nothing && !@inbounds(pm_idx[slot]))
+                tr_idx[k] = false
+                continue
+            end
+            sol_b = sols_idx[slot]
+            if func.nvars > 0
+                if realify
+                    @inbounds for j in 1:n_vars
+                        eval_buf[j] = ET(real(sol_b[j]))
+                    end
+                else
+                    @inbounds for j in 1:n_vars
+                        eval_buf[j] = ET(sol_b[j])
                     end
                 end
-                SLP.execute!(out_buf, interp, eval_buf)
-                tr_idx[s] = _apply_slp_cmp(op, out_buf[1], out_buf[2])
             end
-        else
-            for (k, branch) in enumerate(branches)
-                slot = is_phys ? _branch_slot(sols_idx, branch) : branch
-                if slot == 0
-                    tr_idx[k] = false
-                    continue
-                end
-                if pm_idx !== nothing && !@inbounds(pm_idx[slot])
-                    tr_idx[k] = false
-                    continue
-                end
-                sol_b = sols_idx[slot]
-                if func.nvars > 0
-                    if realify
-                        @inbounds for j in 1:n_vars
-                            eval_buf[j] = ET(real(sol_b[j]))
-                        end
-                    else
-                        @inbounds for j in 1:n_vars
-                            eval_buf[j] = ET(sol_b[j])
-                        end
-                    end
-                end
-                SLP.execute!(out_buf, interp, eval_buf)
-                tr_idx[k] = _apply_slp_cmp(op, out_buf[1], out_buf[2])
-            end
+            SLP.execute!(out_buf, interp, eval_buf)
+            tr_idx[k] = _apply_slp_cmp(op, out_buf[1], out_buf[2])
         end
     end
     return nothing

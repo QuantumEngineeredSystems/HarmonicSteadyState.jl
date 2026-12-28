@@ -92,50 +92,6 @@ function _classify_phys_func_chunk!(
     return nothing
 end
 
-function _classify_phys_scalar_chunk!(
-    ::Type{ET},
-    out::Array{BitVector,D},
-    sols::Array{PhysicalPointSolutions,D},
-    f::CompiledScalar,
-    pars::Vector{Vector{P}},
-    n_vars::Int,
-    n_pars::Int,
-    phys::Union{Nothing,Array{BitVector,D}},
-    lo::Int,
-    hi::Int,
-) where {ET,D,P}
-    cart = CartesianIndices(sols)
-    interp = SLP.Interpreter(Vector{ET}, f.seq)
-    out_buf = Vector{ET}(undef, 1)
-    eval_buf = Vector{ET}(undef, f.nvars)
-    for lin in lo:hi
-        idx = cart[lin]
-        if f.nvars > 0
-            @inbounds for i in 1:n_pars
-                eval_buf[n_vars + i] = ET(real(pars[i][idx[i]]))
-            end
-        end
-        ps = sols[lin]
-        out_i = out[lin]
-        pm_i = phys === nothing ? nothing : phys[lin]
-        for s in 1:length(ps)
-            if pm_i !== nothing && !@inbounds(pm_i[s])
-                out_i[s] = false
-                continue
-            end
-            col = ps[s]
-            if f.nvars > 0
-                @inbounds for j in 1:n_vars
-                    eval_buf[j] = ET(col[j])
-                end
-            end
-            SLP.execute!(out_buf, interp, eval_buf)
-            out_i[s] = Bool(out_buf[1])
-        end
-    end
-    return nothing
-end
-
 function classify_solutions(
     res::Result{D,Float64,P,F,Sp,Pr,Array{PhysicalPointSolutions,D}}, func; physical=true
 ) where {D,P,F,Sp,Pr}
@@ -170,22 +126,10 @@ function classify_solutions(
             end
         end
         return out
-    elseif f isa CompiledScalar
-        _run_chunks!(length(sols)) do lo, hi
-            if f.is_complex
-                _classify_phys_scalar_chunk!(
-                    ComplexF64, out, sols, f, pars, n_vars, n_pars, phys, lo, hi
-                )
-            else
-                _classify_phys_scalar_chunk!(
-                    Float64, out, sols, f, pars, n_vars, n_pars, phys, lo, hi
-                )
-            end
-        end
-        return out
     end
     _run_chunks!(length(sols)) do lo, hi
-        return _classify_phys_func_chunk!(out, sols, f, pars, n_vars, n_pars, phys, lo, hi)
+        ev = _real_scalar_evaluator(f)
+        return _classify_phys_func_chunk!(out, sols, ev, pars, n_vars, n_pars, phys, lo, hi)
     end
     return out
 end
@@ -487,56 +431,28 @@ end
     return (all_stable, n_unstab == 2 && abs(conj(u1) - u2) < im_tol)
 end
 
-function _classify_stability_2x2_real_chunk!(
-    stable_cls::Array{BitVector,D},
-    hopf_cls::Array{BitVector,D},
-    solutions::Store,
-    phys_cls::Array{BitVector,D},
+@inline function _classify_real_jac_point!(
+    J_out::Matrix{Float64},
+    ws::_CompiledImplicitJacobianWorkspace{Float64},
     jac::CompiledImplicitJacobian,
-    pars::Vector{Vector{P}},
-    n_vars::Int,
-    n_pars::Int,
+    vals::Vector{Float64},
     rel_tol::Float64,
     im_tol::Float64,
-    lo::Int,
-    hi::Int,
-) where {D,Store<:AbstractArray,P<:Real}
-    cart = CartesianIndices(solutions)
-    ws = _CompiledImplicitJacobianWorkspace(Float64, jac)
-    _vals = Vector{Float64}(undef, n_vars + n_pars)
-    J_out = ws.J0
-    for lin in lo:hi
-        idx = cart[lin]
-        @inbounds for i in 1:n_pars
-            _vals[n_vars + i] = Float64(pars[i][idx[i]])
-        end
-        sols_idx = solutions[lin]
-        ph_idx = phys_cls[lin]
-        st_idx = stable_cls[lin]
-        hp_idx = hopf_cls[lin]
-        for b in 1:length(sols_idx)
-            if !ph_idx[b]
-                st_idx[b] = false
-                hp_idx[b] = false
-                continue
-            end
-            sol_b = sols_idx[b]
-            @inbounds for j in 1:n_vars
-                _vals[j] = Float64(real(sol_b[j]))
-            end
-            _eval_implicit_jacobian!(J_out, ws, jac, _vals)
-            @inbounds λ1, λ2 = _eigvals_2x2_real(
-                J_out[1, 1], J_out[1, 2], J_out[2, 1], J_out[2, 2]
-            )
-            scale = max(abs(λ1), abs(λ2))
-            thresh = rel_tol * scale
-            r1 = real(λ1)
-            r2 = real(λ2)
-            st_idx[b] = (r1 < thresh) & (r2 < thresh)
-            hp_idx[b] = (r1 >= thresh) & (r2 >= thresh) & (abs(conj(λ1) - λ2) < im_tol)
-        end
+    ::Val{IS2X2},
+)::Tuple{Bool,Bool} where {IS2X2}
+    _eval_implicit_jacobian!(J_out, ws, jac, vals)
+    if IS2X2
+        @inbounds λ1, λ2 = _eigvals_2x2_real(
+            J_out[1, 1], J_out[1, 2], J_out[2, 1], J_out[2, 2]
+        )
+        thresh = rel_tol * max(abs(λ1), abs(λ2))
+        r1, r2 = real(λ1), real(λ2)
+        return (
+            (r1 < thresh) & (r2 < thresh),
+            (r1 >= thresh) & (r2 >= thresh) & (abs(conj(λ1) - λ2) < im_tol),
+        )
     end
-    return nothing
+    return _classify_eigenvalues(eigvals!(J_out), rel_tol, im_tol)
 end
 
 function _classify_stability_real_chunk!(
@@ -552,15 +468,16 @@ function _classify_stability_real_chunk!(
     im_tol::Float64,
     lo::Int,
     hi::Int,
-) where {D,Store<:AbstractArray,P<:Real}
+    is2x2::Val{IS2X2},
+) where {D,Store<:AbstractArray,P<:Real,IS2X2}
     cart = CartesianIndices(solutions)
     ws = _CompiledImplicitJacobianWorkspace(Float64, jac)
-    _vals = Vector{Float64}(undef, n_vars + n_pars)
+    vals = Vector{Float64}(undef, n_vars + n_pars)
     J_out = ws.J0
     for lin in lo:hi
         idx = cart[lin]
         @inbounds for i in 1:n_pars
-            _vals[n_vars + i] = Float64(pars[i][idx[i]])
+            vals[n_vars + i] = Float64(pars[i][idx[i]])
         end
         sols_idx = solutions[lin]
         ph_idx = phys_cls[lin]
@@ -574,10 +491,9 @@ function _classify_stability_real_chunk!(
             end
             sol_b = sols_idx[b]
             @inbounds for j in 1:n_vars
-                _vals[j] = Float64(real(sol_b[j]))
+                vals[j] = Float64(real(sol_b[j]))
             end
-            _eval_implicit_jacobian!(J_out, ws, jac, _vals)
-            st, hp = _classify_eigenvalues(eigvals!(J_out), rel_tol, im_tol)
+            st, hp = _classify_real_jac_point!(J_out, ws, jac, vals, rel_tol, im_tol, is2x2)
             st_idx[b] = st
             hp_idx[b] = hp
         end
@@ -603,45 +519,29 @@ function _classify_stability_chunk!(
         !spectrum.jacobian.is_complex &&
         P <: Real
         jac = spectrum.jacobian
-        if jac.n == 2
-            return _classify_stability_2x2_real_chunk!(
-                stable_cls,
-                hopf_cls,
-                solutions,
-                phys_cls,
-                jac,
-                pars,
-                n_vars,
-                n_pars,
-                rel_tol,
-                im_tol,
-                lo,
-                hi,
-            )
-        else
-            return _classify_stability_real_chunk!(
-                stable_cls,
-                hopf_cls,
-                solutions,
-                phys_cls,
-                jac,
-                pars,
-                n_vars,
-                n_pars,
-                rel_tol,
-                im_tol,
-                lo,
-                hi,
-            )
-        end
+        return _classify_stability_real_chunk!(
+            stable_cls,
+            hopf_cls,
+            solutions,
+            phys_cls,
+            jac,
+            pars,
+            n_vars,
+            n_pars,
+            rel_tol,
+            im_tol,
+            lo,
+            hi,
+            jac.n == 2 ? Val(true) : Val(false),
+        )
     end
     cart = CartesianIndices(solutions)
     ws = _spectrum_workspace(spectrum)
-    _vals = Vector{ComplexF64}(undef, n_vars + n_pars)
+    vals = Vector{ComplexF64}(undef, n_vars + n_pars)
     for lin in lo:hi
         idx = cart[lin]
         @inbounds for i in 1:n_pars
-            _vals[n_vars + i] = pars[i][idx[i]]
+            vals[n_vars + i] = pars[i][idx[i]]
         end
         sols_idx = solutions[lin]
         ph_idx = phys_cls[lin]
@@ -655,10 +555,10 @@ function _classify_stability_chunk!(
             end
             sol_b = sols_idx[b]
             @inbounds for j in 1:n_vars
-                _vals[j] = real(sol_b[j])
+                vals[j] = real(sol_b[j])
             end
             st, hp = _classify_eigenvalues(
-                _eval_spectrum(ws, spectrum, _vals), rel_tol, im_tol
+                _eval_spectrum(ws, spectrum, vals), rel_tol, im_tol
             )
             st_idx[b] = st
             hp_idx[b] = hp
@@ -682,10 +582,8 @@ function _classify_stability_2d_parallel!(
     items = Tuple{Int,Int}[]
     for lin in eachindex(solutions)
         ph = phys_cls[lin]
-        st = stable_cls[lin]
-        hp = hopf_cls[lin]
-        fill!(st, false)
-        fill!(hp, false)
+        fill!(stable_cls[lin], false)
+        fill!(hopf_cls[lin], false)
         for b in 1:length(ph)
             ph[b] && push!(items, (lin, b))
         end
@@ -706,41 +604,38 @@ function _classify_stability_2d_parallel!(
             if use_real_jac
                 jac = spectrum.jacobian
                 ws = _CompiledImplicitJacobianWorkspace(Float64, jac)
-                _vals = Vector{Float64}(undef, n_vars + n_pars)
-                J_out = ws.J0
+                vals = Vector{Float64}(undef, n_vars + n_pars)
+                is2 = jac.n == 2 ? Val(true) : Val(false)
                 for k in lo:hi
                     lin, b = items[k]
                     idx = cart[lin]
                     @inbounds for i in 1:n_pars
-                        _vals[n_vars + i] = Float64(pars[i][idx[i]])
+                        vals[n_vars + i] = Float64(pars[i][idx[i]])
                     end
                     sol_b = solutions[lin][b]
                     @inbounds for j in 1:n_vars
-                        _vals[j] = Float64(real(sol_b[j]))
+                        vals[j] = Float64(real(sol_b[j]))
                     end
-                    _eval_implicit_jacobian!(J_out, ws, jac, _vals)
-                    st, hp = _classify_eigenvalues(eigvals!(J_out), rel_tol, im_tol)
-                    st_out[k] = st
-                    hp_out[k] = hp
+                    st_out[k], hp_out[k] = _classify_real_jac_point!(
+                        ws.J0, ws, jac, vals, rel_tol, im_tol, is2
+                    )
                 end
             else
                 ws = _spectrum_workspace(spectrum)
-                _vals = Vector{ComplexF64}(undef, n_vars + n_pars)
+                vals = Vector{ComplexF64}(undef, n_vars + n_pars)
                 for k in lo:hi
                     lin, b = items[k]
                     idx = cart[lin]
                     @inbounds for i in 1:n_pars
-                        _vals[n_vars + i] = pars[i][idx[i]]
+                        vals[n_vars + i] = pars[i][idx[i]]
                     end
                     sol_b = solutions[lin][b]
                     @inbounds for j in 1:n_vars
-                        _vals[j] = real(sol_b[j])
+                        vals[j] = real(sol_b[j])
                     end
-                    st, hp = _classify_eigenvalues(
-                        _eval_spectrum(ws, spectrum, _vals), rel_tol, im_tol
+                    st_out[k], hp_out[k] = _classify_eigenvalues(
+                        _eval_spectrum(ws, spectrum, vals), rel_tol, im_tol
                     )
-                    st_out[k] = st
-                    hp_out[k] = hp
                 end
             end
         end
@@ -815,27 +710,18 @@ function classify_solutions!(
 )
     im_tol = method.im_tol
     result.im_tol = im_tol
-    if result.solutions isa Array{PhysicalPointSolutions}
-        Dg_N = _last_order_jacobian(result)
-        if isnothing(Dg_N)
-            result.classes["physical"] = [trues(length(ps)) for ps in result.solutions]
-        else
-            classify_solutions!(
-                result, _is_physical_predicate(result; im_tol), "physical"; physical=false
-            )
-        end
-        _filter_hb_physical!(result)
-        _classify_stability_and_hopf!(result; im_tol)
-        classify_binaries!(result)
-        return nothing
+    is_phys_store = result.solutions isa Array{PhysicalPointSolutions}
+    if is_phys_store && isnothing(_last_order_jacobian(result))
+        result.classes["physical"] = [trues(length(ps)) for ps in result.solutions]
+    else
+        classify_solutions!(
+            result, _is_physical_predicate(result; im_tol), "physical"; physical=false
+        )
     end
-    classify_solutions!(
-        result, _is_physical_predicate(result; im_tol), "physical"; physical=false
-    )
     _filter_hb_physical!(result)
     _classify_stability_and_hopf!(result; im_tol)
-    order_branches!(result, ["physical", "stable"]) # shuffle the branches to have relevant ones first
-    classify_binaries!(result) # assign binaries to solutions depending on which branches are stable
+    is_phys_store || order_branches!(result, ["physical", "stable"])
+    classify_binaries!(result)
     return nothing
 end
 

@@ -123,6 +123,17 @@ function _default_certificate()::CompletenessCertificate
     )
 end
 
+@inline function _homotopy_level(
+    failed::Integer, collisions::Integer; heuristic::Bool=false
+)::CompletenessLevel.T
+    heuristic && return CompletenessLevel.HEURISTIC
+    return if (failed == 0 && collisions == 0)
+        CompletenessLevel.PROVEN_HOMOTOPY
+    else
+        CompletenessLevel.INCOMPLETE
+    end
+end
+
 """
     is_complete(c::CompletenessCertificate) -> Bool
     is_complete(res::Result) -> Bool

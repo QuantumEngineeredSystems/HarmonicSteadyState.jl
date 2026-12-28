@@ -602,43 +602,32 @@ function _exact_col_sq_dist(X::Matrix{Float64}, i::Int, Y::Matrix{Float64}, j::I
     return s
 end
 
+@inline function _col_norm_sq(M::Matrix{Float64}, j::Int)::Float64
+    s = 0.0
+    @inbounds for r in 1:size(M, 1)
+        v = M[r, j]
+        s += v * v
+    end
+    return s
+end
+
 function _sq_dist_matrix_real(X::Matrix{Float64}, Y::Matrix{Float64})::Matrix{Float64}
     m = size(X, 2)
     n = size(Y, 2)
     D = Matrix{Float64}(undef, m, n)
-    if m == 0 || n == 0
-        return D
-    end
+    (m == 0 || n == 0) && return D
     if m >= 16 && n >= 16 && m <= 2000 && n <= 2000
         # BLAS-3 GEMM with cancellation guard: recompute exact sum-of-squares when D_ij is tiny
         mul!(D, transpose(X), Y)
-        nx = Vector{Float64}(undef, m)
-        ny = Vector{Float64}(undef, n)
-        @inbounds for i in 1:m
-            s = 0.0
-            for r in 1:size(X, 1)
-                v = X[r, i]
-                s += v * v
-            end
-            nx[i] = s
-        end
-        @inbounds for j in 1:n
-            s = 0.0
-            for r in 1:size(Y, 1)
-                v = Y[r, j]
-                s += v * v
-            end
-            ny[j] = s
-        end
+        nx = Float64[_col_norm_sq(X, i) for i in 1:m]
+        ny = Float64[_col_norm_sq(Y, j) for j in 1:n]
         @inbounds for j in 1:n
             nyj = ny[j]
             for i in 1:m
                 scale = nx[i] + nyj
                 dij = scale - 2.0 * D[i, j]
-                if dij < 1e-8 * scale || dij < 0.0
-                    dij = _exact_col_sq_dist(X, i, Y, j)
-                end
-                D[i, j] = dij
+                D[i, j] =
+                    (dij < 1e-8 * scale || dij < 0.0) ? _exact_col_sq_dist(X, i, Y, j) : dij
             end
         end
     else
@@ -801,38 +790,32 @@ function _match_physical_pair(
     end
 
     D = _sq_dist_matrix_real(prev_data, cur.data)
-    # Adaptive fold gate: lock mutual nearest neighbors first when large, then exact Hungarian on remainder
-    # Estimate typical step scale from column minima
+    # Single pass over D computes both column minima (for adaptive fold gate) and column argmins
     col_mins = Vector{Float64}(undef, n)
+    col_nn = zeros(Int, n)
     @inbounds for j in 1:n
         best = Inf
+        bi = 0
         for i in 1:m
             d = D[i, j]
-            d < best && (best = d)
+            if d < best
+                best = d
+                bi = i
+            end
         end
         col_mins[j] = best
+        col_nn[j] = bi
     end
-    sorted_mins = sort(col_mins)
-    med_sq = sorted_mins[cld(n, 2)]
-    # Allow generous continuation step unless counts changed sharply; fold jumps get fresh IDs
-    max_norm_sq = 1.0
-    @inbounds for j in 1:n
-        s = 0.0
-        for r in 1:size(cur.data, 1)
-            v = cur.data[r, j]
-            s += v * v
-        end
-        s > max_norm_sq && (max_norm_sq = s)
-    end
-    gate_sq = m == n ? Inf : max(25.0 * med_sq, 0.25 * max_norm_sq, 1.0)
+    med_sq = sort(col_mins)[cld(n, 2)]
+    max_norm_sq = maximum(j -> _col_norm_sq(cur.data, j), 1:n; init=1.0)
+    gate_sq = m == n ? Inf : max(25.0 * med_sq, 0.25 * max(1.0, max_norm_sq), 1.0)
 
     match_col = if m + n <= 64
         _min_weight_assign_gated(D, gate_sq)
     else
         mc = zeros(Int, n)
-        # Mutual nearest-neighbor fast pass
+        # Mutual nearest-neighbor fast pass (reuses col_nn from above)
         row_nn = zeros(Int, m)
-        col_nn = zeros(Int, n)
         @inbounds for i in 1:m
             best = Inf
             bj = 0
@@ -844,18 +827,6 @@ function _match_physical_pair(
                 end
             end
             row_nn[i] = bj
-        end
-        @inbounds for j in 1:n
-            best = Inf
-            bi = 0
-            for i in 1:m
-                d = D[i, j]
-                if d < best
-                    best = d
-                    bi = i
-                end
-            end
-            col_nn[j] = bi
         end
         used_r = falses(m)
         used_c = falses(n)
@@ -870,8 +841,7 @@ function _match_physical_pair(
         u_r = Int[i for i in 1:m if !used_r[i]]
         u_c = Int[j for j in 1:n if !used_c[j]]
         if !isempty(u_r) && !isempty(u_c)
-            sub_D = D[u_r, u_c]
-            sub_m = _min_weight_assign_gated(sub_D, gate_sq)
+            sub_m = _min_weight_assign_gated(D[u_r, u_c], gate_sq)
             @inbounds for (cj, j) in enumerate(u_c)
                 ri = sub_m[cj]
                 ri > 0 && (mc[j] = u_r[ri])

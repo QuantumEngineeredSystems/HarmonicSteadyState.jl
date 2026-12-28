@@ -89,6 +89,26 @@ _worker_count(::HC.SerialExecutor, ::Int) = 1
 _worker_count(exec::HC.ThreadedExecutor, n::Int) = min(exec.ntasks, n)
 _worker_count(::HC.AbstractExecutor, n::Int) = min(Threads.nthreads(), n)
 
+function _append_zero_root!(
+    raw_solutions::Array{PhysicalPointSolutions}, i::Int, sol::Vector{ComplexF64}
+)
+    ps = raw_solutions[i]
+    nvars = length(sol)
+    k = size(ps.data, 2)
+    new_data = Matrix{Float64}(undef, nvars, k + 1)
+    k > 0 && copyto!(view(new_data, :, 1:k), ps.data)
+    @inbounds for r in 1:nvars
+        new_data[r, k + 1] = real(sol[r])
+    end
+    new_bids = isempty(ps.branch_ids) ? Int[] : vcat(ps.branch_ids, _max_branch_id(ps) + 1)
+    new_orbs = isempty(ps.orbit_sizes) ? Int[] : vcat(ps.orbit_sizes, 1)
+    raw_solutions[i] = PhysicalPointSolutions(new_data, new_bids, new_orbs)
+    return nothing
+end
+function _append_zero_root!(raw_solutions, i::Int, sol::Vector{ComplexF64})
+    return push!(raw_solutions[i], sol)
+end
+
 function _check_zero_chunk!(
     raw_solutions, sys::HC.System, parameter_values, lo::Int, hi::Int
 )
@@ -96,27 +116,15 @@ function _check_zero_chunk!(
     zero_x = zeros(ComplexF64, HC.nvariables(sys))
     for i in lo:hi
         sols = raw_solutions[i]
-        has_zero = false
-        for s in sols
-            if !isempty(s) && maximum(abs, s) <= 1e-6
-                has_zero = true
-                break
-            end
-        end
-        has_zero && continue
-
+        any(s -> !isempty(s) && maximum(abs, s) <= 1e-6, sols) && continue
         p = parameter_values[i]
-        r0 = HC.evaluate(sys, zero_x, p)
-        maximum(abs, r0; init=0.0) <= 1e-6 || continue
-
+        maximum(abs, HC.evaluate(sys, zero_x, p); init=0.0) <= 1e-6 || continue
         nr = HC.newton(cache, zero_x, p; atol=1e-12, rtol=1e-12, max_iters=5)
         if HC.is_success(nr)
             sol = HC.solution(nr)
             if !isempty(sol) && maximum(abs, sol) <= 1e-12
                 c = cond(cache)
-                if isfinite(c) && c < 1e12
-                    push!(sols, sol)
-                end
+                (isfinite(c) && c < 1e12) && _append_zero_root!(raw_solutions, i, sol)
             end
         end
     end
@@ -143,57 +151,6 @@ function _check_zero!(
         end
     finally
         BLAS.set_num_threads(old_blas)
-    end
-    return nothing
-end
-
-function _check_zero_physical!(
-    phys_solutions::Array{PhysicalPointSolutions,D}, sys::HC.System, parameter_values
-) where {D}
-    nvars = HC.nvariables(sys)
-    cache = HC.NewtonCache(sys)
-    zero_x = zeros(ComplexF64, nvars)
-    for i in eachindex(parameter_values)
-        ps = phys_solutions[i]
-        has_zero = false
-        for s in 1:length(ps)
-            col = ps[s]
-            m = 0.0
-            @inbounds for r in 1:nvars
-                a = abs(col[r])
-                a > m && (m = a)
-            end
-            if m <= 1e-6
-                has_zero = true
-                break
-            end
-        end
-        has_zero && continue
-        p = parameter_values[i]
-        r0 = HC.evaluate(sys, zero_x, p)
-        maximum(abs, r0; init=0.0) <= 1e-6 || continue
-        nr = HC.newton(cache, zero_x, p; atol=1e-12, rtol=1e-12, max_iters=5)
-        if HC.is_success(nr)
-            sol = HC.solution(nr)
-            if !isempty(sol) && maximum(abs, sol) <= 1e-12
-                c = cond(cache)
-                if isfinite(c) && c < 1e12
-                    k = size(ps.data, 2)
-                    new_data = Matrix{Float64}(undef, nvars, k + 1)
-                    k > 0 && copyto!(view(new_data, :, 1:k), ps.data)
-                    @inbounds for r in 1:nvars
-                        new_data[r, k + 1] = real(sol[r])
-                    end
-                    new_bids = if isempty(ps.branch_ids)
-                        Int[]
-                    else
-                        vcat(ps.branch_ids, _max_branch_id(ps) + 1)
-                    end
-                    new_orbs = isempty(ps.orbit_sizes) ? Int[] : vcat(ps.orbit_sizes, 1)
-                    phys_solutions[i] = PhysicalPointSolutions(new_data, new_bids, new_orbs)
-                end
-            end
-        end
     end
     return nothing
 end
@@ -455,20 +412,31 @@ function _stream_physical_from_iterator(
             seed,
             range,
         )
-    else
-        return _stream_physical_typed(
-            HC.CompactDigest32,
-            it,
-            sys_uv,
-            p_target,
-            wt,
-            used_wirtinger,
-            verify,
-            im_tol,
-            seed,
-            range,
-        )
     end
+    return _stream_physical_typed(
+        HC.CompactDigest32,
+        it,
+        sys_uv,
+        p_target,
+        wt,
+        used_wirtinger,
+        verify,
+        im_tol,
+        seed,
+        range,
+    )
+end
+
+function _dedup_real_points(
+    sols::Vector{Vector{ComplexF64}}, im_tol::Float64; tol::Float64=1e-6
+)::Vector{Vector{Float64}}
+    reals = Vector{Float64}[]
+    for s in sols
+        if all(c -> isfinite(c) && abs(imag(c)) < im_tol, s)
+            push!(reals, Float64[real(c) for c in s])
+        end
+    end
+    return _dedup_real_solutions!(reals; tol)
 end
 
 # ---------------------------------------------------------------------------
@@ -697,49 +665,30 @@ function _solve_scc_dag(
         end
     end
 
-    level = if (total_failed == 0 && total_col == 0)
-        CompletenessLevel.PROVEN_HOMOTOPY
-    else
-        CompletenessLevel.INCOMPLETE
-    end
-    if storage isa PhysicalOnly
-        out = Array{PhysicalPointSolutions,ndims(parameter_values)}(
+    total_unique = Int64(0)
+    out = if storage isa PhysicalOnly
+        out_p = Array{PhysicalPointSolutions,ndims(parameter_values)}(
             undef, size(parameter_values)
         )
-        total_unique = Int64(0)
         for pt in 1:n_pts
-            real_vecs = Vector{Float64}[]
-            for s in states[pt]
-                if all(c -> isfinite(c) && abs(imag(c)) < im_tol, s)
-                    push!(real_vecs, Float64[real(c) for c in s])
-                end
-            end
-            deduped = _dedup_real_solutions!(real_vecs; tol=1e-6)
-            out[pt] = PhysicalPointSolutions(deduped, nvars)
+            deduped = _dedup_real_points(states[pt], im_tol)
+            out_p[pt] = PhysicalPointSolutions(deduped, nvars)
             total_unique += length(deduped)
         end
-        cert = CompletenessCertificate(;
-            level,
-            method="auto_scc_dag_$(length(sccs))sccs",
-            paths_tracked=total_paths,
-            unique_finite=total_unique,
-            failed=total_failed,
-            unresolved_collisions=total_col,
-        )
-        return out, cert
+        out_p
     else
-        reshaped = reshape(states, size(parameter_values)...)
         total_unique = Int64(sum(length, states))
-        cert = CompletenessCertificate(;
-            level,
-            method="auto_scc_dag_$(length(sccs))sccs",
-            paths_tracked=total_paths,
-            unique_finite=total_unique,
-            failed=total_failed,
-            unresolved_collisions=total_col,
-        )
-        return reshaped, cert
+        reshape(states, size(parameter_values)...)
     end
+    cert = CompletenessCertificate(;
+        level=_homotopy_level(total_failed, total_col),
+        method="auto_scc_dag_$(length(sccs))sccs",
+        paths_tracked=total_paths,
+        unique_finite=total_unique,
+        failed=total_failed,
+        unresolved_collisions=total_col,
+    )
+    return out, cert
 end
 
 # ---------------------------------------------------------------------------
@@ -874,15 +823,9 @@ function (c::_SweepResultCollector)(r::HC.Result, _)
     return HC.solutions(r)
 end
 
-function _prepare_start_parameters(
-    problem::HomotopyContinuationProblem,
-    method::WarmUp,
-    parameter_values,
-    rng::Random.AbstractRNG,
+function _generic_complex_parameters(
+    problem::HomotopyContinuationProblem, parameter_values, rng::Random.AbstractRNG
 )::Vector{ComplexF64}
-    if !isempty(method.start_parameters)
-        return method.start_parameters
-    end
     p = ComplexF64.(random_start_parameters(parameter_values, rng))
     # Keep fixed transcendental parameters exact real to avoid cos/sin/exp overflow
     frozen_fixed, _ = _transcendental_param_indices(problem)
@@ -892,14 +835,23 @@ function _prepare_start_parameters(
             p[fi] = ComplexF64(problem.fixed_parameters[par])
         end
     end
+    return p
+end
+
+function _prepare_start_parameters(
+    problem::HomotopyContinuationProblem,
+    method::WarmUp,
+    parameter_values,
+    rng::Random.AbstractRNG,
+)::Vector{ComplexF64}
+    isempty(method.start_parameters) || return method.start_parameters
+    p = _generic_complex_parameters(problem, parameter_values, rng)
     # Preserve equal parameter columns when monodromy uses symmetry group actions
     if method.start_method isa Monodromy && !isempty(method.start_method.group_actions)
-        for i in eachindex(p)
-            for j in 1:(i - 1)
-                if all(pv -> pv[i] == pv[j], parameter_values)
-                    p[i] = p[j]
-                    break
-                end
+        for i in eachindex(p), j in 1:(i - 1)
+            if all(pv -> pv[i] == pv[j], parameter_values)
+                p[i] = p[j]
+                break
             end
         end
     end
@@ -912,25 +864,17 @@ function _structural_start_parameters(
     parameter_values,
     rng::Random.AbstractRNG,
 )::Vector{ComplexF64}
-    # If user-supplied start_parameters zeros any parameter that is nonzero on the sweep,
+    # If user-supplied start_parameters zeros any parameter nonzero on the sweep,
     # draw an internal generic vector so structural detectors never drop active monomials.
-    zeros_active = false
-    @inbounds for j in eachindex(start_parameters)
-        if iszero(start_parameters[j]) && any(p -> !iszero(p[j]), parameter_values)
-            zeros_active = true
-            break
-        end
+    zeros_active = any(
+        j -> iszero(start_parameters[j]) && any(p -> !iszero(p[j]), parameter_values),
+        eachindex(start_parameters),
+    )
+    return if zeros_active
+        _generic_complex_parameters(problem, parameter_values, rng)
+    else
+        start_parameters
     end
-    zeros_active || return start_parameters
-    p = ComplexF64.(random_start_parameters(parameter_values, rng))
-    frozen_fixed, _ = _transcendental_param_indices(problem)
-    for fi in frozen_fixed
-        par = problem.parameters[fi]
-        if haskey(problem.fixed_parameters, par)
-            p[fi] = ComplexF64(problem.fixed_parameters[par])
-        end
-    end
-    return p
 end
 
 """
@@ -987,7 +931,7 @@ function _solve_sweep(
                     method.tracker_options,
                     method.endgame_options,
                 )
-                method.check_zero && _check_zero_physical!(phys_out, sys, parameter_values)
+                method.check_zero && _check_zero!(phys_out, sys, parameter_values, exec)
                 return phys_out, cert
             end
         end
@@ -1010,13 +954,7 @@ function _solve_sweep(
                     method.endgame_options,
                     method.check_zero,
                 )
-                if method.check_zero
-                    if sols_dag isa Array{PhysicalPointSolutions}
-                        _check_zero_physical!(sols_dag, sys, parameter_values)
-                    else
-                        _check_zero!(sols_dag, sys, parameter_values, exec)
-                    end
-                end
+                method.check_zero && _check_zero!(sols_dag, sys, parameter_values, exec)
                 return sols_dag, cert_dag
             end
         end
@@ -1037,13 +975,7 @@ function _solve_sweep(
             sys,
         )
         if !isnothing(schur_sols) && !isnothing(schur_cert)
-            if method.check_zero
-                if schur_sols isa Array{PhysicalPointSolutions}
-                    _check_zero_physical!(schur_sols, sys, parameter_values)
-                else
-                    _check_zero!(schur_sols, sys, parameter_values, exec)
-                end
-            end
+            method.check_zero && _check_zero!(schur_sols, sys, parameter_values, exec)
             return schur_sols, schur_cert
         end
 
@@ -1156,14 +1088,9 @@ function _solve_sweep(
                 tot_col += ncol
                 tot_uniq += length(phys_vecs)
             end
-            method.check_zero && _check_zero_physical!(out_phys, sys, parameter_values)
-            lvl = if (tot_fail == 0 && tot_col == 0)
-                CompletenessLevel.PROVEN_HOMOTOPY
-            else
-                CompletenessLevel.INCOMPLETE
-            end
+            method.check_zero && _check_zero!(out_phys, sys, parameter_values, exec)
             cert = CompletenessCertificate(;
-                level=lvl,
+                level=_homotopy_level(tot_fail, tot_col),
                 method=method_lbl,
                 paths_tracked=tot_tr,
                 unique_finite=tot_uniq,
@@ -1175,53 +1102,51 @@ function _solve_sweep(
         end
 
         # Warm-up at p_struct using either ProductStart or safe only_torus Polyhedral
-        if prod_start !== nothing
-            compiled_zw = _compile_system(wcache.system_zw, compile, exec)
-            res0 = HC.solve(
-                compiled_zw,
-                prod_start;
-                executor=exec,
-                seed=HC.seed(run),
-                show_progress=HC.show_progress(run),
+        compiled_st = _compile_system(wcache.system_zw, compile, exec)
+        res0, used_w, start_lbl, diag_lbl = if prod_start !== nothing
+            (
+                HC.solve(
+                    compiled_st,
+                    prod_start;
+                    executor=exec,
+                    seed=HC.seed(run),
+                    show_progress=HC.show_progress(run),
+                ),
+                true,
+                method_lbl,
+                "WarmUp AutoStart ($method_lbl)",
             )
-            _log_hc_diagnostics(res0, "WarmUp AutoStart ($method_lbl)")
-            start_sols = HC.solutions(res0)
-            _from_wirtinger!(start_sols, wcache.transform)
-            p_start = p_struct
-            st0 = HC.statistics(res0)
-            warmup_paths = Int64(HC.npaths(res0))
-            warmup_failed = Int64(st0.failed)
-            warmup_col = Int64(st0.coincident_paths)
-            start_lbl = method_lbl
         else
-            poly_sys = wcache.system_zw
-            used_w = wcache.used_wirtinger
             sup_p, coef_p = SLP.support_coefficients(
-                HC.expressions(poly_sys), collect(HC.variables(poly_sys))
+                HC.expressions(wcache.system_zw),
+                collect(HC.variables(wcache.system_zw)),
             )
             safe_t = _safe_only_torus(sup_p, coef_p, nvars)
-            compiled_poly = _compile_system(poly_sys, compile, exec)
-            res0 = HC.solve(
-                compiled_poly,
-                HC.Polyhedral(;
-                    only_torus=safe_t,
-                    tracker_options=tracker(method),
-                    endgame_options=endgame(method),
-                );
-                executor=exec,
-                seed=HC.seed(run),
-                show_progress=HC.show_progress(run),
+            (
+                HC.solve(
+                    compiled_st,
+                    HC.Polyhedral(;
+                        only_torus=safe_t,
+                        tracker_options=tracker(method),
+                        endgame_options=endgame(method),
+                    );
+                    executor=exec,
+                    seed=HC.seed(run),
+                    show_progress=HC.show_progress(run),
+                ),
+                wcache.used_wirtinger,
+                safe_t ? "auto_polyhedral_torus" : "auto_polyhedral",
+                "WarmUp AutoStart Polyhedral",
             )
-            _log_hc_diagnostics(res0, "WarmUp AutoStart Polyhedral")
-            start_sols = HC.solutions(res0)
-            used_w && _from_wirtinger!(start_sols, wcache.transform)
-            p_start = p_struct
-            st0 = HC.statistics(res0)
-            warmup_paths = Int64(HC.npaths(res0))
-            warmup_failed = Int64(st0.failed)
-            warmup_col = Int64(st0.coincident_paths)
-            start_lbl = safe_t ? "auto_polyhedral_torus" : "auto_polyhedral"
         end
+        _log_hc_diagnostics(res0, diag_lbl)
+        start_sols = HC.solutions(res0)
+        used_w && _from_wirtinger!(start_sols, wcache.transform)
+        p_start = p_struct
+        st0 = HC.statistics(res0)
+        warmup_paths = Int64(HC.npaths(res0))
+        warmup_failed = Int64(st0.failed)
+        warmup_col = Int64(st0.coincident_paths)
     else
         start_sols, p_start, warmup_paths, warmup_failed, warmup_col, start_lbl = _solve_start_system(
             problem, sys, method.start_method, start_parameters, run, compile, coordinates
@@ -1298,29 +1223,17 @@ function _solve_sweep(
             tot_fail += Int64(collector.failed[])
             tot_col += Int64(collector.coincident[])
             for ti in eachindex(targets_vec)
-                real_vecs = Vector{Float64}[]
-                for s in raw_vec[ti]
-                    if all(c -> isfinite(c) && abs(imag(c)) < im_tol, s)
-                        push!(real_vecs, Float64[real(c) for c in s])
-                    end
-                end
-                deduped = _dedup_real_solutions!(real_vecs; tol=1e-6)
+                deduped = _dedup_real_points(raw_vec[ti], im_tol)
                 out_phys[ti] = PhysicalPointSolutions(deduped, nvars)
                 tot_uniq += length(deduped)
             end
         end
 
-        method.check_zero && _check_zero_physical!(out_phys, sys, parameter_values)
-        is_mono = method.start_method isa Monodromy
-        lvl = if is_mono
-            CompletenessLevel.HEURISTIC
-        elseif tot_fail == 0 && tot_col == 0
-            CompletenessLevel.PROVEN_HOMOTOPY
-        else
-            CompletenessLevel.INCOMPLETE
-        end
+        method.check_zero && _check_zero!(out_phys, sys, parameter_values, exec)
         cert = CompletenessCertificate(;
-            level=lvl,
+            level=_homotopy_level(
+                tot_fail, tot_col; heuristic=method.start_method isa Monodromy
+            ),
             method=start_lbl,
             paths_tracked=tot_tr,
             unique_finite=tot_uniq,
@@ -1354,22 +1267,14 @@ function _solve_sweep(
     end
 
     raw_solutions = reshape(raw_vec, size(parameter_values)...)
-    if method.check_zero
-        _check_zero!(raw_solutions, sys, parameter_values, exec)
-    end
+    method.check_zero && _check_zero!(raw_solutions, sys, parameter_values, exec)
 
     tot_fail = warmup_failed + Int64(collector.failed[])
     tot_col = warmup_col + Int64(collector.coincident[])
-    is_mono = method.start_method isa Monodromy
-    lvl = if is_mono
-        CompletenessLevel.HEURISTIC
-    elseif tot_fail == 0 && tot_col == 0
-        CompletenessLevel.PROVEN_HOMOTOPY
-    else
-        CompletenessLevel.INCOMPLETE
-    end
     cert = CompletenessCertificate(;
-        level=lvl,
+        level=_homotopy_level(
+            tot_fail, tot_col; heuristic=method.start_method isa Monodromy
+        ),
         method=start_lbl,
         paths_tracked=warmup_paths + Int64(length(start_sols)) * Int64(length(targets_vec)),
         unique_finite=Int64(sum(length, raw_solutions)),
@@ -1469,13 +1374,8 @@ function _solve_sweep(
     end
 
     reshaped = reshape(result_full, size(parameter_values)...)
-    lvl = if (total_failed == 0 && total_coincident == 0)
-        CompletenessLevel.PROVEN_HOMOTOPY
-    else
-        CompletenessLevel.INCOMPLETE
-    end
     cert = CompletenessCertificate(;
-        level=lvl,
+        level=_homotopy_level(total_failed, total_coincident),
         method="pointwise_$(nameof(typeof(alg)))",
         paths_tracked=total_paths,
         unique_finite=Int64(sum(length, result_full)),

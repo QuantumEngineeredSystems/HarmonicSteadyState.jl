@@ -247,19 +247,10 @@ function _safe_only_torus(
     neqs == 0 && return false
     has_const = falses(neqs)
     @inbounds for i in 1:neqs
-        exps = supports[i]
-        cs = coeffs[i]
-        scale_i = maximum(abs, cs; init=0.0)
-        tol_i = 1e-12 * scale_i
+        exps, cs = supports[i], coeffs[i]
+        tol_i = 1e-12 * maximum(abs, cs; init=0.0)
         for col in 1:size(exps, 2)
-            all_z = true
-            for v in 1:nvars
-                if exps[v, col] != 0
-                    all_z = false
-                    break
-                end
-            end
-            if all_z && abs(cs[col]) > tol_i
+            if abs(cs[col]) > tol_i && all(v -> exps[v, col] == 0, 1:nvars)
                 has_const[i] = true
                 break
             end
@@ -275,48 +266,33 @@ function _safe_only_torus(
         changed = true
         while changed && !refuted
             changed = false
-            for i in 1:neqs
+            @inbounds for i in 1:neqs
                 exps = supports[i]
-                ncols = size(exps, 2)
                 n_nonconst = 0
                 single_var = 0
-                single_var_ok = true
-                for col in 1:ncols
-                    # Check if monomial is killed by any currently zeroed variable
+                for col in 1:size(exps, 2)
                     killed = false
                     nz_count = 0
-                    last_nz_v = 0
+                    last_v = 0
                     for v in 1:nvars
-                        if exps[v, col] != 0
-                            if zeroed[v]
-                                killed = true
-                                break
-                            end
-                            nz_count += 1
-                            last_nz_v = v
-                        end
+                        exps[v, col] == 0 && continue
+                        zeroed[v] && (killed=true; break)
+                        nz_count += 1
+                        last_v = v
                     end
-                    killed && continue
-                    nz_count == 0 && continue # constant term
+                    (killed || nz_count == 0) && continue
                     n_nonconst += 1
-                    if nz_count == 1
-                        if single_var == 0
-                            single_var = last_nz_v
-                        elseif single_var != last_nz_v
-                            single_var_ok = false
+                    single_var =
+                        if nz_count == 1 && (single_var == 0 || single_var == last_v)
+                            last_v
+                        else
+                            -1
                         end
-                    else
-                        single_var_ok = false
-                    end
                 end
                 if n_nonconst == 0
-                    if has_const[i]
-                        refuted = true
-                        break
-                    end
+                    has_const[i] && (refuted=true; break)
                 elseif !has_const[i] &&
                     n_nonconst == 1 &&
-                    single_var_ok &&
                     single_var > 0 &&
                     !zeroed[single_var]
                     zeroed[single_var] = true
@@ -527,12 +503,13 @@ function _tree_cut_blocks(
     blocks = Vector{Int}[]
     log5 = log(5.0)
     log_int = log(3.75)
+    children = [Int[] for _ in 1:n]
+    dp = Vector{Matrix{Float64}}(undef, n)
+    choices = Vector{Vector{Matrix{NTuple{5,Int}}}}(undef, n)
 
     for root in 1:n
         visited[root] && continue
-        # Build rooted BFS order & children lists
         order = Int[root]
-        children = Dict{Int,Vector{Int}}(root => Int[])
         visited[root] = true
         head = 1
         while head <= length(order)
@@ -542,22 +519,14 @@ function _tree_cut_blocks(
                 if !visited[v]
                     visited[v] = true
                     push!(children[u], v)
-                    children[v] = Int[]
                     push!(order, v)
                 end
             end
         end
 
-        # dp[u][sz, bd] = min surrogate cost for subtree u with u's block having size sz
-        # and u's boundary flag bd in {1 (interior), 2 (boundary)}.
-        # choices[u][child_idx][sz, bd] = (prev_sz, prev_bd, cut::Bool, v_sz, v_bd)
-        dp = Dict{Int,Matrix{Float64}}()
-        choices = Dict{Int,Vector{Matrix{NTuple{5,Int}}}}()
-
         for idx in length(order):-1:1
             u = order[idx]
             cur = fill(Inf, max_block_size, 2)
-            # Base cost for node u alone (sz = 1)
             cur[1, 1] = has_pump[u] ? log5 : log_int
             cur[1, 2] = log5
             ch_list = children[u]
@@ -565,24 +534,14 @@ function _tree_cut_blocks(
 
             for (ci, v) in enumerate(ch_list)
                 dv = dp[v]
-                # Best closed cost if edge (u, v) is cut (v is forced to bd = 2)
-                best_cut_v = Inf
-                best_cut_vsz = 1
-                for vsz in 1:max_block_size
-                    if dv[vsz, 2] < best_cut_v
-                        best_cut_v = dv[vsz, 2]
-                        best_cut_vsz = vsz
-                    end
-                end
+                best_cut_v, best_cut_vsz = findmin(@view dv[:, 2])
                 nxt = fill(Inf, max_block_size, 2)
                 ch_mat = fill((0, 0, 0, 0, 0), max_block_size, 2)
 
                 for usz in 1:max_block_size, ubd in 1:2
                     c_u = cur[usz, ubd]
                     isfinite(c_u) || continue
-                    # Option 1: cut edge (u, v) -> u becomes boundary (bd = 2)
                     if isfinite(best_cut_v)
-                        # If u was interior (ubd == 1) and unpumped, upgrade u's cost to log5
                         add_u = (ubd == 1 && !has_pump[u]) ? (log5 - log_int) : 0.0
                         cand = c_u + add_u + best_cut_v
                         if cand < nxt[usz, 2]
@@ -590,7 +549,6 @@ function _tree_cut_blocks(
                             ch_mat[usz, 2] = (usz, ubd, 1, best_cut_vsz, 2)
                         end
                     end
-                    # Option 2: merge edge (u, v) -> combine blocks if usz + vsz <= max_block_size
                     for vsz in 1:(max_block_size - usz), vbd in 1:2
                         c_v = dv[vsz, vbd]
                         isfinite(c_v) || continue
@@ -609,51 +567,34 @@ function _tree_cut_blocks(
             choices[u] = ch_choices
         end
 
-        # Backtrack optimal cuts
-        droot = dp[root]
-        best_cost = Inf
-        best_sz = 1
-        best_bd = 1
-        for sz in 1:max_block_size, bd in 1:2
-            if droot[sz, bd] < best_cost
-                best_cost = droot[sz, bd]
-                best_sz = sz
-                best_bd = bd
-            end
-        end
-
+        _, best_idx = findmin(dp[root])
         cut_edges = Set{Tuple{Int,Int}}()
         function reconstruct(u::Int, sz::Int, bd::Int)
-            ch_list = children[u]
-            ch_choices = choices[u]
             cur_sz, cur_bd = sz, bd
-            for ci in length(ch_list):-1:1
-                v = ch_list[ci]
-                psz, pbd, is_cut, vsz, vbd = ch_choices[ci][cur_sz, cur_bd]
+            for ci in length(children[u]):-1:1
+                v = children[u][ci]
+                psz, pbd, is_cut, vsz, vbd = choices[u][ci][cur_sz, cur_bd]
                 if is_cut == 1
-                    push!(cut_edges, (u, v))
-                    push!(cut_edges, (v, u))
+                    push!(cut_edges, (u, v), (v, u))
                 end
                 reconstruct(v, vsz, vbd)
                 cur_sz, cur_bd = psz, pbd
             end
         end
-        reconstruct(root, best_sz, best_bd)
+        reconstruct(root, best_idx[1], best_idx[2])
 
-        # Extract connected components of this tree after removing cut_edges
-        seen_c = Set{Int}()
+        seen_c = falses(n)
         for u in order
-            u in seen_c && continue
+            seen_c[u] && continue
             comp = Int[u]
-            push!(seen_c, u)
+            seen_c[u] = true
             q = 1
             while q <= length(comp)
                 cur_n = comp[q]
                 q += 1
                 for nb in adj[cur_n]
-                    (cur_n, nb) in cut_edges && continue
-                    nb in seen_c && continue
-                    push!(seen_c, nb)
+                    (seen_c[nb] || (cur_n, nb) in cut_edges) && continue
+                    seen_c[nb] = true
                     push!(comp, nb)
                 end
             end
@@ -663,6 +604,28 @@ function _tree_cut_blocks(
     return blocks
 end
 
+function _random_balanced_atom_eqs(
+    z::HC.Expression,
+    w::HC.Expression,
+    p_deg::Int,
+    with_pump::Bool,
+    with_drive::Bool,
+    rng::Random.AbstractRNG,
+)::Tuple{HC.Expression,HC.Expression}
+    rc() = complex(randn(rng), randn(rng))
+    fz = rc() * z^(p_deg + 1) * w^p_deg + rc() * z
+    fw = rc() * w^(p_deg + 1) * z^p_deg + rc() * w
+    if with_pump
+        fz += rc() * w
+        fw += rc() * z
+    end
+    if with_drive
+        fz += rc()
+        fw += rc()
+    end
+    return fz, fw
+end
+
 """
 Solve the 2-variable local balanced atom system `G_i(z, w) = 0` directly via `HC.Polyhedral`
 (takes < 1 ms) and return the `2 x d_i` root matrix.
@@ -670,45 +633,32 @@ Solve the 2-variable local balanced atom system `G_i(z, w) = 0` directly via `HC
 function _solve_local_atom_roots(
     z::HC.Expression, w::HC.Expression, p_deg::Int, with_pump::Bool, rng::Random.AbstractRNG
 )::Tuple{HC.Expression,HC.Expression,Matrix{ComplexF64}}
-    a1 = complex(randn(rng), randn(rng))
-    a2 = complex(randn(rng), randn(rng))
-    b1 = complex(randn(rng), randn(rng))
-    b2 = complex(randn(rng), randn(rng))
-    d1 = complex(randn(rng), randn(rng))
-    d2 = complex(randn(rng), randn(rng))
-    if with_pump
-        c1 = complex(randn(rng), randn(rng))
-        c2 = complex(randn(rng), randn(rng))
-        fz = a1 * z^(p_deg + 1) * w^p_deg + b1 * z + c1 * w + d1
-        fw = a2 * w^(p_deg + 1) * z^p_deg + b2 * w + c2 * z + d2
-    else
-        fz = a1 * z^(p_deg + 1) * w^p_deg + b1 * z + d1
-        fw = a2 * w^(p_deg + 1) * z^p_deg + b2 * w + d2
-    end
+    fz, fw = _random_balanced_atom_eqs(z, w, p_deg, with_pump, true, rng)
     sub_sys = HC.System(HC.Expression[fz, fw]; variables=HC.Expression[z, w])
-    res = HC.solve(
-        sub_sys,
-        HC.Polyhedral(; only_torus=true);
-        executor=HC.SerialExecutor(),
-        seed=rand(rng, UInt32),
-        show_progress=false,
-    )
-    sols = HC.solutions(res)
-    expected = with_pump ? (4 * p_deg + 1) : (2 * p_deg + 1)
-    if length(sols) != expected
-        res2 = HC.solve(
+    sols = HC.solutions(
+        HC.solve(
             sub_sys,
-            HC.TotalDegree();
+            HC.Polyhedral(; only_torus=true);
             executor=HC.SerialExecutor(),
             seed=rand(rng, UInt32),
             show_progress=false,
+        ),
+    )
+    expected = with_pump ? (4 * p_deg + 1) : (2 * p_deg + 1)
+    if length(sols) != expected
+        sols = HC.solutions(
+            HC.solve(
+                sub_sys,
+                HC.TotalDegree();
+                executor=HC.SerialExecutor(),
+                seed=rand(rng, UInt32),
+                show_progress=false,
+            ),
         )
-        sols = HC.solutions(res2)
     end
     mat = Matrix{ComplexF64}(undef, 2, length(sols))
     @inbounds for (j, s) in enumerate(sols)
-        mat[1, j] = s[1]
-        mat[2, j] = s[2]
+        mat[1, j], mat[2, j] = s[1], s[2]
     end
     return fz, fw, mat
 end
@@ -721,73 +671,49 @@ so index `j` and index `d + 1 - j` are exact negatives.
 function _solve_local_atom_roots_z2(
     z::HC.Expression, w::HC.Expression, p_deg::Int, rng::Random.AbstractRNG
 )::Tuple{HC.Expression,HC.Expression,Matrix{ComplexF64},Bool}
-    a1 = complex(randn(rng), randn(rng))
-    a2 = complex(randn(rng), randn(rng))
-    b1 = complex(randn(rng), randn(rng))
-    b2 = complex(randn(rng), randn(rng))
-    c1 = complex(randn(rng), randn(rng))
-    c2 = complex(randn(rng), randn(rng))
-    fz = a1 * z^(p_deg + 1) * w^p_deg + b1 * z + c1 * w
-    fw = a2 * w^(p_deg + 1) * z^p_deg + b2 * w + c2 * z
+    fz, fw = _random_balanced_atom_eqs(z, w, p_deg, true, false, rng)
     sub_sys = HC.System(HC.Expression[fz, fw]; variables=HC.Expression[z, w])
-    res = HC.solve(
-        sub_sys,
-        HC.TotalDegree();
-        executor=HC.SerialExecutor(),
-        seed=rand(rng, UInt32),
-        show_progress=false,
+    sols = HC.solutions(
+        HC.solve(
+            sub_sys,
+            HC.TotalDegree();
+            executor=HC.SerialExecutor(),
+            seed=rand(rng, UInt32),
+            show_progress=false,
+        ),
     )
-    sols = HC.solutions(res)
     expected = 4 * p_deg + 1
-    length(sols) == expected || return fz, fw, Matrix{ComplexF64}(undef, 2, 0), false
+    empty_mat = Matrix{ComplexF64}(undef, 2, 0)
+    length(sols) == expected || return fz, fw, empty_mat, false
 
-    # Separate zero root and exact +/- opposite pairs
-    used = falses(length(sols))
-    zero_idx = 0
-    for (i, s) in enumerate(sols)
-        if abs(s[1]) < 1e-8 && abs(s[2]) < 1e-8
-            zero_idx = i
-            used[i] = true
-            break
-        end
-    end
-    zero_idx == 0 && return fz, fw, Matrix{ComplexF64}(undef, 2, 0), false
-
-    pos_roots = Vector{ComplexF64}[]
-    neg_roots = Vector{ComplexF64}[]
-    for i in eachindex(sols)
-        used[i] && continue
-        si = sols[i]
-        partner = 0
-        for j in (i + 1):length(sols)
-            used[j] && continue
-            sj = sols[j]
-            if abs(si[1] + sj[1]) < 1e-6 * max(1.0, abs(si[1])) &&
-                abs(si[2] + sj[2]) < 1e-6 * max(1.0, abs(si[2]))
-                partner = j
-                break
-            end
-        end
-        partner == 0 && return fz, fw, Matrix{ComplexF64}(undef, 2, 0), false
-        used[i] = true
-        used[partner] = true
-        push!(pos_roots, si)
-        push!(neg_roots, sols[partner])
-    end
-    length(pos_roots) == 2 * p_deg || return fz, fw, Matrix{ComplexF64}(undef, 2, 0), false
+    used = falses(expected)
+    zero_idx = findfirst(s -> abs(s[1]) < 1e-8 && abs(s[2]) < 1e-8, sols)
+    isnothing(zero_idx) && return fz, fw, empty_mat, false
+    used[zero_idx] = true
 
     mat = Matrix{ComplexF64}(undef, 2, expected)
-    for k in 1:(2 * p_deg)
-        mat[1, k] = pos_roots[k][1]
-        mat[2, k] = pos_roots[k][2]
+    mat[1, 2 * p_deg + 1] = zero(ComplexF64)
+    mat[2, 2 * p_deg + 1] = zero(ComplexF64)
+    k = 0
+    for i in 1:expected
+        used[i] && continue
+        si = sols[i]
+        partner = findfirst(
+            j ->
+                !used[j] &&
+                abs(si[1] + sols[j][1]) < 1e-6 * max(1.0, abs(si[1])) &&
+                abs(si[2] + sols[j][2]) < 1e-6 * max(1.0, abs(si[2])),
+            (i + 1):expected,
+        )
+        isnothing(partner) && return fz, fw, empty_mat, false
+        pj = i + partner
+        used[i] = used[pj] = true
+        k += 1
         rk = expected + 1 - k
-        mat[1, rk] = neg_roots[k][1]
-        mat[2, rk] = neg_roots[k][2]
+        mat[1, k], mat[2, k] = si[1], si[2]
+        mat[1, rk], mat[2, rk] = sols[pj][1], sols[pj][2]
     end
-    mid = 2 * p_deg + 1
-    mat[1, mid] = zero(ComplexF64)
-    mat[2, mid] = zero(ComplexF64)
-    return fz, fw, mat, true
+    return fz, fw, mat, k == 2 * p_deg
 end
 
 """
@@ -1246,10 +1172,12 @@ function _detect_clique_collapse(
         x_sw[ja], x_sw[jb] = x[jb], x[ja]
         for (pi, p) in enumerate(p_checks)
             y_sw = HC.evaluate(sys, x_sw, p)
-            y_exp = copy(ys[pi])
-            y_exp[ia], y_exp[ib] = y_exp[ib], y_exp[ia]
-            y_exp[ja], y_exp[jb] = y_exp[jb], y_exp[ja]
-            maximum(abs, y_sw .- y_exp) <= 1e-11 * scales[pi] || return false
+            y0 = ys[pi]
+            tol = 1e-11 * scales[pi]
+            @inbounds for r in 1:nvars
+                src = r == ia ? ib : (r == ib ? ia : (r == ja ? jb : (r == jb ? ja : r)))
+                abs(y_sw[r] - y0[src]) <= tol || return false
+            end
         end
         return true
     end
@@ -1489,29 +1417,24 @@ function _solve_clique_collapse(
     p_start = start_parameters
 
     max_k = min(k_max, n_big)
-    partitions = Vector{Int}[]
+    parts_by_k = Vector{Vector{Vector{Int}}}(undef, 0)
+    n_parts_tot = 0
     truncated = false
     for k in 1:max_k
         ps_k = _integer_partitions(n_big, k)
-        if length(partitions) + length(ps_k) <= 1500
-            append!(partitions, ps_k)
+        if n_parts_tot + length(ps_k) <= 1500
+            push!(parts_by_k, ps_k)
+            n_parts_tot += length(ps_k)
         else
             truncated = true
             break
         end
     end
 
-    parts_by_k = Dict{Int,Vector{Vector{Int}}}()
-    for part in partitions
-        k = length(part)
-        push!(get!(parts_by_k, k, Vector{Vector{Int}}[]), part)
-    end
-
     inv_nbig = 1.0 / n_big
     inv_nm1 = 1.0 / (n_big - 1)
 
-    for k in sort!(collect(keys(parts_by_k)))
-        parts_k = parts_by_k[k]
+    for (k, parts_k) in enumerate(parts_by_k)
         core_u = [HC.variable(Symbol(:__core_u_, m)) for m in 1:n_core]
         core_v = [HC.variable(Symbol(:__core_v_, m)) for m in 1:n_core]
         u_vars = [HC.variable(Symbol(:__cl_u_, c)) for c in 1:k]
@@ -1529,48 +1452,45 @@ function _solve_clique_collapse(
 
         sum_u = sum(m_pars[r] * u_vars[r] for r in 1:k)
         sum_v = sum(m_pars[r] * v_vars[r] for r in 1:k)
-        mean_u = sum_u * inv_nbig
-        mean_v = sum_v * inv_nbig
 
-        cl_exprs = HC.Expression[]
-        # 1. Core oscillator equations (explicit core vars, mean over all clique_oscs)
-        for m in 1:n_core
-            co = core_oscs[m]
-            ic, jc = wt.pairs[co]
-            sdict = Dict{HC.Expression,HC.Expression}()
-            for m2 in 1:n_core
-                io, jo = wt.pairs[core_oscs[m2]]
-                sdict[vars_uv[io]] = core_u[m2]
-                sdict[vars_uv[jo]] = core_v[m2]
-            end
-            for o in clique_oscs
-                io, jo = wt.pairs[o]
-                sdict[vars_uv[io]] = mean_u
-                sdict[vars_uv[jo]] = mean_v
-            end
-            push!(cl_exprs, HC.expand(HC.subs(exprs_uv[ic], sdict)))
-            push!(cl_exprs, HC.expand(HC.subs(exprs_uv[jc], sdict)))
+        base_core = Dict{HC.Expression,HC.Expression}()
+        for m2 in 1:n_core
+            io, jo = wt.pairs[core_oscs[m2]]
+            base_core[vars_uv[io]] = core_u[m2]
+            base_core[vars_uv[jo]] = core_v[m2]
         end
 
-        # 2. Clique cluster equations (explicit core vars, rep -> cluster c, others -> other-mean)
-        for c in 1:k
-            avg_u = (sum_u - u_vars[c]) * inv_nm1
-            avg_v = (sum_v - v_vars[c]) * inv_nm1
-            sdict = Dict{HC.Expression,HC.Expression}()
-            for m2 in 1:n_core
-                io, jo = wt.pairs[core_oscs[m2]]
-                sdict[vars_uv[io]] = core_u[m2]
-                sdict[vars_uv[jo]] = core_v[m2]
+        cl_exprs = HC.Expression[]
+        if n_core > 0
+            sdict = copy(base_core)
+            mean_u, mean_v = sum_u * inv_nbig, sum_v * inv_nbig
+            for o in clique_oscs
+                io, jo = wt.pairs[o]
+                sdict[vars_uv[io]], sdict[vars_uv[jo]] = mean_u, mean_v
             end
-            sdict[vars_uv[i_rep]] = u_vars[c]
-            sdict[vars_uv[j_rep]] = v_vars[c]
+            for co in core_oscs
+                ic, jc = wt.pairs[co]
+                push!(
+                    cl_exprs,
+                    HC.expand(HC.subs(exprs_uv[ic], sdict)),
+                    HC.expand(HC.subs(exprs_uv[jc], sdict)),
+                )
+            end
+        end
+
+        for c in 1:k
+            avg_u, avg_v = (sum_u - u_vars[c]) * inv_nm1, (sum_v - v_vars[c]) * inv_nm1
+            sdict = copy(base_core)
+            sdict[vars_uv[i_rep]], sdict[vars_uv[j_rep]] = u_vars[c], v_vars[c]
             for idx_o in 2:n_big
                 io, jo = wt.pairs[clique_oscs[idx_o]]
-                sdict[vars_uv[io]] = avg_u
-                sdict[vars_uv[jo]] = avg_v
+                sdict[vars_uv[io]], sdict[vars_uv[jo]] = avg_u, avg_v
             end
-            push!(cl_exprs, HC.expand(HC.subs(e_u_rep, sdict)))
-            push!(cl_exprs, HC.expand(HC.subs(e_v_rep, sdict)))
+            push!(
+                cl_exprs,
+                HC.expand(HC.subs(e_u_rep, sdict)),
+                HC.expand(HC.subs(e_v_rep, sdict)),
+            )
         end
         cl_sys = HC.System(cl_exprs; variables=cl_vars, parameters=cl_pars)
 
@@ -1794,28 +1714,31 @@ function _detect_fill_safe_linear_schur(
     n_lin = count(is_lin_var)
     (n_lin >= 2 && n_lin < nvars) || return Int[], Int[], Int[], Int[]
 
+    # Precompute equation-variable incidence matrix once (eliminates repeated support scans)
+    inc = falses(nvars, nvars)
+    @inbounds for eq in 1:nvars, v in 1:nvars
+        inc[eq, v] = any(!iszero, @view supports[eq][v, :])
+    end
+
     # 2. Find linear-variable / affine-equation matching
     lin_vars = findall(is_lin_var)
-    aff_eqs = Int[
-        eq for eq in 1:nvars if
-        is_aff_eq[eq] && any(v -> any(!iszero, @view supports[eq][v, :]), lin_vars)
-    ]
+    aff_eqs = Int[eq for eq in 1:nvars if is_aff_eq[eq] && any(v -> inc[eq, v], lin_vars)]
     isempty(aff_eqs) && return Int[], Int[], Int[], Int[]
 
-    # Build variable-to-variable undirected adjacency within aff_eqs among lin_vars
-    lin_pos = Dict{Int,Int}(v => i for (i, v) in enumerate(lin_vars))
+    lin_pos = zeros(Int, nvars)
+    for (i, v) in enumerate(lin_vars)
+        lin_pos[v] = i
+    end
     adj_lin = [Int[] for _ in 1:n_lin]
     eq_lin_vars = [Int[] for _ in eachindex(aff_eqs)]
     eq_nl_vars = [Int[] for _ in eachindex(aff_eqs)]
     for (ei, eq) in enumerate(aff_eqs)
-        exps = supports[eq]
         for v in 1:nvars
-            any(!iszero, @view exps[v, :]) || continue
-            if is_lin_var[v]
-                push!(eq_lin_vars[ei], lin_pos[v])
-            else
-                push!(eq_nl_vars[ei], v)
-            end
+            inc[eq, v] || continue
+            push!(
+                is_lin_var[v] ? eq_lin_vars[ei] : eq_nl_vars[ei],
+                is_lin_var[v] ? lin_pos[v] : v,
+            )
         end
         lv = eq_lin_vars[ei]
         for a in eachindex(lv), b in (a + 1):length(lv)
@@ -1825,19 +1748,10 @@ function _detect_fill_safe_linear_schur(
         end
     end
 
-    # Interface linear variables: appear in ANY non-affine equation
-    is_interface = falses(n_lin)
-    for eq in 1:nvars
-        is_aff_eq[eq] && continue
-        exps = supports[eq]
-        for (li, v) in enumerate(lin_vars)
-            if any(!iszero, @view exps[v, :])
-                is_interface[li] = true
-            end
-        end
-    end
+    is_interface = BitVector(
+        any(eq -> !is_aff_eq[eq] && inc[eq, v], 1:nvars) for v in lin_vars
+    )
 
-    # Connected components of lin_vars in aff_eqs
     visited = falses(n_lin)
     elim_vars = Int[]
     pivot_eqs = Int[]
@@ -1856,52 +1770,39 @@ function _detect_fill_safe_linear_schur(
                 end
             end
         end
-        comp_set = Set(comp)
-        comp_eqs = Int[
-            aff_eqs[ei] for ei in eachindex(aff_eqs) if
-            !isempty(eq_lin_vars[ei]) && all(u -> u in comp_set, eq_lin_vars[ei])
+        comp_mask = falses(n_lin)
+        for u in comp
+            comp_mask[u] = true
+        end
+        comp_eq_idx = Int[
+            ei for ei in eachindex(aff_eqs) if
+            !isempty(eq_lin_vars[ei]) && all(u -> comp_mask[u], eq_lin_vars[ei])
         ]
-        length(comp_eqs) == length(comp) || continue
+        length(comp_eq_idx) == length(comp) || continue
+        comp_eqs = aff_eqs[comp_eq_idx]
 
         # Nonlinear neighborhood N(C_L)
-        nl_nbrs = Set{Int}()
-        for ei in eachindex(aff_eqs)
-            aff_eqs[ei] in comp_eqs || continue
-            for v in eq_nl_vars[ei]
-                push!(nl_nbrs, v)
-            end
+        nl_nbrs = falses(nvars)
+        for ei in comp_eq_idx, v in eq_nl_vars[ei]
+            nl_nbrs[v] = true
         end
         for eq in 1:nvars
             is_aff_eq[eq] && continue
-            exps = supports[eq]
-            touches = false
-            for u in comp
-                if any(!iszero, @view exps[lin_vars[u], :])
-                    touches = true
-                    break
-                end
-            end
-            touches || continue
+            any(u -> inc[eq, lin_vars[u]], comp) || continue
             for v in 1:nvars
-                !is_lin_var[v] && any(!iszero, @view exps[v, :]) && push!(nl_nbrs, v)
+                (!is_lin_var[v] && inc[eq, v]) && (nl_nbrs[v] = true)
             end
         end
 
         n_iface = count(u -> is_interface[u], comp)
-        n_nl_nbr = length(nl_nbrs)
-        if n_iface >= n_nl_nbr
-            # Safe to eliminate entire component C_L
-            for u in comp
-                push!(elim_vars, lin_vars[u])
-            end
+        if n_iface >= count(nl_nbrs)
+            append!(elim_vars, lin_vars[comp])
             append!(pivot_eqs, comp_eqs)
         elseif length(comp) > n_iface
-            # Eliminate interior C_L \ ∂C_L only to prevent fill-in rank inflation
             int_vars = Int[lin_vars[u] for u in comp if !is_interface[u]]
             int_eqs = Int[
-                eq for eq in comp_eqs if !any(
-                    v -> !is_lin_var[v] && any(!iszero, @view supports[eq][v, :]), 1:nvars
-                ) && any(v -> any(!iszero, @view supports[eq][v, :]), int_vars)
+                eq for eq in comp_eqs if !any(v -> !is_lin_var[v] && inc[eq, v], 1:nvars) &&
+                    any(v -> inc[eq, v], int_vars)
             ]
             if length(int_eqs) == length(int_vars) && !isempty(int_vars)
                 append!(elim_vars, int_vars)
@@ -1913,10 +1814,8 @@ function _detect_fill_safe_linear_schur(
     length(elim_vars) >= 2 || return Int[], Int[], Int[], Int[]
     sort!(elim_vars)
     sort!(pivot_eqs)
-    elim_set = Set(elim_vars)
-    piv_set = Set(pivot_eqs)
-    keep_vars = Int[v for v in 1:nvars if !(v in elim_set)]
-    rem_eqs = Int[e for e in 1:nvars if !(e in piv_set)]
+    keep_vars = setdiff(1:nvars, elim_vars)
+    rem_eqs = setdiff(1:nvars, pivot_eqs)
     return elim_vars, keep_vars, pivot_eqs, rem_eqs
 end
 
@@ -2150,24 +2049,14 @@ function _try_linear_schur_solve(
     tot_col += Int64(collector.coincident[])
 
     # Back-substitute x_L = -M1 \ (A1N * x_N + b1) into full nvars vector
-    lvl = if (tot_fail == 0 && tot_col == 0)
-        CompletenessLevel.PROVEN_HOMOTOPY
-    else
-        CompletenessLevel.INCOMPLETE
-    end
-    tot_paths = warmup_paths + Int64(length(start_sols)) * Int64(n_pts)
-    method_str = "auto_linear_schur_$(nL)elim"
-
-    if storage isa PhysicalOnly
+    tot_uniq = Int64(0)
+    out = if storage isa PhysicalOnly
         full_cache = HC.NewtonCache(problem.system)
         out_phys = Array{PhysicalPointSolutions,ndims(parameter_values)}(
             undef, size(parameter_values)
         )
-        tot_uniq = Int64(0)
         for ti in 1:n_pts
-            F_lu = F_lu_list[ti]
-            A1N = A1N_list[ti]
-            b1 = b1_list[ti]
+            F_lu, A1N, b1 = F_lu_list[ti], A1N_list[ti], b1_list[ti]
             reals = Vector{Float64}[]
             for xN in raw_red[ti]
                 all(c -> isfinite(c) && abs(imag(c)) < im_tol, xN) || continue
@@ -2181,7 +2070,12 @@ function _try_linear_schur_solve(
                     full_c[v] = ComplexF64(real(xL[k]), 0.0)
                 end
                 nr = HC.newton(
-                    full_cache, full_c, targets_vec[ti]; atol=1e-13, rtol=1e-13, max_iters=4
+                    full_cache,
+                    full_c,
+                    targets_vec[ti];
+                    atol=1e-13,
+                    rtol=1e-13,
+                    max_iters=4,
                 )
                 sol_use = HC.is_success(nr) ? HC.solution(nr) : full_c
                 if all(c -> isfinite(c) && abs(imag(c)) < im_tol, sol_use)
@@ -2192,24 +2086,13 @@ function _try_linear_schur_solve(
             out_phys[ti] = PhysicalPointSolutions(deduped, nvars)
             tot_uniq += length(deduped)
         end
-        cert = CompletenessCertificate(;
-            level=lvl,
-            method=method_str,
-            paths_tracked=tot_paths,
-            unique_finite=tot_uniq,
-            failed=tot_fail,
-            unresolved_collisions=tot_col,
-        )
-        return out_phys, cert
+        out_phys
     else
         out_all = Array{Vector{Vector{ComplexF64}},ndims(parameter_values)}(
             undef, size(parameter_values)
         )
-        tot_uniq = Int64(0)
         for ti in 1:n_pts
-            F_lu = F_lu_list[ti]
-            A1N = A1N_list[ti]
-            b1 = b1_list[ti]
+            F_lu, A1N, b1 = F_lu_list[ti], A1N_list[ti], b1_list[ti]
             sols_ti = Vector{ComplexF64}[]
             for xN in raw_red[ti]
                 all(isfinite, xN) || continue
@@ -2227,14 +2110,15 @@ function _try_linear_schur_solve(
             out_all[ti] = sols_ti
             tot_uniq += length(sols_ti)
         end
-        cert = CompletenessCertificate(;
-            level=lvl,
-            method=method_str,
-            paths_tracked=tot_paths,
-            unique_finite=tot_uniq,
-            failed=tot_fail,
-            unresolved_collisions=tot_col,
-        )
-        return out_all, cert
+        out_all
     end
+    cert = CompletenessCertificate(;
+        level=_homotopy_level(tot_fail, tot_col),
+        method="auto_linear_schur_$(nL)elim",
+        paths_tracked=warmup_paths + Int64(length(start_sols)) * Int64(n_pts),
+        unique_finite=tot_uniq,
+        failed=tot_fail,
+        unresolved_collisions=tot_col,
+    )
+    return out, cert
 end
